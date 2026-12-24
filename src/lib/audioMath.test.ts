@@ -1,5 +1,7 @@
 import {
   computePeaks,
+  decodedMemoryBytes,
+  formatMemory,
   formatTime,
   parseSecondsInput,
   validateRepeat,
@@ -74,5 +76,16 @@ describe("computePeaks", () => {
     const peaks = computePeaks([data], 2);
     expect(peaks[0]).toBe(1);
     expect(peaks[1]).toBeCloseTo(0.1);
+  });
+});
+
+describe("memória estimada das faixas", () => {
+  it("calcula Float32 por canal e formata MB/GB", () => {
+    // 4 minutos estéreo a 44.1kHz: 44100*240 amostras * 2 canais * 4 bytes.
+    const bytes = decodedMemoryBytes(44100 * 240, 2);
+    expect(bytes).toBe(44100 * 240 * 2 * 4);
+    expect(formatMemory(bytes)).toBe("81 MB");
+    expect(formatMemory(bytes * 18)).toContain("GB");
+    expect(decodedMemoryBytes(NaN, 2)).toBe(0);
   });
 });

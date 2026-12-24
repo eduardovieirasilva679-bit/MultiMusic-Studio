@@ -157,3 +157,19 @@ export function computePeaks(channels: Float32Array[], buckets = 64): number[] {
   }
   return peaks;
 }
+
+/**
+ * Memória estimada de um AudioBuffer decodificado: amostras Float32
+ * (4 bytes) por canal. É o que pesa no celular/iPad com muitas faixas.
+ */
+export function decodedMemoryBytes(frames: number, channels: number): number {
+  if (!Number.isFinite(frames) || !Number.isFinite(channels)) return 0;
+  return Math.max(0, Math.floor(frames)) * Math.max(0, Math.floor(channels)) * 4;
+}
+
+export function formatMemory(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1024) return `${Math.round(mb)} MB`;
+  return `${(mb / 1024).toFixed(1).replace(".", ",")} GB`;
+}

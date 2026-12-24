@@ -3,6 +3,8 @@ import type { CSSProperties } from "react";
 import {
   clamp,
   computePeaks,
+  decodedMemoryBytes,
+  formatMemory,
   formatTime,
   parseSecondsInput,
   validateRepeat,
@@ -23,6 +25,7 @@ type Track = {
   repeat: boolean;
   duration: number;
   peaks: number[];
+  memoryBytes: number;
 };
 
 type Marker = { id: string; name: string; time: number };
@@ -56,7 +59,9 @@ type Playback = {
 
 const GREEN = "#22c9a5";
 const PANEL = "#1d2733";
-const MAX_TRACKS = 12;
+const MAX_TRACKS = 18;
+// Acima disso, avisa que o projeto pode pesar no celular/iPad (não bloqueia).
+const MEMORY_WARN_BYTES = 1200 * 1024 * 1024;
 const PROJECTS_KEY = "multimusic-projects";
 
 const btn: CSSProperties = {
@@ -538,6 +543,7 @@ export default function App() {
             repeat: false,
             duration: buffer.duration,
             peaks: computePeaks(channels),
+            memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
           };
           buffers.current.set(track.id, buffer);
           newTracks.push(track);
@@ -552,12 +558,21 @@ export default function App() {
         setTracks((old) => [...old, ...newTracks].slice(0, MAX_TRACKS));
       }
       setImportReport(report);
-      if (newTracks.length > 0 && report.length === 0) {
+      const totalMemory =
+        tracks.reduce((sum, t) => sum + t.memoryBytes, 0) +
+        newTracks.reduce((sum, t) => sum + t.memoryBytes, 0);
+      const memoryWarning =
+        newTracks.length > 0 && totalMemory > MEMORY_WARN_BYTES
+          ? ` Atenção: as faixas usam cerca de ${formatMemory(totalMemory)} de memória; em celular/iPad isso pode travar. Se travar, remova faixas ou use arquivos mais curtos.`
+          : "";
+      if (newTracks.length > 0 && report.length === 0 && !memoryWarning) {
         showStatus("success", `${newTracks.length} faixa(s) importada(s) e pronta(s) para tocar.`);
+      } else if (newTracks.length > 0 && report.length === 0) {
+        showStatus("info", `${newTracks.length} faixa(s) importada(s).${memoryWarning}`);
       } else if (newTracks.length > 0) {
         showStatus(
           "info",
-          `${newTracks.length} faixa(s) importada(s); ${report.length} arquivo(s) recusado(s). Motivos abaixo do botão de importar.`
+          `${newTracks.length} faixa(s) importada(s); ${report.length} arquivo(s) recusado(s). Motivos abaixo do botão de importar.${memoryWarning}`
         );
       } else {
         showStatus("error", "Nenhuma faixa foi importada. Veja os motivos abaixo do botão de importar.");
@@ -1130,7 +1145,18 @@ export default function App() {
             <div style={{ marginTop: 10, color: "#a9bac5", fontSize: 13 }}>
               {tracks.length} de {MAX_TRACKS} faixas carregadas
               {tracks.length >= MAX_TRACKS ? " — limite atingido, remova uma faixa para importar outra." : ""}
+              {tracks.length > 0
+                ? ` · memória estimada das faixas: ${formatMemory(
+                    tracks.reduce((sum, t) => sum + t.memoryBytes, 0)
+                  )}`
+                : ""}
             </div>
+            {tracks.reduce((sum, t) => sum + t.memoryBytes, 0) > MEMORY_WARN_BYTES && (
+              <div style={{ marginTop: 6, color: "#e9c84b", fontSize: 13 }}>
+                Projeto pesado para celular/iPad: se o navegador travar ou fechar,
+                remova algumas faixas ou use arquivos mais curtos.
+              </div>
+            )}
             {importing && (
               <div style={{ marginTop: 8 }}>
                 <div

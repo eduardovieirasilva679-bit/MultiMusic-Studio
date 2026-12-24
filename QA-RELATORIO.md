@@ -96,3 +96,9 @@ Breakpoints em `src/styles.css`:
 - Em paisagem com pouca altura (celular deitado), a barra fixa de transporte/status fica compacta, mantendo alvos de toque de pelo menos 44px, para não cobrir um terço da tela.
 - As margens laterais respeitam a área segura (notch) nos dois sentidos da rotação, e a altura da página usa `100dvh` para acompanhar as barras do navegador ao girar o aparelho.
 - Teste manual sugerido: abrir o multitrack com faixas importadas, girar o celular e o iPad nos dois sentidos durante a reprodução e conferir que transporte, linha do tempo e sliders continuam visíveis e utilizáveis, sem rolagem horizontal.
+
+## Limite de faixas: 12 → 18
+
+- Limite subiu para 18 faixas por projeto, a pedido do usuário.
+- Como cada faixa decodificada ocupa memória (uma faixa estéreo de 4 minutos ≈ 81 MB), 18 faixas longas podem passar de 1,4 GB de RAM. O app agora mostra a memória estimada das faixas carregadas e avisa, sem bloquear, quando o projeto passa de cerca de 1,2 GB.
+- Teste manual sugerido: importar 18 WAVs reais no celular e no iPad, tocar, rotacionar e observar se o navegador mantém a reprodução sem fechar a aba.
