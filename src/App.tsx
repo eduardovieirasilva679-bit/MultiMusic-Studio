@@ -21,6 +21,7 @@ import {
   tapTempoBpm,
 } from "./lib/tempo";
 import { detectSections } from "./lib/sectionDetection";
+import { clampSemitones, transformChannelsAsync } from "./lib/timeStretch";
 import {
   dbToFaderPosition,
   faderToVolume,
@@ -66,6 +67,8 @@ type Playback = {
   longest: number;
   configKey: string;
   rate: number;
+  /** Chave da transformação (andamento+tom) usada nesta reprodução. */
+  transformKey: string;
   originalBpm: number;
   beatsPerBar: number;
   subdivision: number;
@@ -76,6 +79,12 @@ type Playback = {
 interface TempoSettings {
   originalBpm: number;
   targetBpm: number;
+  /** Quadrado “Ativar alteração de BPM” (desmarcado = andamento original). */
+  bpmChangeEnabled: boolean;
+  /** Quadrado “Ativar alteração de tom” (desmarcado = tom original). */
+  pitchChangeEnabled: boolean;
+  /** Deslocamento de tom preparado, em semitons (-12..+12). */
+  semitones: number;
   beatsPerBar: number;
   subdivision: number;
   clickEnabled: boolean;
@@ -664,6 +673,11 @@ function writeSavedProjects(names: string[]): boolean {
 const DEFAULT_TEMPO: TempoSettings = {
   originalBpm: 120,
   targetBpm: 120,
+  // Padrão sensato: os dois quadrados DESMARCADOS, para nada interferir
+  // no som sem o usuário clicar. Valores salvos são respeitados.
+  bpmChangeEnabled: false,
+  pitchChangeEnabled: false,
+  semitones: 0,
   beatsPerBar: 4,
   subdivision: 1,
   clickEnabled: false,
@@ -681,6 +695,9 @@ function readTempoSettings(): TempoSettings {
     return {
       originalBpm: clampBpm(num(parsed.originalBpm, DEFAULT_TEMPO.originalBpm)),
       targetBpm: clampBpm(num(parsed.targetBpm, DEFAULT_TEMPO.targetBpm)),
+      bpmChangeEnabled: parsed.bpmChangeEnabled === true,
+      pitchChangeEnabled: parsed.pitchChangeEnabled === true,
+      semitones: clampSemitones(num(parsed.semitones, 0)),
       beatsPerBar: Math.min(16, Math.max(1, Math.floor(num(parsed.beatsPerBar, 4)))),
       subdivision: Math.min(4, Math.max(1, Math.floor(num(parsed.subdivision, 1)))),
       clickEnabled: parsed.clickEnabled === true,
@@ -690,6 +707,43 @@ function readTempoSettings(): TempoSettings {
   } catch {
     return DEFAULT_TEMPO;
   }
+}
+
+/* Quadrado de ativação: a alteração (BPM ou tom) só entra no som
+   quando o quadrado está marcado. Desmarcado, os controles apenas
+   preparam o valor, sem interferir nas faixas. */
+function ActivationSquare({
+  checked,
+  onChange,
+  label,
+  description,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  description: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={label}
+      className={`activation-square${checked ? " activation-on" : ""}`}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="activation-box" aria-hidden="true">
+        {checked ? "✓" : ""}
+      </span>
+      <span className="activation-text">
+        <strong>{label}</strong>
+        <small>{description}</small>
+      </span>
+      <span className="activation-state" aria-hidden="true">
+        {checked ? "ATIVADO" : "DESATIVADO"}
+      </span>
+    </button>
+  );
 }
 
 export default function App() {
@@ -727,6 +781,17 @@ export default function App() {
     String(initialTempo.originalBpm)
   );
   const [targetBpm, setTargetBpm] = useState(initialTempo.targetBpm);
+  const [bpmChangeEnabled, setBpmChangeEnabled] = useState(
+    initialTempo.bpmChangeEnabled
+  );
+  const [pitchChangeEnabled, setPitchChangeEnabled] = useState(
+    initialTempo.pitchChangeEnabled
+  );
+  const [semitones, setSemitones] = useState(initialTempo.semitones);
+  const [stretching, setStretching] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [beatsPerBar, setBeatsPerBar] = useState(initialTempo.beatsPerBar);
   const [subdivision, setSubdivision] = useState(initialTempo.subdivision);
   const [clickEnabled, setClickEnabled] = useState(initialTempo.clickEnabled);
@@ -741,6 +806,13 @@ export default function App() {
 
   const audioContext = useRef<AudioContext | null>(null);
   const buffers = useRef<Map<string, AudioBuffer>>(new Map());
+  // Cache da transformação atual (andamento/tom), uma versão por faixa:
+  // a anterior é descartada ao trocar, para não acumular memória.
+  const stretchedBuffers = useRef<
+    Map<string, { key: string; buffer: AudioBuffer }>
+  >(new Map());
+  const stretchGeneration = useRef(0);
+  const pendingPlay = useRef<{ startAt: number; reason?: string } | null>(null);
   const sourcesByTrack = useRef<Map<string, AudioBufferSourceNode[]>>(new Map());
   const nodes = useRef<Map<string, TrackNodes>>(new Map());
   const masterGainRef = useRef<GainNode | null>(null);
@@ -799,14 +871,24 @@ export default function App() {
   const parsedOffset = parseSecondsInput(offsetInput);
   const offsetSeconds =
     parsedOffset !== null && parsedOffset >= 0 ? Math.min(30, parsedOffset) : 0;
-  const playbackRate = playbackRateFor(originalBpm, targetBpm);
-  const currentEffectiveBpm = Math.round(effectiveBpm(originalBpm, targetBpm));
+  // Taxa preparada pelo fader; só vale para o som com o quadrado marcado.
+  const preparedRate = playbackRateFor(originalBpm, targetBpm);
+  const playbackRate = bpmChangeEnabled ? preparedRate : 1;
+  const currentEffectiveBpm = bpmChangeEnabled
+    ? Math.round(effectiveBpm(originalBpm, targetBpm))
+    : originalBpm;
+  const effectiveSemitones = pitchChangeEnabled ? semitones : 0;
+  const transformKey = `${playbackRate.toFixed(4)}|${effectiveSemitones}`;
+  const needsTransform = playbackRate !== 1 || effectiveSemitones !== 0;
 
   useEffect(() => {
     try {
       const settings: TempoSettings = {
         originalBpm,
         targetBpm,
+        bpmChangeEnabled,
+        pitchChangeEnabled,
+        semitones,
         beatsPerBar,
         subdivision,
         clickEnabled,
@@ -817,7 +899,7 @@ export default function App() {
     } catch {
       /* armazenamento indisponivel: preferencias valem so nesta sessao */
     }
-  }, [originalBpm, targetBpm, beatsPerBar, subdivision, clickEnabled, clickVolume, offsetSeconds]);
+  }, [originalBpm, targetBpm, bpmChangeEnabled, pitchChangeEnabled, semitones, beatsPerBar, subdivision, clickEnabled, clickVolume, offsetSeconds]);
 
   const showStatus = (kind: StatusKind, text: string) =>
     setStatus({ kind, text });
@@ -832,7 +914,10 @@ export default function App() {
       f: repeatFinish,
       ids: tracks.filter((t) => t.repeat).map((t) => t.id).sort(),
       bpmOriginal: originalBpm,
-      bpmAlvo: targetBpm,
+      // Só o que está VALENDO entra na chave: mexer nos valores preparados
+      // com o quadrado desmarcado não reinicia nem altera o som.
+      bpmEfetivo: currentEffectiveBpm,
+      tomEfetivo: effectiveSemitones,
       compasso: beatsPerBar,
       subdivisao: subdivision,
       clique: clickEnabled,
@@ -1014,7 +1099,7 @@ export default function App() {
     if (playing) {
       showStatus(
         "info",
-        "As faixas estão tocando: use o clique sincronizado na aba TEMPO/BPM, ou pause para usar o metrônomo sozinho."
+        "As faixas estão tocando: use o clique sincronizado na aba TEMPO/TOM, ou pause para usar o metrônomo sozinho."
       );
       return;
     }
@@ -1333,6 +1418,7 @@ export default function App() {
       setPosition(pos);
     }
     buffers.current.delete(track.id);
+    stretchedBuffers.current.delete(track.id);
     const remaining = tracks.filter((t) => t.id !== track.id);
     setTracks(remaining);
     const newLongest = remaining.length
@@ -1345,6 +1431,12 @@ export default function App() {
     }
     showStatus("info", `Faixa “${track.name}” removida.`);
   };
+
+  const isTransformReady = (): boolean =>
+    !needsTransform ||
+    tracks.every(
+      (track) => stretchedBuffers.current.get(track.id)?.key === transformKey
+    );
 
   const playAudio = async (
     startOverride?: number,
@@ -1383,6 +1475,19 @@ export default function App() {
         : null;
     if (loop && startAt >= loop.end) startAt = loop.start;
 
+    // Com alteração de BPM/tom ativa, só toca com os buffers já
+    // ajustados (tom preservado). Se ainda estão sendo gerados, guarda
+    // o pedido e toca assim que ficarem prontos — nunca cai no
+    // playbackRate antigo, que mudava o tom junto.
+    if (needsTransform && !isTransformReady()) {
+      pendingPlay.current = { startAt, reason };
+      showStatus(
+        "info",
+        "Ajustando o tempo e o tom das faixas… o play começa assim que ficar pronto."
+      );
+      return;
+    }
+
     const context = getAudioContext();
     try {
       await context.resume();
@@ -1399,8 +1504,11 @@ export default function App() {
     const wallTracks: { duration: number; canRepeat: boolean }[] = [];
 
     tracks.forEach((track) => {
-      const buffer = buffers.current.get(track.id);
-      if (!buffer) return;
+      const originalBuffer = buffers.current.get(track.id);
+      if (!originalBuffer) return;
+      const buffer = needsTransform
+        ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
+        : originalBuffer;
       const gain = context.createGain();
       const pan = context.createStereoPanner();
       const analyser = context.createAnalyser();
@@ -1416,19 +1524,22 @@ export default function App() {
       const canRepeat =
         !!loop &&
         (!repeatSelectedOnly || track.repeat) &&
-        loop.end <= buffer.duration;
-      wallTracks.push({ duration: buffer.duration, canRepeat });
+        loop.end <= track.duration;
+      wallTracks.push({ duration: track.duration, canRepeat });
 
       const sources: AudioBufferSourceNode[] = [];
-      if (startAt < buffer.duration) {
+      if (startAt < track.duration) {
         const source = context.createBufferSource();
         source.buffer = buffer;
-        source.playbackRate.value = rate;
+        // Sem playbackRate: o andamento já está no buffer ajustado,
+        // então o tom não muda junto. Posições musicais (segundos do
+        // arquivo) viram segundos do buffer dividindo pela taxa.
+        source.playbackRate.value = 1;
         source.connect(gain);
         if (canRepeat && loop) {
           source.loop = true;
-          source.loopStart = loop.start;
-          source.loopEnd = loop.end;
+          source.loopStart = loop.start / rate;
+          source.loopEnd = loop.end / rate;
           if (Number.isFinite(loop.additional)) {
             const endElapsed =
               loop.end - startAt +
@@ -1440,14 +1551,14 @@ export default function App() {
               // ao vivo valem também para o trecho depois do B.
               const continuation = context.createBufferSource();
               continuation.buffer = buffer;
-              continuation.playbackRate.value = rate;
+              continuation.playbackRate.value = 1;
               continuation.connect(gain);
-              continuation.start(ctxStart + endElapsed / rate, loop.end);
+              continuation.start(ctxStart + endElapsed / rate, loop.end / rate);
               sources.push(continuation);
             }
           }
         }
-        source.start(ctxStart, startAt);
+        source.start(ctxStart, startAt / rate);
         sources.push(source);
       }
       sourcesByTrack.current.set(track.id, sources);
@@ -1461,6 +1572,7 @@ export default function App() {
       longest,
       configKey: repeatConfigKey(),
       rate,
+      transformKey,
       originalBpm,
       beatsPerBar,
       subdivision,
@@ -1491,6 +1603,7 @@ export default function App() {
   };
 
   const stopPlayback = () => {
+    pendingPlay.current = null;
     stopSources();
     setPlaying(false);
     setPaused(false);
@@ -1517,6 +1630,9 @@ export default function App() {
       return;
     }
     const timer = setTimeout(() => {
+      // Se a nova transformação ainda está sendo gerada, quem reinicia
+      // da posição atual é a conclusão da geração, não este timer.
+      if (needsTransform && !isTransformReady()) return;
       const pos = currentVisualPosition();
       void playAudioRef.current(
         pos,
@@ -1526,6 +1642,96 @@ export default function App() {
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repeatKeyNow, playing]);
+
+  /* Geração dos buffers ajustados (andamento sem mudar o tom e/ou tom
+     sem mudar o andamento), em segundo plano e em pedaços. Mudar o
+     valor de novo cancela a geração anterior: a última razão vence.
+     Ao concluir: se havia play aguardando, toca; se estava tocando com
+     a transformação anterior, continua da posição musical atual. */
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const tracksRef = useRef(tracks);
+  tracksRef.current = tracks;
+  // Só importação/remoção reinicia a geração; volume/pan/nome, não.
+  const trackIdsKey = tracks.map((t) => t.id).join(",");
+  useEffect(() => {
+    if (!needsTransform || tracks.length === 0) {
+      setStretching(null);
+      return;
+    }
+    if (isTransformReady()) return;
+    const generation = ++stretchGeneration.current;
+    const key = transformKey;
+    const rate = playbackRate;
+    const semitonesNow = effectiveSemitones;
+    const trackSnapshot = tracksRef.current;
+    const timer = setTimeout(() => {
+      void (async () => {
+        const context = getAudioContext();
+        const missing = trackSnapshot.filter(
+          (track) => stretchedBuffers.current.get(track.id)?.key !== key
+        );
+        let done = trackSnapshot.length - missing.length;
+        setStretching({ done, total: trackSnapshot.length });
+        for (const track of missing) {
+          if (stretchGeneration.current !== generation) return;
+          const original = buffers.current.get(track.id);
+          if (!original) continue;
+          const channels = Array.from(
+            { length: original.numberOfChannels },
+            (_, ch) => original.getChannelData(ch)
+          );
+          const transformed = await transformChannelsAsync(
+            channels,
+            { durationRatio: 1 / rate, semitones: semitonesNow },
+            {
+              isCancelled: () => stretchGeneration.current !== generation,
+            }
+          );
+          if (!transformed || stretchGeneration.current !== generation) return;
+          const length = transformed[0]?.length ?? 0;
+          if (length === 0) continue;
+          const buffer = context.createBuffer(
+            transformed.length,
+            length,
+            original.sampleRate
+          );
+          transformed.forEach((data, ch) => buffer.copyToChannel(data, ch));
+          // Só a versão atual fica no cache; a anterior é descartada.
+          stretchedBuffers.current.set(track.id, { key, buffer });
+          done += 1;
+          setStretching({ done, total: trackSnapshot.length });
+        }
+        if (stretchGeneration.current !== generation) return;
+        setStretching(null);
+        const pending = pendingPlay.current;
+        pendingPlay.current = null;
+        if (pending) {
+          void playAudioRef.current(pending.startAt, pending.reason);
+        } else if (
+          playingRef.current &&
+          playback.current &&
+          playback.current.transformKey !== key
+        ) {
+          const pos = currentVisualPosition();
+          void playAudioRef.current(
+            pos,
+            `Andamento/tom ajustados — continuando de ${formatTime(pos)}.`
+          );
+        } else {
+          showStatus(
+            "success",
+            "Faixas ajustadas: andamento e tom como você escolheu."
+          );
+        }
+      })();
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      stretchGeneration.current += 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transformKey, trackIdsKey]);
 
   const startMetronomeRef = useRef(startMetronome);
   startMetronomeRef.current = startMetronome;
@@ -1728,6 +1934,10 @@ export default function App() {
     stopMetronome();
     stopSources();
     buffers.current.clear();
+    stretchedBuffers.current.clear();
+    stretchGeneration.current += 1;
+    pendingPlay.current = null;
+    setStretching(null);
     setTracks([]);
     setMarkers([]);
     setPosition(0);
@@ -1825,7 +2035,12 @@ export default function App() {
       ? loopTotalMusical / playbackRate
       : loopTotalMusical;
 
-  const totalMemory = tracks.reduce((sum, t) => sum + t.memoryBytes, 0);
+  const originalMemory = tracks.reduce((sum, t) => sum + t.memoryBytes, 0);
+  // Com alteração ativa existe também a cópia ajustada de cada faixa
+  // (duração ÷ taxa); a estimativa soma as duas, sem esconder o custo.
+  const totalMemory = needsTransform
+    ? Math.round(originalMemory + originalMemory / playbackRate)
+    : originalMemory;
   const overallPeaks =
     tracks.length === 0
       ? Array.from({ length: 64 }, () => 0)
@@ -1856,7 +2071,7 @@ export default function App() {
   const tabs: { id: TabId; label: string }[] = [
     { id: "mixer", label: "MIXER" },
     { id: "linha-do-tempo", label: "LINHA DO TEMPO" },
-    { id: "tempo", label: "TEMPO/BPM" },
+    { id: "tempo", label: "TEMPO/TOM" },
     { id: "projeto", label: "PROJETO" },
   ];
 
@@ -2921,6 +3136,16 @@ export default function App() {
           >
             <div className="tempo-layout">
               <div className="card bpm-card">
+                <ActivationSquare
+                  checked={bpmChangeEnabled}
+                  onChange={setBpmChangeEnabled}
+                  label="Ativar alteração de BPM"
+                  description={
+                    bpmChangeEnabled
+                      ? `Valendo: ${currentEffectiveBpm} BPM, com o tom preservado.`
+                      : `Desativado: toca no andamento original (${originalBpm} BPM). O fader só prepara o valor.`
+                  }
+                />
                 <div className="bpm-label">BPM ALVO</div>
                 <div className="bpm-value" aria-live="polite">
                   {targetBpm}
@@ -2954,13 +3179,65 @@ export default function App() {
                 </div>
                 {tapHint && <p className="muted">{tapHint}</p>}
                 <p className="muted">
-                  Velocidade:{" "}
-                  <strong className="accent-text">
-                    {playbackRate.toFixed(2).replace(".", ",")}×
-                  </strong>{" "}
-                  (cerca de {currentEffectiveBpm} BPM
-                  {currentEffectiveBpm !== targetBpm ? ", limitado a 0,5×–2×" : ""}).
-                  O tom muda junto, como numa fita.
+                  {bpmChangeEnabled ? (
+                    <>
+                      Velocidade valendo:{" "}
+                      <strong className="accent-text">
+                        {playbackRate.toFixed(2).replace(".", ",")}×
+                      </strong>{" "}
+                      (cerca de {currentEffectiveBpm} BPM
+                      {currentEffectiveBpm !== targetBpm
+                        ? ", limitado a 0,5×–2×"
+                        : ""}
+                      ), <strong>sem mudar o tom</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Preparado: {targetBpm} BPM (
+                      {preparedRate.toFixed(2).replace(".", ",")}×). Marque o
+                      quadrado acima para valer — o tom é preservado, não muda
+                      junto como numa fita.
+                    </>
+                  )}
+                </p>
+                {stretching && (
+                  <p className="muted" role="status">
+                    Ajustando o tempo e o tom das faixas… {stretching.done}/
+                    {stretching.total} pronta(s). Você pode continuar usando
+                    a mesa.
+                  </p>
+                )}
+              </div>
+
+              <div className="card bpm-card">
+                <ActivationSquare
+                  checked={pitchChangeEnabled}
+                  onChange={setPitchChangeEnabled}
+                  label="Ativar alteração de tom"
+                  description={
+                    pitchChangeEnabled
+                      ? semitones === 0
+                        ? "Valendo: tom original (0 semitons)."
+                        : `Valendo: tom ${semitones > 0 ? "+" : ""}${semitones} semitom(ns), andamento preservado.`
+                      : "Desativado: tom original. Os botões só preparam o valor."
+                  }
+                />
+                <div className="bpm-label">TOM (SEMITONS)</div>
+                <div className="bpm-value" aria-live="polite">
+                  {semitones > 0 ? `+${semitones}` : semitones}
+                </div>
+                <div className="bpm-buttons">
+                  <button className="btn btn-ghost btn-small" onClick={() => setSemitones((v) => clampSemitones(v - 1))} aria-label="Descer o tom em 1 semitom">−1</button>
+                  <button className="btn btn-ghost btn-small" onClick={() => setSemitones((v) => clampSemitones(v + 1))} aria-label="Subir o tom em 1 semitom">+1</button>
+                  <button className="btn btn-ghost" onClick={() => setSemitones(0)}>
+                    VOLTAR AO TOM ORIGINAL
+                  </button>
+                </div>
+                <p className="muted">
+                  De −12 a +12 semitons (12 = uma oitava), sem mudar o
+                  andamento. BPM e tom são independentes: dá para usar só um,
+                  só o outro ou os dois juntos. Em mudanças extremas de BPM
+                  ou de tom podem aparecer artefatos leves no som.
                 </p>
               </div>
 
@@ -3241,7 +3518,7 @@ export default function App() {
                   <ul>
                     <li>Até {MAX_TRACKS} faixas WAV por projeto; outros formatos são recusados.</li>
                     <li>Salvar guarda só o nome do projeto neste dispositivo — nenhum áudio sai do aparelho.</li>
-                    <li>Mudar o BPM muda o tom junto (efeito fita), entre 0,5× e 2×.</li>
+                    <li>Alteração de BPM e de tom só valem com os quadrados marcados na aba TEMPO/TOM; o BPM preserva o tom e o tom preserva o andamento. Mudanças extremas podem gerar artefatos leves.</li>
                     <li>Seções automáticas são sugestões pela energia: confira os marcadores.</li>
                     <li>Pausar/buscar dentro do A/B reinicia a contagem de repetições.</li>
                     <li>Trocar de app no celular pode pausar o áudio; mantenha a tela ativa.</li>
@@ -3341,9 +3618,13 @@ export default function App() {
         <button
           className="transport-chip"
           onClick={() => selectTab("tempo")}
-          aria-label={`Tempo ${targetBpm} BPM, compasso ${beatsPerBar} por 4${clickEnabled ? ", clique ligado" : ""}. Abrir painel de tempo`}
+          aria-label={`Andamento valendo ${currentEffectiveBpm} BPM${effectiveSemitones !== 0 ? `, tom ${effectiveSemitones > 0 ? "mais" : "menos"} ${Math.abs(effectiveSemitones)} semitons` : ""}, compasso ${beatsPerBar} por 4${clickEnabled ? ", clique ligado" : ""}. Abrir painel de tempo e tom`}
         >
-          {targetBpm} BPM · {beatsPerBar}/4{clickEnabled ? " · CLIQUE" : ""}
+          {currentEffectiveBpm} BPM
+          {effectiveSemitones !== 0
+            ? ` · Tom ${effectiveSemitones > 0 ? "+" : ""}${effectiveSemitones}`
+            : ""}{" "}
+          · {beatsPerBar}/4{clickEnabled ? " · CLIQUE" : ""}
         </button>
         <div className="transport-master" aria-hidden="true">
           MASTER {Math.round(volumeMaster * 100)}%

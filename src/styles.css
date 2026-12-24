@@ -3273,3 +3273,73 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- Quadrados de ativação (BPM / tom) ----------
+   A alteração só entra no som com o quadrado marcado. Bem visível e
+   tocável, na cor do tema quando ativado. */
+.activation-square {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 2px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel-2, rgba(255, 255, 255, 0.04));
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.activation-box {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: 3px solid var(--muted);
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  font-size: calc(24px * var(--font-scale, 1));
+  font-weight: 900;
+  line-height: 1;
+  color: var(--on-accent, #fff);
+  background: transparent;
+}
+.activation-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.activation-text strong {
+  font-size: calc(16px * var(--font-scale, 1));
+}
+.activation-text small {
+  color: var(--muted);
+  font-size: calc(13px * var(--font-scale, 1));
+  line-height: 1.35;
+}
+.activation-state {
+  flex: none;
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.activation-on {
+  border-color: var(--accent);
+}
+.activation-on .activation-box {
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  border-color: var(--accent);
+}
+.activation-on .activation-state {
+  color: var(--accent);
+}
+.activation-square:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
