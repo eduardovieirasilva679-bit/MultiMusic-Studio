@@ -12,6 +12,16 @@ import {
   wallDuration,
 } from "./lib/audioMath";
 import type { LoopConfig } from "./lib/audioMath";
+import {
+  clampBpm,
+  clickEventsInWindow,
+  effectiveBpm,
+  musicalPosition,
+  playbackRateFor,
+  tapTempoBpm,
+} from "./lib/tempo";
+import { detectSections } from "./lib/sectionDetection";
+import type { TrackWindows } from "./lib/sectionDetection";
 
 type Track = {
   id: string;
@@ -52,10 +62,27 @@ type Playback = {
   ctxStart: number;
   startAt: number;
   loop: LoopConfig | null;
+  /** Duração total em segundos musicais (relógio real = wall / rate). */
   wall: number;
   longest: number;
   configKey: string;
+  rate: number;
+  originalBpm: number;
+  beatsPerBar: number;
+  subdivision: number;
+  clickEnabled: boolean;
+  offsetSeconds: number;
 };
+
+interface TempoSettings {
+  originalBpm: number;
+  targetBpm: number;
+  beatsPerBar: number;
+  subdivision: number;
+  clickEnabled: boolean;
+  clickVolume: number;
+  offsetSeconds: number;
+}
 
 const GREEN = "#22c9a5";
 const PANEL = "#1d2733";
@@ -63,6 +90,7 @@ const MAX_TRACKS = 18;
 // Acima disso, avisa que o projeto pode pesar no celular/iPad (não bloqueia).
 const MEMORY_WARN_BYTES = 1200 * 1024 * 1024;
 const PROJECTS_KEY = "multimusic-projects";
+const TEMPO_KEY = "multimusic-tempo";
 
 const btn: CSSProperties = {
   background: GREEN,
@@ -208,6 +236,37 @@ function writeSavedProjects(names: string[]): boolean {
   }
 }
 
+const DEFAULT_TEMPO: TempoSettings = {
+  originalBpm: 120,
+  targetBpm: 120,
+  beatsPerBar: 4,
+  subdivision: 1,
+  clickEnabled: false,
+  clickVolume: 0.7,
+  offsetSeconds: 0,
+};
+
+function readTempoSettings(): TempoSettings {
+  try {
+    const raw = localStorage.getItem(TEMPO_KEY);
+    if (!raw) return DEFAULT_TEMPO;
+    const parsed = JSON.parse(raw) as Partial<TempoSettings>;
+    const num = (value: unknown, fallback: number) =>
+      typeof value === "number" && Number.isFinite(value) ? value : fallback;
+    return {
+      originalBpm: clampBpm(num(parsed.originalBpm, DEFAULT_TEMPO.originalBpm)),
+      targetBpm: clampBpm(num(parsed.targetBpm, DEFAULT_TEMPO.targetBpm)),
+      beatsPerBar: Math.min(16, Math.max(1, Math.floor(num(parsed.beatsPerBar, 4)))),
+      subdivision: Math.min(4, Math.max(1, Math.floor(num(parsed.subdivision, 1)))),
+      clickEnabled: parsed.clickEnabled === true,
+      clickVolume: Math.min(1, Math.max(0, num(parsed.clickVolume, 0.7))),
+      offsetSeconds: Math.min(30, Math.max(0, num(parsed.offsetSeconds, 0))),
+    };
+  } catch {
+    return DEFAULT_TEMPO;
+  }
+}
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>("abertura");
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -234,6 +293,22 @@ export default function App() {
     name: string;
   } | null>(null);
   const [importReport, setImportReport] = useState<string[]>([]);
+  const [initialTempo] = useState<TempoSettings>(() => readTempoSettings());
+  const [originalBpmInput, setOriginalBpmInput] = useState(
+    String(initialTempo.originalBpm)
+  );
+  const [targetBpm, setTargetBpm] = useState(initialTempo.targetBpm);
+  const [beatsPerBar, setBeatsPerBar] = useState(initialTempo.beatsPerBar);
+  const [subdivision, setSubdivision] = useState(initialTempo.subdivision);
+  const [clickEnabled, setClickEnabled] = useState(initialTempo.clickEnabled);
+  const [clickVolume, setClickVolume] = useState(initialTempo.clickVolume);
+  const [offsetInput, setOffsetInput] = useState(String(initialTempo.offsetSeconds));
+  const [timeSignatureOpen, setTimeSignatureOpen] = useState(false);
+  const [detectingSections, setDetectingSections] = useState(false);
+  const [metronomePlaying, setMetronomePlaying] = useState(false);
+  const [metronomeBeat, setMetronomeBeat] = useState(1);
+  const [metronomeBar, setMetronomeBar] = useState(1);
+  const [tapHint, setTapHint] = useState("");
 
   const audioContext = useRef<AudioContext | null>(null);
   const buffers = useRef<Map<string, AudioBuffer>>(new Map());
@@ -246,6 +321,22 @@ export default function App() {
   const scrubRef = useRef<number | null>(null);
   const meterBuffer = useRef<Float32Array>(new Float32Array(2048));
   const warnedConfigKey = useRef<string>("");
+  const clickTimer = useRef<number | null>(null);
+  const clickOscillators = useRef<Set<OscillatorNode>>(new Set());
+  const clickScheduledUntil = useRef<number>(-Infinity);
+  const clickVolumeRef = useRef(clickVolume);
+  clickVolumeRef.current = clickVolume;
+  const metronomeTimer = useRef<number | null>(null);
+  const metronomeState = useRef<{
+    startCtxTime: number;
+    nextClickCtxTime: number;
+    nextGridIndex: number;
+    bpm: number;
+    beatsPerBar: number;
+    subdivision: number;
+  } | null>(null);
+  const metronomePlayingRef = useRef(false);
+  const tapTimes = useRef<number[]>([]);
 
   const duration = useMemo(
     () => (tracks.length ? Math.max(...tracks.map((t) => t.duration)) : 0),
@@ -270,6 +361,35 @@ export default function App() {
     [repeatEnabled, additionalRepeats, repeatSelectedOnly, repeatStart, repeatEnd, duration, tracks]
   );
 
+  const parsedOriginalBpm = Number(originalBpmInput.replace(",", "."));
+  const originalBpmValid =
+    Number.isFinite(parsedOriginalBpm) &&
+    parsedOriginalBpm >= 30 &&
+    parsedOriginalBpm <= 300;
+  const originalBpm = originalBpmValid ? Math.round(parsedOriginalBpm) : 120;
+  const parsedOffset = parseSecondsInput(offsetInput);
+  const offsetSeconds =
+    parsedOffset !== null && parsedOffset >= 0 ? Math.min(30, parsedOffset) : 0;
+  const playbackRate = playbackRateFor(originalBpm, targetBpm);
+  const currentEffectiveBpm = Math.round(effectiveBpm(originalBpm, targetBpm));
+
+  useEffect(() => {
+    try {
+      const settings: TempoSettings = {
+        originalBpm,
+        targetBpm,
+        beatsPerBar,
+        subdivision,
+        clickEnabled,
+        clickVolume,
+        offsetSeconds,
+      };
+      localStorage.setItem(TEMPO_KEY, JSON.stringify(settings));
+    } catch {
+      /* armazenamento indisponivel: preferencias valem so nesta sessao */
+    }
+  }, [originalBpm, targetBpm, beatsPerBar, subdivision, clickEnabled, clickVolume, offsetSeconds]);
+
   const showStatus = (kind: StatusKind, text: string) =>
     setStatus({ kind, text });
 
@@ -282,6 +402,12 @@ export default function App() {
       c: repeatCount,
       f: repeatFinish,
       ids: tracks.filter((t) => t.repeat).map((t) => t.id).sort(),
+      bpmOriginal: originalBpm,
+      bpmAlvo: targetBpm,
+      compasso: beatsPerBar,
+      subdivisao: subdivision,
+      clique: clickEnabled,
+      deslocamento: offsetSeconds,
     });
 
   const getAudioContext = (): AudioContext => {
@@ -349,7 +475,176 @@ export default function App() {
     });
   }, [tracks]);
 
+  const scheduleClick = (
+    context: AudioContext,
+    when: number,
+    accent: boolean,
+    isSubdivision: boolean
+  ) => {
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.value = accent ? 1568 : isSubdivision ? 784 : 1046;
+    const volume =
+      clickVolumeRef.current * (accent ? 0.9 : isSubdivision ? 0.3 : 0.6);
+    gain.gain.setValueAtTime(0.0001, when);
+    gain.gain.linearRampToValueAtTime(Math.max(0.0002, volume), when + 0.004);
+    gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.055);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    clickOscillators.current.add(oscillator);
+    oscillator.onended = () => {
+      clickOscillators.current.delete(oscillator);
+      try {
+        gain.disconnect();
+      } catch {
+        /* ja desconectado */
+      }
+    };
+    oscillator.start(when);
+    oscillator.stop(when + 0.07);
+  };
+
+  const stopClickScheduler = () => {
+    if (clickTimer.current !== null) {
+      window.clearInterval(clickTimer.current);
+      clickTimer.current = null;
+    }
+    clickOscillators.current.forEach((oscillator) => {
+      try {
+        oscillator.stop();
+      } catch {
+        /* clique ja terminou */
+      }
+      try {
+        oscillator.disconnect();
+      } catch {
+        /* ja desconectado */
+      }
+    });
+    clickOscillators.current.clear();
+    clickScheduledUntil.current = -Infinity;
+  };
+
+  // Agenda cliques com lookahead a partir da posicao musical, ja
+  // considerando taxa de reproducao e repeticao A/B (sem duplicar).
+  const startClickScheduler = (context: AudioContext, pb: Playback) => {
+    stopClickScheduler();
+    if (!pb.clickEnabled) return;
+    clickScheduledUntil.current = -0.01;
+    const tick = () => {
+      if (playback.current !== pb) return;
+      const elapsedMusical = (context.currentTime - pb.ctxStart) * pb.rate;
+      const horizon = elapsedMusical + 0.18 * pb.rate;
+      if (Number.isFinite(pb.wall) && clickScheduledUntil.current >= pb.wall) return;
+      const events = clickEventsInWindow({
+        startAt: pb.startAt,
+        longest: pb.longest,
+        loop: pb.loop,
+        originalBpm: pb.originalBpm,
+        beatsPerBar: pb.beatsPerBar,
+        subdivision: pb.subdivision,
+        offsetSeconds: pb.offsetSeconds,
+        fromElapsed: clickScheduledUntil.current,
+        toElapsed: Number.isFinite(pb.wall) ? Math.min(horizon, pb.wall) : horizon,
+      });
+      events.forEach((event) => {
+        const when = pb.ctxStart + event.elapsedMusical / pb.rate;
+        if (when < context.currentTime - 0.03) return;
+        scheduleClick(
+          context,
+          Math.max(when, context.currentTime + 0.01),
+          event.accent,
+          event.subdivision
+        );
+      });
+      clickScheduledUntil.current = horizon;
+    };
+    tick();
+    clickTimer.current = window.setInterval(tick, 40);
+  };
+
+  const stopMetronome = (announce = false) => {
+    if (metronomeTimer.current !== null) {
+      window.clearInterval(metronomeTimer.current);
+      metronomeTimer.current = null;
+    }
+    metronomeState.current = null;
+    // Cancela cliques ja agendados (lookahead) para nao soar apos parar.
+    clickOscillators.current.forEach((oscillator) => {
+      try {
+        oscillator.stop();
+      } catch {
+        /* clique ja terminou */
+      }
+    });
+    clickOscillators.current.clear();
+    metronomePlayingRef.current = false;
+    setMetronomePlaying(false);
+    setMetronomeBeat(1);
+    setMetronomeBar(1);
+    if (announce) showStatus("info", "Metrônomo parado.");
+  };
+
+  const startMetronome = async () => {
+    if (playing) {
+      showStatus(
+        "info",
+        "As faixas estão tocando: use o clique sincronizado do card TEMPO / BPM, ou pause para usar o metrônomo sozinho."
+      );
+      return;
+    }
+    const context = getAudioContext();
+    try {
+      await context.resume();
+    } catch {
+      showStatus("error", "O navegador bloqueou o áudio. Toque em INICIAR METRÔNOMO novamente.");
+      return;
+    }
+    stopMetronome();
+    const bpm = targetBpm;
+    const beats = beatsPerBar;
+    const sub = subdivision;
+    const startCtxTime = context.currentTime + 0.06;
+    metronomeState.current = {
+      startCtxTime,
+      nextClickCtxTime: startCtxTime,
+      nextGridIndex: 0,
+      bpm,
+      beatsPerBar: beats,
+      subdivision: sub,
+    };
+    metronomePlayingRef.current = true;
+    setMetronomePlaying(true);
+    setMetronomeBeat(1);
+    setMetronomeBar(1);
+    const gridSeconds = 60 / bpm / sub;
+    const tick = () => {
+      const state = metronomeState.current;
+      if (!state) return;
+      while (state.nextClickCtxTime < context.currentTime + 0.15) {
+        const gridIndex = state.nextGridIndex;
+        scheduleClick(
+          context,
+          Math.max(state.nextClickCtxTime, context.currentTime + 0.01),
+          gridIndex % (sub * beats) === 0,
+          gridIndex % sub !== 0
+        );
+        state.nextGridIndex += 1;
+        state.nextClickCtxTime += gridSeconds;
+      }
+      const elapsed = Math.max(0, context.currentTime - state.startCtxTime);
+      const totalBeats = Math.floor(elapsed / (60 / bpm));
+      setMetronomeBeat((totalBeats % beats) + 1);
+      setMetronomeBar(Math.floor(totalBeats / beats) + 1);
+    };
+    tick();
+    metronomeTimer.current = window.setInterval(tick, 40);
+    showStatus("info", `Metrônomo tocando a ${bpm} BPM em ${beats}/4.`);
+  };
+
   const stopSources = () => {
+    stopClickScheduler();
     sourcesByTrack.current.forEach((sources) => {
       sources.forEach((source) => {
         try {
@@ -383,7 +678,20 @@ export default function App() {
   useEffect(() => {
     const sourcesMap = sourcesByTrack.current;
     const contextRef = audioContext;
+    const clickTimerRef = clickTimer;
+    const metronomeTimerRef = metronomeTimer;
+    const oscillators = clickOscillators.current;
     return () => {
+      if (clickTimerRef.current !== null) window.clearInterval(clickTimerRef.current);
+      if (metronomeTimerRef.current !== null)
+        window.clearInterval(metronomeTimerRef.current);
+      oscillators.forEach((oscillator) => {
+        try {
+          oscillator.stop();
+        } catch {
+          /* ignorar */
+        }
+      });
       sourcesMap.forEach((sources) =>
         sources.forEach((s) => {
           try {
@@ -401,8 +709,8 @@ export default function App() {
     const pb = playback.current;
     const context = audioContext.current;
     if (!pb || !context) return position;
-    const elapsed = context.currentTime - pb.ctxStart;
-    return clamp(visualPosition(elapsed, pb.startAt, pb.loop), 0, pb.longest);
+    const elapsedMusical = (context.currentTime - pb.ctxStart) * pb.rate;
+    return clamp(visualPosition(elapsedMusical, pb.startAt, pb.loop), 0, pb.longest);
   };
 
   const finishPlayback = () => {
@@ -438,12 +746,14 @@ export default function App() {
     const pb = playback.current;
     const context = audioContext.current;
     if (!pb || !context) return;
-    const elapsed = context.currentTime - pb.ctxStart;
-    if (Number.isFinite(pb.wall) && elapsed >= pb.wall) {
+    const elapsedMusical = (context.currentTime - pb.ctxStart) * pb.rate;
+    if (Number.isFinite(pb.wall) && elapsedMusical >= pb.wall) {
       finishPlayback();
       return;
     }
-    setPosition(clamp(visualPosition(elapsed, pb.startAt, pb.loop), 0, pb.longest));
+    setPosition(
+      clamp(visualPosition(elapsedMusical, pb.startAt, pb.loop), 0, pb.longest)
+    );
     const meters: Record<string, number> = {};
     nodes.current.forEach((n, id) => {
       meters[id] = rmsLevel(n.analyser);
@@ -657,7 +967,9 @@ export default function App() {
       return;
     }
 
+    stopMetronome();
     stopSources();
+    const rate = playbackRate;
     const hasSolo = tracks.some((t) => t.solo && !t.mute);
     const ctxStart = context.currentTime + 0.05;
     const wallTracks: { duration: number; canRepeat: boolean }[] = [];
@@ -687,6 +999,7 @@ export default function App() {
       if (startAt < buffer.duration) {
         const source = context.createBufferSource();
         source.buffer = buffer;
+        source.playbackRate.value = rate;
         source.connect(gain);
         if (canRepeat && loop) {
           source.loop = true;
@@ -696,14 +1009,16 @@ export default function App() {
             const endElapsed =
               loop.end - startAt +
               loop.additional * (loop.end - loop.start);
-            source.stop(ctxStart + endElapsed);
+            // endElapsed é tempo musical; no relógio real divide pela taxa.
+            source.stop(ctxStart + endElapsed / rate);
             if (loop.finish === "continue" && loop.end < buffer.duration) {
               // Continuação pelo mesmo gain/pan: volume, pan, mute e solo
               // ao vivo valem também para o trecho depois do B.
               const continuation = context.createBufferSource();
               continuation.buffer = buffer;
+              continuation.playbackRate.value = rate;
               continuation.connect(gain);
-              continuation.start(ctxStart + endElapsed, loop.end);
+              continuation.start(ctxStart + endElapsed / rate, loop.end);
               sources.push(continuation);
             }
           }
@@ -721,7 +1036,14 @@ export default function App() {
       wall: wallDuration(startAt, wallTracks, loop),
       longest,
       configKey: repeatConfigKey(),
+      rate,
+      originalBpm,
+      beatsPerBar,
+      subdivision,
+      clickEnabled,
+      offsetSeconds,
     };
+    startClickScheduler(context, playback.current);
     setPosition(startAt);
     setPlaying(true);
     setPaused(false);
@@ -765,7 +1087,7 @@ export default function App() {
         warnedConfigKey.current = repeatKeyNow;
         showStatus(
           "error",
-          `Nova configuração de repetição inválida (${repeatValidation.errors[0]}) A reprodução atual foi mantida.`
+          `Nova configuração inválida (${repeatValidation.errors[0]}) A reprodução atual foi mantida.`
         );
       }
       return;
@@ -774,12 +1096,36 @@ export default function App() {
       const pos = currentVisualPosition();
       void playAudioRef.current(
         pos,
-        `Configuração de repetição atualizada — reprodução reiniciada de ${formatTime(pos)}.`
+        `Configuração atualizada — reprodução reiniciada de ${formatTime(pos)}.`
       );
     }, 800);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repeatKeyNow, playing]);
+
+  const startMetronomeRef = useRef(startMetronome);
+  startMetronomeRef.current = startMetronome;
+  useEffect(() => {
+    if (!metronomePlayingRef.current) return;
+    const timer = setTimeout(() => {
+      if (metronomePlayingRef.current) void startMetronomeRef.current();
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [targetBpm, beatsPerBar, subdivision]);
+
+  const handleTapTempo = () => {
+    const now = performance.now();
+    const recent = tapTimes.current.filter((t) => now - t < 4000);
+    recent.push(now);
+    tapTimes.current = recent.slice(-8);
+    const bpm = tapTempoBpm(tapTimes.current);
+    if (bpm === null) {
+      setTapHint("Continue tocando no ritmo...");
+    } else {
+      setTargetBpm(bpm);
+      setTapHint(`BPM alvo definido pelo toque: ${bpm}.`);
+    }
+  };
 
   const commitSeek = (value: number) => {
     scrubRef.current = null;
@@ -833,6 +1179,84 @@ export default function App() {
     setMarkers((old) => old.map((m) => (m.id === id ? { ...m, ...changes } : m)));
   };
 
+  // Deteccao automatica de secoes: heuristica de energia/atividade sobre os
+  // buffers ja decodificados. O resultado e sugestao editavel, nao certeza.
+  const detectSectionsAutomatically = async () => {
+    if (tracks.length === 0 || detectingSections) return;
+    if (
+      markers.length > 0 &&
+      !window.confirm(
+        "Detectar seções automaticamente substitui os marcadores atuais pelas sugestões do app. Continuar?"
+      )
+    ) {
+      return;
+    }
+    setDetectingSections(true);
+    showStatus("info", "Analisando as faixas para sugerir as seções da música...");
+    try {
+      const windowSeconds = 0.5;
+      const trackWindows: TrackWindows[] = [];
+      for (const track of tracks) {
+        const buffer = buffers.current.get(track.id);
+        if (!buffer) continue;
+        const channels = Array.from(
+          { length: buffer.numberOfChannels },
+          (_, ch) => buffer.getChannelData(ch)
+        );
+        const framesPerWindow = Math.max(
+          1,
+          Math.round(buffer.sampleRate * windowSeconds)
+        );
+        const windowCount = Math.ceil(buffer.duration / windowSeconds);
+        const step = Math.max(1, Math.floor(framesPerWindow / 256));
+        const rms: number[] = [];
+        for (let w = 0; w < windowCount; w++) {
+          const from = w * framesPerWindow;
+          const to = Math.min(buffer.length, from + framesPerWindow);
+          let sumSquares = 0;
+          let samples = 0;
+          for (const channel of channels) {
+            for (let i = from; i < to; i += step) {
+              sumSquares += channel[i] * channel[i];
+              samples += 1;
+            }
+          }
+          rms.push(samples > 0 ? Math.sqrt(sumSquares / samples) : 0);
+          // Cede a vez para a tela nao travar em musicas longas/muitas faixas.
+          if (w % 240 === 239) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+        trackWindows.push({ duration: buffer.duration, rms });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      const sections = detectSections(trackWindows, { windowSeconds });
+      if (sections.length === 0) {
+        showStatus("error", "Não foi possível analisar as faixas para sugerir seções.");
+        return;
+      }
+      setMarkers(
+        sections.map((section) => ({
+          id: newId(),
+          name: section.name,
+          time: section.time,
+        }))
+      );
+      showStatus(
+        sections.length > 1 ? "success" : "info",
+        sections.length > 1
+          ? `${sections.length} seções sugeridas automaticamente (${sections
+              .map((section) => section.name)
+              .join(", ")}). São sugestões pela energia das faixas: confira, renomeie ou exclua os marcadores que não combinarem.`
+          : "Não encontrei fronteiras claras entre seções nesta música, então criei só uma sugestão inicial. Você pode criar os marcadores manualmente nos botões acima."
+      );
+    } catch {
+      showStatus("error", "A análise das seções falhou. Tente de novo ou crie os marcadores manualmente.");
+    } finally {
+      setDetectingSections(false);
+    }
+  };
+
   const saveProjectName = () => {
     const name = projectName.trim();
     if (!name) {
@@ -877,6 +1301,7 @@ export default function App() {
     ) {
       return;
     }
+    stopMetronome();
     stopSources();
     buffers.current.clear();
     setTracks([]);
@@ -941,6 +1366,7 @@ export default function App() {
   };
 
   const goTo = (destination: Screen) => {
+    if (destination !== "multitracks") stopMetronome();
     if (destination !== "multitracks" && playing) {
       const pos = currentVisualPosition();
       stopSources();
@@ -960,7 +1386,13 @@ export default function App() {
   };
 
   const displayPosition = scrub ?? position;
-  const loopTotalFromStart =
+  const currentMusical = musicalPosition(
+    displayPosition,
+    originalBpm,
+    beatsPerBar,
+    offsetSeconds
+  );
+  const loopTotalMusical =
     repeatEnabled &&
     repeatValidation.errors.length === 0 &&
     repeatStart !== null &&
@@ -981,6 +1413,12 @@ export default function App() {
           }
         )
       : null;
+  const loopTotalFromStart =
+    loopTotalMusical === null
+      ? null
+      : Number.isFinite(loopTotalMusical)
+      ? loopTotalMusical / playbackRate
+      : loopTotalMusical;
 
   const menuItems: { label: string; destination: Screen; description: string }[] = [
     {
@@ -1259,7 +1697,27 @@ export default function App() {
             />
             <small style={mutedText}>
               Arraste e solte para ir até a posição — a reprodução só muda ao soltar.
+              {(clickEnabled || playbackRate !== 1) && tracks.length > 0
+                ? ` Compasso ${currentMusical.bar} · tempo ${currentMusical.beat} de ${beatsPerBar}.`
+                : ""}
             </small>
+            <div style={{ marginTop: 10 }}>
+              <button
+                style={{ ...btn, width: "100%" }}
+                disabled={tracks.length === 0 || detectingSections}
+                onClick={() => void detectSectionsAutomatically()}
+                aria-label="Detectar seções da música automaticamente"
+              >
+                {detectingSections
+                  ? "ANALISANDO AS FAIXAS..."
+                  : "✨ DETECTAR SEÇÕES AUTOMATICAMENTE"}
+              </button>
+              <p style={{ ...mutedText, marginBottom: 0 }}>
+                O app analisa a energia das faixas e <strong>sugere</strong> onde ficam
+                intro, verso, refrão, ponte e final. É uma estimativa: confira e ajuste
+                os marcadores, que continuam editáveis e removíveis.
+              </p>
+            </div>
             <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 10 }}>
               {["INTRO", "VERSO", "PRÉ-REFRÃO", "REFRÃO", "PONTE", "FINAL"].map((name) => (
                 <button
@@ -1310,6 +1768,320 @@ export default function App() {
                 </button>
               </div>
             ))}
+          </div>
+
+          <div style={card}>
+            <h3 style={{ color: GREEN, marginTop: 0 }}>TEMPO / BPM</h3>
+            <p style={{ ...mutedText, marginTop: 0 }}>
+              Informe o BPM original da música e escolha o BPM alvo: as faixas
+              tocam mais rápido ou mais devagar de verdade. Nesta versão o tom
+              muda junto, como numa fita acelerada — manter o tom é evolução futura.
+            </p>
+
+            <div className="tempo-grid">
+              <div>
+                <label htmlFor="bpm-original">BPM original da música</label>
+                <input
+                  id="bpm-original"
+                  style={inputStyle}
+                  type="text"
+                  inputMode="numeric"
+                  value={originalBpmInput}
+                  onChange={(e) => setOriginalBpmInput(e.target.value)}
+                  onBlur={() => {
+                    if (!originalBpmValid) {
+                      setOriginalBpmInput("120");
+                      showStatus(
+                        "info",
+                        "BPM original inválido; voltei para 120. Use um valor entre 30 e 300."
+                      );
+                    } else {
+                      setOriginalBpmInput(String(originalBpm));
+                    }
+                  }}
+                  aria-describedby="bpm-original-help"
+                />
+                <small id="bpm-original-help" style={mutedText}>
+                  {originalBpmValid
+                    ? "É o andamento em que as faixas foram gravadas."
+                    : "Use um valor entre 30 e 300."}
+                </small>
+              </div>
+              <div>
+                <span id="time-signature-label">Compasso</span>
+                <button
+                  style={{ ...btn, width: "100%", marginTop: 4 }}
+                  onClick={() => setTimeSignatureOpen((open) => !open)}
+                  aria-expanded={timeSignatureOpen}
+                  aria-labelledby="time-signature-label"
+                  aria-label={`Compasso atual ${beatsPerBar} por 4. Toque para escolher outro compasso`}
+                >
+                  {beatsPerBar}/4 {timeSignatureOpen ? "▲" : "▼"}
+                </button>
+                <small style={mutedText}>
+                  Tempos por compasso, como 3/4, 4/4, 5/4 ou 6/4.
+                </small>
+              </div>
+              <div>
+                <span id="subdivision-label">Subdivisão do clique</span>
+                <div
+                  role="group"
+                  aria-labelledby="subdivision-label"
+                  style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}
+                >
+                  {[
+                    { value: 1, label: "1", name: "semínima, um clique por tempo" },
+                    { value: 2, label: "2", name: "colcheias, dois cliques por tempo" },
+                    { value: 3, label: "3", name: "tercina, três cliques por tempo" },
+                    { value: 4, label: "4", name: "semicolcheias, quatro cliques por tempo" },
+                  ].map((option) => (
+                    <button
+                      key={option.value}
+                      style={{
+                        ...smallBtn,
+                        flex: "1 1 52px",
+                        background: subdivision === option.value ? GREEN : "#344454",
+                        color: subdivision === option.value ? "#06120f" : "white",
+                      }}
+                      aria-pressed={subdivision === option.value}
+                      aria-label={`Subdivisão ${option.name}`}
+                      onClick={() => setSubdivision(option.value)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                <small style={mutedText}>Cliques por tempo: 1, 2, 3 ou 4.</small>
+              </div>
+            </div>
+
+            {timeSignatureOpen && (
+              <div
+                style={{
+                  marginTop: 12,
+                  background: "#141d27",
+                  border: "1px solid #405163",
+                  borderRadius: 12,
+                  padding: 12,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <strong>Escolha o compasso</strong>
+                  <button
+                    style={smallBtn}
+                    onClick={() => setTimeSignatureOpen(false)}
+                    aria-label="Fechar seleção de compasso"
+                  >
+                    FECHAR ✕
+                  </button>
+                </div>
+                <div
+                  className="time-signature-grid"
+                  role="group"
+                  aria-label="Compassos de 1 por 4 até 16 por 4"
+                >
+                  {Array.from({ length: 16 }, (_, i) => i + 1).map((beats) => (
+                    <button
+                      key={beats}
+                      style={{
+                        ...smallBtn,
+                        background: beatsPerBar === beats ? GREEN : "#344454",
+                        color: beatsPerBar === beats ? "#06120f" : "white",
+                      }}
+                      aria-pressed={beatsPerBar === beats}
+                      aria-label={`Compasso ${beats} por 4`}
+                      onClick={() => {
+                        setBeatsPerBar(beats);
+                        setTimeSignatureOpen(false);
+                        showStatus("info", `Compasso definido para ${beats}/4.`);
+                      }}
+                    >
+                      {beats}/4
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="bpm-target">
+              <div style={{ color: "#a9bac5", fontSize: 13, fontWeight: 800 }}>
+                BPM ALVO
+              </div>
+              <div className="bpm-target-value" aria-live="polite">
+                {targetBpm}
+              </div>
+              <label htmlFor="bpm-target-slider" style={{ position: "absolute", left: -9999 }}>
+                BPM alvo, de 30 a 300
+              </label>
+              <input
+                id="bpm-target-slider"
+                type="range"
+                min="30"
+                max="300"
+                step="1"
+                value={targetBpm}
+                onChange={(e) => setTargetBpm(clampBpm(Number(e.target.value)))}
+                aria-valuetext={`${targetBpm} BPM`}
+              />
+              <div className="bpm-buttons">
+                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm - 5))} aria-label="Diminuir BPM alvo em 5">
+                  −5
+                </button>
+                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm - 1))} aria-label="Diminuir BPM alvo em 1">
+                  −1
+                </button>
+                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm + 1))} aria-label="Aumentar BPM alvo em 1">
+                  +1
+                </button>
+                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm + 5))} aria-label="Aumentar BPM alvo em 5">
+                  +5
+                </button>
+                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm / 2))} aria-label="Dividir BPM alvo por 2">
+                  ÷2
+                </button>
+                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm * 2))} aria-label="Dobrar BPM alvo">
+                  ×2
+                </button>
+              </div>
+              <div className="bpm-buttons">
+                <button style={{ ...btn, flex: "1 1 180px" }} onClick={handleTapTempo} aria-label="Tocar no ritmo para definir o BPM alvo">
+                  👆 TOCAR NO RITMO
+                </button>
+                <button
+                  style={{ ...smallBtn, flex: "1 1 180px" }}
+                  onClick={() => {
+                    setTargetBpm(originalBpm);
+                    setTapHint("");
+                  }}
+                >
+                  VOLTAR AO BPM ORIGINAL
+                </button>
+              </div>
+              {tapHint && <p style={{ ...mutedText, marginBottom: 0 }}>{tapHint}</p>}
+              <p style={{ ...mutedText, marginBottom: 0 }}>
+                Velocidade de reprodução:{" "}
+                <strong style={{ color: GREEN }}>
+                  {playbackRate.toFixed(2).replace(".", ",")}×
+                </strong>{" "}
+                (tocando a cerca de {currentEffectiveBpm} BPM
+                {currentEffectiveBpm !== targetBpm
+                  ? ", limitado à faixa segura de 0,5× a 2×"
+                  : ""}
+                ). Mudar o tempo durante o play reinicia da posição atual.
+              </p>
+            </div>
+
+            <label className="check-label" htmlFor="click-enabled" style={{ marginTop: 8 }}>
+              <input
+                id="click-enabled"
+                type="checkbox"
+                checked={clickEnabled}
+                onChange={(e) => setClickEnabled(e.target.checked)}
+              />
+              CLIQUE DE METRÔNOMO JUNTO COM AS FAIXAS
+            </label>
+            <div className="tempo-grid">
+              <div>
+                <label htmlFor="click-volume">
+                  Volume do clique: {Math.round(clickVolume * 100)}%
+                </label>
+                <input
+                  id="click-volume"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={clickVolume}
+                  onChange={(e) => setClickVolume(Number(e.target.value))}
+                />
+              </div>
+              <div>
+                <label htmlFor="first-beat-offset">
+                  Primeiro tempo começa em (segundos)
+                </label>
+                <input
+                  id="first-beat-offset"
+                  style={inputStyle}
+                  type="text"
+                  inputMode="decimal"
+                  value={offsetInput}
+                  onChange={(e) => setOffsetInput(e.target.value)}
+                  onBlur={() => setOffsetInput(String(offsetSeconds))}
+                />
+                <small style={mutedText}>
+                  Use se a música tem uma introdução antes do tempo 1.
+                </small>
+              </div>
+            </div>
+            {(clickEnabled || playbackRate !== 1) && tracks.length > 0 && (
+              <p style={mutedText} aria-live="off">
+                Agora: compasso {currentMusical.bar}, tempo {currentMusical.beat} de{" "}
+                {beatsPerBar} ({beatsPerBar}/4).
+              </p>
+            )}
+
+            <div className="metronome-display">
+              <div
+                className="metronome-beat"
+                aria-label={
+                  metronomePlaying
+                    ? `Metrônomo no tempo ${metronomeBeat} de ${beatsPerBar}, compasso ${metronomeBar}`
+                    : "Metrônomo parado"
+                }
+              >
+                {metronomePlaying ? metronomeBeat : "–"}
+              </div>
+              <div style={{ flex: "1 1 220px", minWidth: 0 }}>
+                <div className="beat-dots" aria-hidden="true">
+                  {Array.from({ length: beatsPerBar }, (_, i) => i + 1).map((beat) => (
+                    <span
+                      key={beat}
+                      className={`beat-dot${
+                        metronomePlaying && metronomeBeat === beat
+                          ? " beat-dot-active"
+                          : ""
+                      }`}
+                    >
+                      {beat}
+                    </span>
+                  ))}
+                </div>
+                <p style={{ ...mutedText, margin: "8px 0" }}>
+                  {metronomePlaying
+                    ? `Metrônomo sozinho: compasso ${metronomeBar}, ${targetBpm} BPM em ${beatsPerBar}/4.`
+                    : "Metrônomo sozinho, sem as faixas, no BPM alvo e compasso escolhidos."}
+                </p>
+                {metronomePlaying ? (
+                  <button
+                    style={{ ...btn, background: "#d95353", color: "white", width: "100%" }}
+                    onClick={() => stopMetronome(true)}
+                  >
+                    ■ PARAR METRÔNOMO
+                  </button>
+                ) : (
+                  <button
+                    style={{ ...btn, width: "100%" }}
+                    onClick={() => void startMetronome()}
+                    disabled={playing}
+                    aria-label="Iniciar metrônomo independente"
+                  >
+                    ▶ INICIAR METRÔNOMO
+                  </button>
+                )}
+                {playing && !metronomePlaying && (
+                  <small style={mutedText}>
+                    Com as faixas tocando, use o clique sincronizado acima.
+                  </small>
+                )}
+              </div>
+            </div>
           </div>
 
           <div style={card}>
@@ -1489,7 +2261,7 @@ export default function App() {
             )}
             <p style={{ ...mutedText, marginBottom: 0 }}>
               As faixas que repetem voltam ao ponto A; as demais tocam uma vez só e podem
-              terminar antes. Mudar a repetição durante o play reinicia da posição atual.
+              terminar antes. Mudar a repetição ou o tempo durante o play reinicia da posição atual.
             </p>
           </div>
 
@@ -1868,6 +2640,9 @@ export default function App() {
                 </button>
                 <div className="transport-time" aria-hidden="true">
                   {formatTime(displayPosition)} / {formatTime(duration)}
+                  {playing && (clickEnabled || playbackRate !== 1)
+                    ? ` · C${currentMusical.bar} T${currentMusical.beat}`
+                    : ""}
                 </div>
               </div>
             )}

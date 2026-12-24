@@ -102,3 +102,27 @@ Breakpoints em `src/styles.css`:
 - Limite subiu para 18 faixas por projeto, a pedido do usuário.
 - Como cada faixa decodificada ocupa memória (uma faixa estéreo de 4 minutos ≈ 81 MB), 18 faixas longas podem passar de 1,4 GB de RAM. O app agora mostra a memória estimada das faixas carregadas e avisa, sem bloquear, quando o projeto passa de cerca de 1,2 GB.
 - Teste manual sugerido: importar 18 WAVs reais no celular e no iPad, tocar, rotacionar e observar se o navegador mantém a reprodução sem fechar a aba.
+
+## Novas funções: detecção de seções + BPM/compasso/metronomo
+
+### Detecção automática de seções
+- Botão “DETECTAR SEÇÕES AUTOMATICAMENTE” no card da linha do tempo (desabilitado sem faixas, estado “analisando” com processamento em lotes para não travar a tela). Se já houver marcadores, pede confirmação antes de substituir.
+- Método (`src/lib/sectionDetection.ts`): janelas de 0,5s com RMS por faixa normalizado, energia total e fração de faixas ativas; curva de novidade comparando a média dos ~4s anteriores com os ~4s seguintes; picos com limiar adaptativo (fração do pico mais forte, com piso absoluto), distância mínima de 8s entre fronteiras e no máximo 10 seções.
+- Rotulagem provável: INTRO/FINAL por posição, duração e energia; REFRÃO para trecho repetido (similaridade) e/ou energia alta; PRÉ-REFRÃO antes de refrão; PONTE para trecho único depois de pelo menos dois refrões; VERSO nos demais; “SEÇÃO 1” quando não há fronteira clara.
+- **Limitação honesta:** é heurística de energia/atividade, não compreensão musical. Pode errar fronteiras e nomes, principalmente em músicas uniformes, com dinâmica gradual, intro longa ou arranjo atípico. A UI e o status dizem que são sugestões para conferir; marcadores seguem editáveis, removíveis e clicáveis.
+
+### BPM, compasso e metrônomo
+- Card “TEMPO / BPM”: BPM original (30–300, padrão 120), BPM alvo com slider, botões −5/−1/+1/+5/÷2/×2, tap tempo (“TOCAR NO RITMO”), voltar ao original, grade de compasso 1/4 até 16/4 e subdivisões 1–4 por tempo.
+- A velocidade de reprodução muda de verdade (`playbackRate = BPM alvo / BPM original`, limitada a 0,5×–2×, com o BPM efetivo mostrado). Posição visual, linha do tempo, marcadores, seek, pausa/retomada, repetição A/B finita/infinita/parar no B e duração total estimada consideram a taxa (tempos da música continuam em segundos do arquivo; o relógio real é dividido pela taxa).
+- **Limitação honesta:** mudar a velocidade altera o tom junto (efeito “fita”). Manter o tom (time-stretch) fica como evolução futura.
+- Clique sincronizado opcional durante a reprodução, com acento no tempo 1, cliques fracos nas subdivisões, volume próprio e deslocamento do primeiro tempo em segundos; agendamento com lookahead a partir da posição musical, incluindo as voltas do A/B, sem duplicar ao pausar/buscar/reiniciar. Compasso/tempo atual aparece no card, na linha do tempo e na barra inferior.
+- Metrônomo independente (sem faixas): iniciar/parar, número grande do tempo, marcadores 1..N do compasso e contagem de compassos; mudar BPM/compasso/subdivisão com ele tocando reinicia a contagem após uma breve pausa. Trocar tempo/compasso/subdivisão/clique durante o play das faixas reinicia da posição atual com aviso, como já ocorria com a repetição.
+- Preferências de tempo (BPMs, compasso, subdivisão, clique, volume e deslocamento) persistem no `localStorage` com leitura validada.
+
+### Roteiro manual das novas funções (celular e iPad)
+1. **Detecção**: importe uma música real completa (várias faixas), toque em DETECTAR SEÇÕES → confira quantas seções foram sugeridas, se as fronteiras caem perto das viradas reais e renomeie/exclua o que estiver errado. Repita com uma música bem uniforme → não deve inventar dezenas de seções. Com marcadores existentes, confirme que ele pede confirmação antes de substituir.
+2. **BPM**: com BPM original 120, alvo 90 → música mais lenta e tom mais grave; alvo 150 → mais rápida e tom mais agudo; confira posição/linha do tempo e marcadores coerentes. Teste slider, −5/−1/+1/+5, ÷2, ×2, tap tempo tocando no ritmo e “voltar ao original”.
+3. **Compassos e subdivisões**: selecione 3/4, 5/4 e 6/4 na grade; ligue o clique sincronizado e confira acento no tempo 1 e contagem de compasso/tempo. Alterne subdivisões 1, 2, 3 e 4.
+4. **Clique + A/B + velocidade**: A/B finito e infinito com BPM alterado e clique ligado → cliques acompanham as voltas sem duplicar; pausar, buscar posição e retomar não duplicam cliques; “parar no B” para no ponto certo também com velocidade alterada.
+5. **Metrônomo sozinho**: iniciar/parar, número do tempo e contagem de compassos em 4/4 e 5/4, mudar BPM/compasso com ele tocando.
+6. **Rotação**: girar celular e iPad (retrato/paisagem) com o card de tempo aberto, grade de compasso aberta e metrônomo tocando → sem rolagem horizontal, botões tocáveis, barra inferior sem cobrir o conteúdo.
