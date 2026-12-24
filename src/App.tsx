@@ -1913,7 +1913,7 @@ export default function App() {
             <span className="intro-title">
               MULTIMUSIC <strong>STUDIO</strong>
             </span>
-            <span className="intro-slogan">Sua mesa digital multitrack no bolso.</span>
+            <span className="intro-slogan">Seu estúdio no seu bolso.</span>
             <span className="intro-features" aria-hidden="true">
               <span>Até {MAX_TRACKS} faixas WAV</span>
               <span>BPM e compasso</span>
