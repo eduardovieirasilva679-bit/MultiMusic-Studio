@@ -2050,3 +2050,14 @@ input[type="checkbox"] {
     padding-right: 7px;
   }
 }
+
+.create-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.create-actions .btn {
+  flex: 1 1 180px;
+}

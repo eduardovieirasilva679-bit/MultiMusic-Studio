@@ -267,10 +267,10 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
     excluir pede confirmação, estado vazio amigável com atalho para novo
     projeto e aviso honesto de que só o nome é salvo neste aparelho, não
     os WAV. Voltar ao menu.
-  - **Criar faixa**: “Importar faixas WAV” abre o seletor de arquivos e vai
-    para a mesa/MIXER com a importação de sempre (validação, limite de 18,
-    relatório de recusados); “Gravar voz/instrumento” marcado como em
-    desenvolvimento, botão desabilitado. Voltar ao menu.
+  - **Criar faixa**: será só para gravar áudio e salvar no celular,
+    marcada como em desenvolvimento (desenvolvimento futuro, a pedido do
+    usuário). Importar WAV fica em Novo projeto e Projetos salvos, que
+    abrem a mesa completa (mixer, BPM etc.). Voltar ao menu.
   - **Conhecer MultiMusic Pro**: apresentação dos benefícios planejados
     (mais faixas, gravação, efeitos por canal, projeto completo salvo,
     apresentação ao vivo, exportar mixagem), marcada como em
@@ -317,9 +317,9 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
 3. **Projetos salvos**: sem nenhum nome → estado vazio e atalho de novo
    projeto; salvar um nome na aba PROJETO, voltar ao menu → nome aparece;
    ABRIR leva à mesa com o nome; EXCLUIR pede confirmação.
-4. **Criar faixa**: Importar WAV abre o seletor e cai no mixer importando;
-   cancelar o seletor deixa você no mixer; gravação aparece como em
-   desenvolvimento, sem botão funcional.
+4. **Criar faixa**: gravação aparece como em desenvolvimento, sem botão
+   funcional e sem importar WAV; atalhos levam a Novo projeto e Projetos
+   salvos, onde importar WAV e a mesa completa estão disponíveis.
 5. **Com faixas carregadas**: dar play na mesa, tocar em MENU → reprodução
    pausa e o menu mostra “Continuar projeto atual” com nome/contagem;
    continuar volta à mesa com faixas e posição preservadas. Novo projeto

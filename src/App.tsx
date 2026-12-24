@@ -1709,11 +1709,6 @@ export default function App() {
     if (newProject()) goToDesk("mixer");
   };
 
-  const importFromCreateScreen = () => {
-    goToDesk("mixer");
-    fileInputRef.current?.click();
-  };
-
   /** Som curto de abertura, sintetizado e disparado pelo toque de entrar. */
   const playIntroSound = async () => {
     try {
@@ -2003,7 +1998,7 @@ export default function App() {
                 <MenuIcon id="criar" />
                 <span>
                   <strong>Criar faixa</strong>
-                  <small>Importar WAV ou gravar</small>
+                  <small>Gravar áudio e salvar no celular</small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
@@ -2074,44 +2069,35 @@ export default function App() {
 
       {screen === "criar" && (
         <section className="screen" aria-label="Criar faixa">
-          {screenHeader("Criar faixa", "Traga áudio para a sua mesa.")}
+          {screenHeader("Criar faixa", "Gravar áudio e salvar no celular.")}
           <div className="screen-content">
-            <div className="create-grid">
-              <article className="card screen-card create-card">
-                <MenuIcon id="importar" />
-                <h2>Importar faixas WAV</h2>
-                <p className="muted">
-                  Selecione até {MAX_TRACKS} arquivos WAV do aparelho. Eles abrem direto
-                  no mixer, prontos para volume, pan, mute e solo.
-                </p>
-                <p className="create-meta">
-                  {tracks.length}/{MAX_TRACKS} faixas já carregadas
-                </p>
-                <button
-                  className="btn btn-primary btn-large btn-block"
-                  onClick={importFromCreateScreen}
-                  disabled={!!importing || tracks.length >= MAX_TRACKS}
-                >
-                  {importButtonLabel}
+            <div className="card screen-card create-card create-card-disabled">
+              <MenuIcon id="gravar" />
+              <h2>Gravar voz/instrumento</h2>
+              <p>
+                <strong className="warning-text">EM DESENVOLVIMENTO</strong>
+              </p>
+              <p className="muted">
+                Esta parte será só para gravar áudio pelo microfone ou interface e
+                salvar a faixa no celular. Ela ainda não funciona nesta versão e
+                será desenvolvida depois.
+              </p>
+              <p className="muted">
+                Para importar faixas WAV e usar o mixer, BPM e o restante da mesa,
+                entre em <strong>Novo projeto</strong> ou em{" "}
+                <strong>Projetos salvos</strong>.
+              </p>
+              <button className="btn btn-ghost btn-large btn-block" disabled aria-disabled="true">
+                GRAVAÇÃO INDISPONÍVEL
+              </button>
+              <div className="create-actions">
+                <button className="btn btn-primary btn-large" onClick={startNewProjectFromMenu}>
+                  NOVO PROJETO
                 </button>
-                {importingBox}
-                {importReportBox}
-              </article>
-              <article className="card screen-card create-card create-card-disabled">
-                <MenuIcon id="gravar" />
-                <h2>Gravar voz/instrumento</h2>
-                <p>
-                  <strong className="warning-text">EM DESENVOLVIMENTO</strong>
-                </p>
-                <p className="muted">
-                  A gravação pelo microfone ou interface de áudio ainda não funciona
-                  nesta versão. Por enquanto, grave em outro app, exporte em WAV e
-                  importe aqui.
-                </p>
-                <button className="btn btn-ghost btn-large btn-block" disabled aria-disabled="true">
-                  GRAVAÇÃO INDISPONÍVEL
+                <button className="btn btn-ghost btn-large" onClick={() => setScreen("salvos")}>
+                  PROJETOS SALVOS
                 </button>
-              </article>
+              </div>
             </div>
           </div>
         </section>
