@@ -373,7 +373,9 @@ Paisagem grande (pedido complementar do usuário): ao girar o celular/
 iPad, os elementos ficam grandes aproveitando a tela, sem encolher —
 canais mais largos (140px no celular deitado, 162px no iPad/desktop
 deitado), fader mais alto com cap maior, botões MUTE/SOLO/RPT e pan
-maiores e fontes de nomes/valores maiores, master também grande. Para
+maiores e fontes de nomes/valores maiores; o MASTER acompanha o
+mesmo tamanho dos canais (mesma largura de faixa e mesmo cap), só
+destacado por cor/borda e fixo à direita. Para
 caber, cabeçalho, abas e transporte ficam finos em paisagem (sem sumir
 com funções essenciais) e o mixer ocupa quase toda a altura; a rolagem
 horizontal dos canais continua quando não couberem todos. Retrato segue
@@ -421,3 +423,19 @@ celular/iPad na aba TEMPO/BPM conferindo cap maior deitado sem
 cortar botões, e trocar os 4 temas (cap grafite legível em todos).
 Sem validação visual em aparelho real neste ambiente — só
 CSS/estrutura, tipos, testes e build.
+
+
+Ajuste fino posterior (2026-12-24): a pedido do usuário, o MASTER
+ficou explicitamente do MESMO tamanho dos canais — largura única via
+variável `--channel-width` (118px retrato celular, 126px a partir de
+641px, 134px a partir de 1181px, 140px celular deitado, 162px
+iPad/desktop deitado) e mesmo cap de fader, com o espaçador do master
+igual à altura do bloco de pan dos canais para a área do fader ter a
+mesma altura. O fader de BPM usa as mesmas variáveis de cap
+(`--cap-short`/`--cap-long`: 46×84 retrato, 50×88 celular deitado,
+54×96 iPad deitado) com largura/altura trocadas, ou seja, o mesmo cap
+do master/volume apenas deitado — mesmo degradê, ranhuras, linha
+central branca, cintura, sombra, slot preto de 9px e escala com
+tracinhos. Conferir no aparelho: master alinhado e do mesmo tamanho
+dos canais em pé e deitado, e o fader de BPM idêntico ao do master
+girado.

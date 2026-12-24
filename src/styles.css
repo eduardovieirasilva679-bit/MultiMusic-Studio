@@ -46,6 +46,10 @@ body {
   --led-ok: #35d461;
   --led-hot: #f5c518;
   --led-peak: #e5484d;
+  /* Cap de fader de mesa: MESMAS dimensoes no volume/master (em pe) e
+     no BPM (deitado, largura/altura trocadas). Paisagem so muda aqui. */
+  --cap-short: 46px;
+  --cap-long: 84px;
   height: 100vh;
   height: 100dvh;
   display: flex;
@@ -508,6 +512,8 @@ input[type="checkbox"] {
 /* ---------- Mixer: banco de canais ---------- */
 
 .channel-bank {
+  /* Largura unica da faixa: canais e MASTER sempre do mesmo tamanho. */
+  --channel-width: 118px;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -521,7 +527,7 @@ input[type="checkbox"] {
 
 .channel-strip {
   flex: none;
-  width: 118px;
+  width: var(--channel-width);
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -533,14 +539,14 @@ input[type="checkbox"] {
 }
 
 @media (min-width: 641px) {
-  .channel-strip {
-    width: 126px;
+  .channel-bank {
+    --channel-width: 126px;
   }
 }
 
 @media (min-width: 1181px) {
-  .channel-strip {
-    width: 134px;
+  .channel-bank {
+    --channel-width: 134px;
   }
   .panel-mixer {
     padding: 12px;
@@ -548,6 +554,8 @@ input[type="checkbox"] {
 }
 
 .channel-master {
+  /* Mesmo tamanho dos canais (largura via --channel-width e mesmo cap
+     de fader); o destaque e so cor/borda e ficar fixo a direita. */
   position: sticky;
   right: 0;
   z-index: 2;
@@ -617,7 +625,8 @@ input[type="checkbox"] {
 }
 
 .master-spacer {
-  height: 58px;
+  /* Pan (40px) + rotulos L/C/R (12px + 1px) dos canais. */
+  height: 53px;
   flex: none;
 }
 
@@ -834,8 +843,8 @@ input[type="checkbox"] {
 .fader-thumb {
   position: absolute;
   left: 50%;
-  width: 46px;
-  height: 84px;
+  width: var(--cap-short);
+  height: var(--cap-long);
   transform: translate(-50%, 50%);
   clip-path: polygon(
     7% 0,
@@ -982,6 +991,7 @@ input[type="checkbox"] {
   display: flex;
   justify-content: space-between;
   font-size: 10px;
+  line-height: 1.2;
   color: var(--muted);
   font-weight: 800;
   padding: 1px 2px 0;
@@ -1241,8 +1251,8 @@ input[type="checkbox"] {
 .bpm-fader-thumb {
   position: absolute;
   top: 50%;
-  width: 84px;
-  height: 46px;
+  width: var(--cap-long);
+  height: var(--cap-short);
   transform: translate(-50%, -50%);
   clip-path: polygon(
     0 7%,
@@ -1690,8 +1700,10 @@ input[type="checkbox"] {
   .panel-mixer {
     padding: 6px;
   }
+  .channel-bank {
+    --channel-width: 96px;
+  }
   .channel-strip {
-    width: 96px;
     gap: 3px;
     padding: 5px;
   }
@@ -1702,7 +1714,7 @@ input[type="checkbox"] {
     display: none;
   }
   .master-spacer {
-    height: 44px;
+    height: 40px;
   }
   .pan {
     height: 36px;
@@ -2495,11 +2507,11 @@ input[type="checkbox"] {
     gap: 5px;
   }
   .channel-bank {
+    --channel-width: 140px;
     gap: 8px;
     padding-bottom: 2px;
   }
   .channel-strip {
-    width: 140px;
     gap: 4px;
     padding: 6px;
     border-radius: 14px;
@@ -2535,7 +2547,8 @@ input[type="checkbox"] {
     display: none;
   }
   .master-spacer {
-    height: 42px;
+    /* Pan de 40px sem rotulos no celular deitado. */
+    height: 40px;
   }
   .toggle-btn {
     min-height: 42px;
@@ -2559,16 +2572,12 @@ input[type="checkbox"] {
   .fader {
     min-width: 70px;
   }
-  .fader-thumb {
-    width: 50px;
-    height: 88px;
+  .app-shell {
+    --cap-short: 50px;
+    --cap-long: 88px;
   }
   .bpm-fader {
     height: 78px;
-  }
-  .bpm-fader-thumb {
-    width: 88px;
-    height: 50px;
   }
   .bpm-fader-mark {
     font-size: 11px;
@@ -2621,10 +2630,10 @@ input[type="checkbox"] {
     gap: 10px;
   }
   .channel-bank {
+    --channel-width: 162px;
     gap: 10px;
   }
   .channel-strip {
-    width: 162px;
     gap: 7px;
     padding: 9px;
     border-radius: 16px;
@@ -2655,7 +2664,8 @@ input[type="checkbox"] {
     font-size: 11px;
   }
   .master-spacer {
-    height: 70px;
+    /* Pan de 54px + rotulos no iPad deitado. */
+    height: 68px;
   }
   .toggle-btn {
     min-height: 52px;
@@ -2676,16 +2686,12 @@ input[type="checkbox"] {
   .fader {
     min-width: 78px;
   }
-  .fader-thumb {
-    width: 54px;
-    height: 96px;
+  .app-shell {
+    --cap-short: 54px;
+    --cap-long: 96px;
   }
   .bpm-fader {
     height: 84px;
-  }
-  .bpm-fader-thumb {
-    width: 96px;
-    height: 54px;
   }
   .bpm-fader-mark {
     font-size: 12px;
