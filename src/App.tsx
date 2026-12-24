@@ -91,6 +91,7 @@ const THEME_KEY = "multimusic-theme";
 
 type ThemeId = "yamaha" | "ui24" | "x32" | "classico";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
+type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "mesa";
 
 const THEMES: { id: ThemeId; label: string }[] = [
   { id: "yamaha", label: "Azul" },
@@ -114,6 +115,67 @@ const CHANNEL_COLORS = [
   "#4ecdc4", "#f2e14c", "#5b8e7d", "#bc4b51", "#8ecae6", "#ffb703",
   "#90be6d", "#f3722c", "#577590", "#c77dff", "#43aa8b", "#f9c74f",
 ];
+
+type MenuIconId = "novo" | "salvos" | "criar" | "pro" | "importar" | "gravar" | "continuar";
+
+function MenuIcon({ id }: { id: MenuIconId }) {
+  const paths: Record<MenuIconId, JSX.Element> = {
+    novo: (
+      <>
+        <path d="M12 5v14M5 12h14" />
+      </>
+    ),
+    salvos: (
+      <>
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+        <path d="M3 10h18" />
+      </>
+    ),
+    criar: (
+      <>
+        <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" />
+      </>
+    ),
+    pro: (
+      <>
+        <path d="m4 18 1.5-9L11 13l3-7 3 7 5.5-4L21 18Z" />
+        <path d="M4 21h17" />
+      </>
+    ),
+    importar: (
+      <>
+        <path d="M12 4v11M7 10l5 5 5-5" />
+        <path d="M4 19h16" />
+      </>
+    ),
+    gravar: (
+      <>
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+      </>
+    ),
+    continuar: (
+      <>
+        <path d="m7 5 12 7-12 7Z" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      className="menu-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {paths[id]}
+    </svg>
+  );
+}
 
 /** Medidor vertical de LEDs do canal (nível real via AnalyserNode). */
 function LedMeter({ value, label }: { value: number; label: string }) {
@@ -428,6 +490,7 @@ function readTempoSettings(): TempoSettings {
 }
 
 export default function App() {
+  const [screen, setScreen] = useState<ScreenId>("intro");
   const [activeTab, setActiveTab] = useState<TabId>("mixer");
   const [theme, setTheme] = useState<ThemeId>(() => readTheme());
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -1447,7 +1510,7 @@ export default function App() {
     showStatus("info", `Nome de projeto “${name}” excluído.`);
   };
 
-  const newProject = () => {
+  const newProject = (): boolean => {
     const hasWork = tracks.length > 0 || markers.length > 0;
     if (
       hasWork &&
@@ -1455,7 +1518,7 @@ export default function App() {
         "Criar um novo projeto apaga as faixas e marcadores da sessão atual (os nomes salvos continuam). Continuar?"
       )
     ) {
-      return;
+      return false;
     }
     stopMetronome();
     stopSources();
@@ -1478,6 +1541,7 @@ export default function App() {
     setProjectName("Meu projeto");
     if (fileInputRef.current) fileInputRef.current.value = "";
     showStatus("success", "Novo projeto criado, tudo zerado.");
+    return true;
   };
 
   const duplicateProject = () => {
@@ -1608,6 +1672,96 @@ export default function App() {
     document.getElementById(`tab-${tabs[next].id}`)?.focus();
   };
 
+  const refreshProjects = () => {
+    const { names, error } = readSavedProjects();
+    setProjects(names);
+    if (error) {
+      showStatus("error", "Os nomes de projetos salvos estavam corrompidos e foram ignorados.");
+    }
+  };
+
+  const goToDesk = (tab: TabId = "mixer") => {
+    setActiveTab(tab);
+    setScreen("mesa");
+  };
+
+  const goToMenu = () => {
+    // O transporte so existe na mesa: sair para o menu pausa a reproducao
+    // (sem apagar faixas) e para o metronomo independente.
+    if (playing) pauseAudio();
+    if (metronomePlayingRef.current) stopMetronome();
+    refreshProjects();
+    setScreen("menu");
+  };
+
+  const openSavedProject = (name: string) => {
+    setProjectName(name);
+    goToDesk("mixer");
+    showStatus(
+      "info",
+      tracks.length > 0
+        ? `Nome “${name}” carregado. As faixas do mixer foram mantidas.`
+        : `Nome “${name}” carregado. Importe os arquivos WAV do projeto.`
+    );
+  };
+
+  const startNewProjectFromMenu = () => {
+    if (newProject()) goToDesk("mixer");
+  };
+
+  const importFromCreateScreen = () => {
+    goToDesk("mixer");
+    fileInputRef.current?.click();
+  };
+
+  /** Som curto de abertura, sintetizado e disparado pelo toque de entrar. */
+  const playIntroSound = async () => {
+    try {
+      const context = getAudioContext();
+      await context.resume();
+      const startAt = context.currentTime + 0.02;
+      const master = context.createGain();
+      master.gain.setValueAtTime(0.0001, startAt);
+      master.gain.exponentialRampToValueAtTime(0.14, startAt + 0.05);
+      master.gain.exponentialRampToValueAtTime(0.0001, startAt + 1.15);
+      master.connect(context.destination);
+      [261.63, 329.63, 392, 523.25].forEach((frequency, index) => {
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        const noteStart = startAt + index * 0.1;
+        oscillator.type = index === 3 ? "sine" : "triangle";
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, noteStart);
+        gain.gain.exponentialRampToValueAtTime(0.55, noteStart + 0.035);
+        gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.72);
+        oscillator.connect(gain);
+        gain.connect(master);
+        oscillator.start(noteStart);
+        oscillator.stop(noteStart + 0.78);
+      });
+    } catch {
+      /* Audio bloqueado/indisponivel: entrar no app nao depende do som. */
+    }
+  };
+
+  const enterApp = (withSound: boolean) => {
+    if (withSound) void playIntroSound();
+    refreshProjects();
+    setScreen("menu");
+  };
+
+  useEffect(() => {
+    const targetId =
+      screen === "intro"
+        ? "intro-enter"
+        : screen === "mesa"
+        ? `tab-${activeTab}`
+        : `screen-title-${screen}`;
+    document.getElementById(targetId)?.focus({ preventScroll: true });
+    // activeTab entra so para focar a aba certa ao chegar na mesa.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen]);
+
   const importButtonLabel = importing
     ? `IMPORTANDO ${importing.current}/${importing.total}…`
     : tracks.length >= MAX_TRACKS
@@ -1680,6 +1834,53 @@ export default function App() {
     </div>
   );
 
+  const statusToast = status && (
+    <div
+      className={`status-toast${screen === "mesa" ? "" : " status-toast-menu"} status-${status.kind}`}
+      role={status.kind === "error" ? "alert" : "status"}
+      aria-live={status.kind === "error" ? "assertive" : "polite"}
+    >
+      <span>{status.text}</span>
+      <button onClick={() => setStatus(null)} aria-label="Fechar aviso">
+        ✕
+      </button>
+    </div>
+  );
+
+  const themePicker = (
+    <label className="theme-picker">
+      <span className="sr-only">Tema da mesa</span>
+      <select
+        value={theme}
+        onChange={(e) => setTheme(e.target.value as ThemeId)}
+        aria-label="Tema da mesa de som"
+      >
+        {THEMES.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  const screenHeader = (title: string, subtitle: string) => (
+    <header className="screen-header">
+      <button
+        className="btn btn-ghost btn-small screen-back"
+        onClick={goToMenu}
+        aria-label="Voltar ao menu principal"
+      >
+        ← MENU
+      </button>
+      <div className="screen-heading">
+        <h1 id={`screen-title-${screen}`} tabIndex={-1}>{title}</h1>
+        <p>{subtitle}</p>
+      </div>
+      {themePicker}
+    </header>
+  );
+
   return (
     <main className="app-shell" data-theme={theme}>
       <input
@@ -1692,7 +1893,268 @@ export default function App() {
         onChange={(e) => void importFiles(e.target.files)}
       />
 
+      {screen === "intro" && (
+        <section className="screen intro-screen" aria-label="Introdução do MultiMusic Studio">
+          <button
+            id="intro-enter"
+            className="intro-enter"
+            onClick={() => enterApp(true)}
+            aria-label="Entrar no MultiMusic Studio com som de abertura"
+          >
+            <span className="intro-cover" aria-hidden="true">
+              <span className="intro-logo">MM</span>
+              <span className="intro-bars">
+                {Array.from({ length: 25 }).map((_, i) => (
+                  <span
+                    key={i}
+                    style={{
+                      height: `${22 + ((i * 29) % 72)}%`,
+                      animationDelay: `${(i % 9) * 0.09}s`,
+                    }}
+                  />
+                ))}
+              </span>
+            </span>
+            <span className="intro-title">
+              MULTIMUSIC <strong>STUDIO</strong>
+            </span>
+            <span className="intro-slogan">Sua mesa digital multitrack no bolso.</span>
+            <span className="intro-features" aria-hidden="true">
+              <span>Até {MAX_TRACKS} faixas WAV</span>
+              <span>BPM e compasso</span>
+              <span>Seções automáticas</span>
+            </span>
+            <span className="intro-touch">TOQUE PARA ENTRAR</span>
+          </button>
+          <button
+            className="btn btn-ghost intro-silent"
+            onClick={() => enterApp(false)}
+            aria-label="Entrar no MultiMusic Studio sem som"
+          >
+            Entrar sem som
+          </button>
+        </section>
+      )}
+
+      {screen === "menu" && (
+        <section className="screen menu-screen" aria-label="Menu principal">
+          <header className="screen-header menu-header">
+            <div className="brand" aria-hidden="true">
+              <span className="brand-mark">MM</span>
+              <span className="brand-text">
+                MULTIMUSIC <strong>STUDIO</strong>
+              </span>
+            </div>
+            {themePicker}
+          </header>
+          <div className="screen-content menu-content">
+            <h1 id="screen-title-menu" className="screen-title" tabIndex={-1}>
+              Menu principal
+            </h1>
+            <p className="screen-subtitle">
+              {tracks.length > 0
+                ? `${projectName.trim() || "Meu projeto"} · ${tracks.length} faixa(s) carregada(s) nesta sessão.`
+                : "Comece um projeto, abra um nome salvo ou crie suas faixas."}
+            </p>
+            {tracks.length > 0 && (
+              <button
+                className="menu-continue"
+                onClick={() => goToDesk("mixer")}
+                aria-label={`Continuar projeto atual ${projectName.trim() || "Meu projeto"}, com ${tracks.length} faixas`}
+              >
+                <MenuIcon id="continuar" />
+                <span>
+                  <strong>Continuar projeto atual</strong>
+                  <small>
+                    {projectName.trim() || "Meu projeto"} · {tracks.length}/{MAX_TRACKS} faixas
+                  </small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+            )}
+            <nav className="menu-grid" aria-label="Opções do menu principal">
+              <button className="menu-card" onClick={startNewProjectFromMenu}>
+                <MenuIcon id="novo" />
+                <span>
+                  <strong>Novo projeto</strong>
+                  <small>Começar com a mesa limpa</small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+              <button
+                className="menu-card"
+                onClick={() => {
+                  refreshProjects();
+                  setScreen("salvos");
+                }}
+              >
+                <MenuIcon id="salvos" />
+                <span>
+                  <strong>Projetos salvos</strong>
+                  <small>
+                    {projects.length === 0
+                      ? "Nenhum nome salvo ainda"
+                      : `${projects.length} nome(s) neste aparelho`}
+                  </small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+              <button className="menu-card" onClick={() => setScreen("criar")}>
+                <MenuIcon id="criar" />
+                <span>
+                  <strong>Criar faixa</strong>
+                  <small>Importar WAV ou gravar</small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+              <button className="menu-card menu-card-pro" onClick={() => setScreen("pro")}>
+                <MenuIcon id="pro" />
+                <span>
+                  <strong>Conhecer MultiMusic Pro</strong>
+                  <small>Recursos planejados</small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+            </nav>
+          </div>
+        </section>
+      )}
+
+      {screen === "salvos" && (
+        <section className="screen" aria-label="Projetos salvos">
+          {screenHeader("Projetos salvos", "Nomes guardados neste aparelho.")}
+          <div className="screen-content">
+            <div className="card screen-card">
+              <div className="alert-box alert-warning screen-note" role="note">
+                Por enquanto, salvar guarda <strong>só o nome do projeto</strong> neste
+                aparelho — os arquivos WAV não são guardados. Ao abrir, importe as
+                faixas de novo na mesa.
+              </div>
+              {projects.length === 0 ? (
+                <div className="screen-empty">
+                  <MenuIcon id="salvos" />
+                  <h2>Nenhum projeto salvo ainda</h2>
+                  <p>
+                    Crie um projeto na mesa e use SALVAR NOME na aba PROJETO para ele
+                    aparecer aqui.
+                  </p>
+                  <button className="btn btn-primary btn-large" onClick={startNewProjectFromMenu}>
+                    CRIAR NOVO PROJETO
+                  </button>
+                </div>
+              ) : (
+                <div className="saved-list" aria-label={`${projects.length} projetos salvos`}>
+                  {projects.map((name) => (
+                    <div key={name} className="saved-row saved-row-large">
+                      <strong title={name}>{name}</strong>
+                      <span className="saved-actions">
+                        <button
+                          className="btn btn-primary"
+                          onClick={() => openSavedProject(name)}
+                          aria-label={`Abrir projeto ${name} na mesa`}
+                        >
+                          ABRIR
+                        </button>
+                        <button
+                          className="btn btn-danger"
+                          onClick={() => deleteProjectName(name)}
+                          aria-label={`Excluir nome de projeto ${name}`}
+                        >
+                          EXCLUIR
+                        </button>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {screen === "criar" && (
+        <section className="screen" aria-label="Criar faixa">
+          {screenHeader("Criar faixa", "Traga áudio para a sua mesa.")}
+          <div className="screen-content">
+            <div className="create-grid">
+              <article className="card screen-card create-card">
+                <MenuIcon id="importar" />
+                <h2>Importar faixas WAV</h2>
+                <p className="muted">
+                  Selecione até {MAX_TRACKS} arquivos WAV do aparelho. Eles abrem direto
+                  no mixer, prontos para volume, pan, mute e solo.
+                </p>
+                <p className="create-meta">
+                  {tracks.length}/{MAX_TRACKS} faixas já carregadas
+                </p>
+                <button
+                  className="btn btn-primary btn-large btn-block"
+                  onClick={importFromCreateScreen}
+                  disabled={!!importing || tracks.length >= MAX_TRACKS}
+                >
+                  {importButtonLabel}
+                </button>
+                {importingBox}
+                {importReportBox}
+              </article>
+              <article className="card screen-card create-card create-card-disabled">
+                <MenuIcon id="gravar" />
+                <h2>Gravar voz/instrumento</h2>
+                <p>
+                  <strong className="warning-text">EM DESENVOLVIMENTO</strong>
+                </p>
+                <p className="muted">
+                  A gravação pelo microfone ou interface de áudio ainda não funciona
+                  nesta versão. Por enquanto, grave em outro app, exporte em WAV e
+                  importe aqui.
+                </p>
+                <button className="btn btn-ghost btn-large btn-block" disabled aria-disabled="true">
+                  GRAVAÇÃO INDISPONÍVEL
+                </button>
+              </article>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {screen === "pro" && (
+        <section className="screen" aria-label="Conhecer MultiMusic Pro">
+          {screenHeader("MultiMusic Pro", "Uma prévia do que está sendo planejado.")}
+          <div className="screen-content">
+            <div className="card screen-card pro-hero">
+              <MenuIcon id="pro" />
+              <h2>Mais mesa, mais palco, mais projeto</h2>
+              <p>
+                <strong className="warning-text">EM DESENVOLVIMENTO</strong> — ainda não
+                há versão Pro para comprar ou assinar. Esta tela só apresenta as
+                ideias planejadas, sem preço e sem promessa de lançamento.
+              </p>
+              <ul className="pro-benefits">
+                <li><strong>Mais faixas</strong><span>Projetos maiores que o limite atual.</span></li>
+                <li><strong>Gravação</strong><span>Voz e instrumentos direto no app.</span></li>
+                <li><strong>Efeitos por canal</strong><span>EQ, reverb, delay e mais.</span></li>
+                <li><strong>Projeto completo salvo</strong><span>Faixas, mixagem e marcadores juntos.</span></li>
+                <li><strong>Apresentação ao vivo</strong><span>Lista de músicas e cenas para o palco.</span></li>
+                <li><strong>Exportar mixagem</strong><span>Gerar o áudio final do projeto.</span></li>
+              </ul>
+              <button className="btn btn-ghost btn-large btn-block" disabled aria-disabled="true">
+                PRO EM DESENVOLVIMENTO
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {screen === "mesa" && (
+        <>
       <header className="app-header">
+        <button
+          className="btn btn-ghost btn-small header-menu"
+          onClick={goToMenu}
+          aria-label="Voltar ao menu principal sem apagar as faixas"
+        >
+          ☰ <span className="header-menu-label">MENU</span>
+        </button>
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">MM</span>
           <span className="brand-text">
@@ -2434,16 +2896,7 @@ export default function App() {
                         <span className="saved-actions">
                           <button
                             className="btn btn-primary btn-small"
-                            onClick={() => {
-                              setProjectName(name);
-                              selectTab("mixer");
-                              showStatus(
-                                "info",
-                                tracks.length > 0
-                                  ? `Nome “${name}” carregado. As faixas do mixer foram mantidas.`
-                                  : `Nome “${name}” carregado. Importe os arquivos WAV do projeto.`
-                              );
-                            }}
+                            onClick={() => openSavedProject(name)}
                             aria-label={`Abrir projeto ${name}`}
                           >
                             ABRIR
@@ -2571,18 +3024,7 @@ export default function App() {
         )}
       </div>
 
-      {status && (
-        <div
-          className={`status-toast status-${status.kind}`}
-          role={status.kind === "error" ? "alert" : "status"}
-          aria-live={status.kind === "error" ? "assertive" : "polite"}
-        >
-          <span>{status.text}</span>
-          <button onClick={() => setStatus(null)} aria-label="Fechar aviso">
-            ✕
-          </button>
-        </div>
-      )}
+      {statusToast}
 
       <footer className="transport" aria-label="Transporte">
         {playing ? (
@@ -2624,6 +3066,9 @@ export default function App() {
           MASTER {Math.round(volumeMaster * 100)}%
         </div>
       </footer>
+        </>
+      )}
+      {screen !== "mesa" && statusToast}
     </main>
   );
 }

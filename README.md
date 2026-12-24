@@ -1,6 +1,6 @@
 # MultiMusic Studio
 
-Mixer multitrack de arquivos WAV que roda direto no navegador (celular, iPad/tablet e computador), com interface compacta de **mesa de som digital**: canais lado a lado com fader vertical, pan, mute/solo e medidor de LEDs, navegação por abas e temas de cores no estilo de mesas digitais (azul, laranja, amarelo e verde). Importe até 18 faixas e use marcadores de seção (intro, verso, refrão...), detecção automática de seções, repetição A/B, mudança de BPM com metrônomo e clique sincronizado para ensaiar trechos — sem rolagem de página.
+Mixer multitrack de arquivos WAV que roda direto no navegador (celular, iPad/tablet e computador), com **introdução, menu principal** e interface compacta de **mesa de som digital**: canais lado a lado com fader vertical, pan, mute/solo e medidor de LEDs, navegação por abas e temas de cores no estilo de mesas digitais (azul, laranja, amarelo e verde). Importe até 18 faixas e use marcadores de seção (intro, verso, refrão...), detecção automática de seções, repetição A/B, mudança de BPM com metrônomo e clique sincronizado para ensaiar trechos — sem rolagem de página.
 
 Feito com React 18 + TypeScript (Create React App / react-scripts 5) e Web Audio API. Sem backend: nenhum áudio sai do seu dispositivo.
 
@@ -32,6 +32,7 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 - Waveform e meters reais (picos do áudio decodificado e nível via `AnalyserNode`).
 - **Detecção automática de seções**: botão na linha do tempo analisa a energia e as faixas ativas e sugere marcadores de intro/verso/pré-refrão/refrão/ponte/final. É uma estimativa editável, não uma certeza — confira e ajuste.
 - **Tempo/BPM e metrônomo**: BPM original e alvo (slider, botões −5/−1/+1/+5/÷2/×2 e tap tempo), compasso de 1/4 a 16/4, subdivisões do clique (1–4 por tempo), clique sincronizado com as faixas (acento no tempo 1, volume e deslocamento do primeiro tempo) e metrônomo independente com contagem de tempos/compassos. As preferências de tempo ficam salvas neste dispositivo.
+- **Introdução e menu principal**: o app abre numa capa em tela cheia no tema escolhido, com animação de equalizador e som curto de abertura ao tocar para entrar (ou botão para entrar sem som). O menu principal tem **Novo projeto**, **Projetos salvos**, **Criar faixa** e **Conhecer MultiMusic Pro**; com faixas carregadas, também aparece **Continuar projeto atual**. Da mesa, o botão MENU no cabeçalho volta ao menu sem apagar as faixas (pausando a reprodução).
 - **Interface de mesa digital compacta, sem rolagem de página**: cabeçalho enxuto (projeto, tema, importar), abas **MIXER | LINHA DO TEMPO | TEMPO/BPM | PROJETO** (trocar de aba não interrompe a reprodução) e transporte fixo embaixo com play/pause/stop, posição, BPM/compasso e master. Rolagem só dentro do painel ou do banco de canais.
 - **Mixer como mesa**: cada faixa é um canal vertical (channel strip) com etiqueta colorida e nome editável, pan arrastável (duplo toque centraliza), botões MUTE/SOLO/RPT que acendem, medidor de LEDs vertical, fader vertical com escala em dB (duplo toque volta a 0 dB, setas do teclado funcionam) e canal MASTER destacado fixo à direita. No celular os canais rolam na horizontal; no iPad/desktop cabem mais canais de uma vez.
 - **Temas de mesa selecionáveis** no cabeçalho ou na aba Projeto — Azul (grafite/azul com ciano), Laranja (preto com laranja), Amarelo (cinza com amarelo/verde) e Verde — salvos neste dispositivo.
@@ -41,7 +42,7 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 ## Limitações conhecidas (honestas)
 
 - **Salvar projeto guarda só o nome**, no `localStorage` deste navegador/dispositivo. Os arquivos WAV, mixagem, marcadores e repetição **não** são salvos — ao abrir um projeto, importe as faixas de novo.
-- **Gravação de faixas ainda não existe** (a tela é um aviso de “em desenvolvimento”) e **não há versão Pro** para assinar.
+- **Gravação de faixas ainda não existe** (a opção em Criar faixa é um aviso de “em desenvolvimento”) e **não há versão Pro** para comprar ou assinar; a tela do Pro só apresenta recursos planejados, sem preço.
 - Só arquivos WAV. MP3/OGG/M4A são recusados na importação.
 - As faixas são decodificadas inteiras na memória: 18 WAVs longos podem pesar em celulares fracos; o app mostra a memória estimada e avisa quando o projeto fica pesado.
 - Pausar/retomar ou buscar posição dentro de uma repetição A/B reinicia a contagem de repetições a partir dali.

@@ -232,3 +232,98 @@ nova lógica pura em `src/lib/fader.ts`).
    seguem sem duplicar; pausar/retomar pelo transporte em qualquer aba.
 6. **Teclado (computador)**: Tab até as abas e navegue com setas; foque um
    fader/pan e ajuste com setas, Home/End; foco sempre visível.
+
+
+## Introdução e menu principal restaurados (sobre a mesa compacta)
+
+Pedido do usuário: o redesign compacto ficou melhor, mas a introdução e as
+opções de menu tinham se perdido. Estrutura definida por ele, desenvolvida
+por partes a partir do que já existia: 1) introdução com capa e som;
+2) menu principal com Novo projeto, Projetos salvos, Criar faixa e
+Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
+
+### O que mudou
+
+- **Máquina de telas** no `src/App.tsx`
+  (`intro | menu | salvos | criar | pro | mesa`), com o estado de
+  faixas/projeto/tempo vivendo no App: navegar entre telas não apaga
+  faixas, marcadores nem configurações. O app abre na introdução.
+- **Introdução**: capa em tela cheia respondendo ao tema
+  (Azul/Laranja/Amarelo/Verde), logo MM, nome, slogan, selos de recursos,
+  barras de equalizador animadas em CSS e “TOQUE PARA ENTRAR”. O som de
+  abertura é um arpejo curto sintetizado via WebAudio (~1 s), disparado
+  pelo toque de entrar — sem autoplay, como os navegadores exigem — e há
+  botão discreto “Entrar sem som”. Teclado: Enter/Espaço no botão de
+  entrar (foco inicial nele), aria-labels nos dois caminhos. Entrar é um
+  toque só e não depende do som funcionar.
+- **Menu principal**: quatro cards grandes com ícones SVG próprios (sem
+  emoji como ícone), grade 1 coluna no celular e 2 colunas em telas
+  largas/paisagem curta, seletor de tema no topo.
+  - **Novo projeto**: reaproveita a lógica existente; com faixas/marcadores
+    carregados pede confirmação e, se cancelar, permanece no menu; se
+    criar, vai para a mesa limpa no MIXER.
+  - **Projetos salvos**: lista os nomes existentes, abrir vai para a mesa
+    com o nome (mantendo faixas da sessão, como já era na aba PROJETO),
+    excluir pede confirmação, estado vazio amigável com atalho para novo
+    projeto e aviso honesto de que só o nome é salvo neste aparelho, não
+    os WAV. Voltar ao menu.
+  - **Criar faixa**: “Importar faixas WAV” abre o seletor de arquivos e vai
+    para a mesa/MIXER com a importação de sempre (validação, limite de 18,
+    relatório de recusados); “Gravar voz/instrumento” marcado como em
+    desenvolvimento, botão desabilitado. Voltar ao menu.
+  - **Conhecer MultiMusic Pro**: apresentação dos benefícios planejados
+    (mais faixas, gravação, efeitos por canal, projeto completo salvo,
+    apresentação ao vivo, exportar mixagem), marcada como em
+    desenvolvimento, sem preço nem promessa de compra/lançamento. Voltar
+    ao menu.
+  - Com faixas carregadas, o menu mostra também **Continuar projeto
+    atual** (nome + contagem) para voltar à mesa sem perder nada.
+- **Mesa intacta**: abas MIXER | LINHA DO TEMPO | TEMPO/BPM | PROJETO,
+  temas pelas cores, 18 faixas, seções automáticas, BPM/compasso/
+  metrônomo e A/B sem alteração de motor. Ganhou só o botão discreto
+  **MENU** no cabeçalho, que volta ao menu sem apagar faixas e pausa a
+  reprodução (e para o metrônomo independente), já que o transporte só
+  existe na mesa. A aba PROJETO continua com nome/salvar/importar/tema/
+  ajuda, reaproveitando os mesmos handlers das telas novas (abrir salvo,
+  excluir, novo projeto, importar) — sem lógica duplicada.
+- **Responsivo/rotação** em todas as telas: celular retrato/paisagem
+  (intro e menu compactos na altura curta), iPad e desktop, safe-area,
+  alvos ≥44px, foco visível e foco inicial em cada tela, pt-BR, temas
+  funcionando na intro/menu/telas. `prefers-reduced-motion` desliga a
+  animação da intro.
+- Sem dependências novas e sem lógica pura nova (logo, sem testes novos).
+
+### Verificação executada (intro/menu)
+
+- `npx tsc --noEmit` → **passa**.
+- `CI=true npm test` → **28 testes passam** (os mesmos de antes; motor de
+  áudio/tempo/seções/fader não foi alterado).
+- `CI=true npm run build` → **passa sem warnings novos** (65,8 kB JS +
+  6,1 kB CSS após gzip; só o aviso de depreciação do Node já existente).
+- **Honestidade visual**: sem aparelho real neste ambiente, intro/menu
+  foram validados por estrutura/CSS e build — **não** por screenshot nem
+  ouvindo o som de abertura. Conferir no celular/iPad pelo roteiro abaixo.
+
+### Roteiro manual da intro/menu (celular, iPad e computador)
+
+1. **Abrir o app** → capa da introdução no tema salvo, equalizador
+   animado; tocar em qualquer lugar da capa → som curto de abertura e
+   menu principal. Recarregar e usar “Entrar sem som” → menu direto, sem
+   som. No computador, Enter/Espaço com o foco na capa também entra.
+2. **Menu**: tocar em cada opção — Novo projeto (mesa limpa no MIXER),
+   Projetos salvos, Criar faixa e Conhecer MultiMusic Pro — e voltar com
+   ← MENU em cada tela. Trocar o tema no menu e conferir intro/menu/mesa
+   na cor nova.
+3. **Projetos salvos**: sem nenhum nome → estado vazio e atalho de novo
+   projeto; salvar um nome na aba PROJETO, voltar ao menu → nome aparece;
+   ABRIR leva à mesa com o nome; EXCLUIR pede confirmação.
+4. **Criar faixa**: Importar WAV abre o seletor e cai no mixer importando;
+   cancelar o seletor deixa você no mixer; gravação aparece como em
+   desenvolvimento, sem botão funcional.
+5. **Com faixas carregadas**: dar play na mesa, tocar em MENU → reprodução
+   pausa e o menu mostra “Continuar projeto atual” com nome/contagem;
+   continuar volta à mesa com faixas e posição preservadas. Novo projeto
+   a partir do menu pede confirmação; cancelar mantém tudo.
+6. **Rotação**: girar celular e iPad na intro, no menu e em cada tela
+   (salvos/criar/pro) → sem conteúdo cortado, botões tocáveis, nada de
+   rolagem horizontal.
