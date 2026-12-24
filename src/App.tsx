@@ -2368,6 +2368,9 @@ export default function App() {
                   );
                 })}
               </div>
+              <p className="muted" style={{ marginTop: 14, fontSize: 12 }}>
+                Versão 2026.12.24 · paisagem corrigida
+              </p>
             </div>
           </div>
         </section>
