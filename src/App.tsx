@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import {
   clamp,
   computePeaks,
@@ -211,14 +212,37 @@ interface FaderProps {
  * (pointer events, sem range rotacionado que quebra no iOS), setas do
  * teclado, Home/End e duplo toque/clique para voltar a 0 dB.
  */
+/** Metade da altura do cap em cada orientação (retrato 84px, celular
+ *  deitado 88px, iPad/desktop deitado 96px), casando com o CSS. */
+function faderCapHalf(): number {
+  if (typeof window === "undefined") return 42;
+  if (
+    window.matchMedia(
+      "(orientation: landscape) and (min-height: 501px) and (min-width: 700px)"
+    ).matches
+  ) {
+    return 48;
+  }
+  if (window.matchMedia("(orientation: landscape)").matches) return 44;
+  return 42;
+}
+
 function VerticalFader({ value, onChange, label }: FaderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragging = useRef(false);
   const position = volumeToFader(value);
-  // Metade da altura do cap realista (60px; menor em paisagem curta):
-  // o centro do cap viaja entre 30px do topo e 30px da base, sem sair
-  // da área do fader em nenhuma orientação.
-  const capHalf = 30;
+  // O centro do cap alto viaja entre capHalf do topo e capHalf da base,
+  // sem sair da área do fader nem cobrir botões/valor em nenhuma orientação.
+  const [capHalf, setCapHalf] = useState(faderCapHalf);
+  useEffect(() => {
+    const update = () => setCapHalf(faderCapHalf());
+    window.addEventListener("resize", update);
+    window.addEventListener("orientationchange", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("orientationchange", update);
+    };
+  }, []);
 
   const updateFromPointer = (clientY: number) => {
     const el = trackRef.current;
@@ -231,9 +255,12 @@ function VerticalFader({ value, onChange, label }: FaderProps) {
   };
 
   return (
-    <div className="fader-wrap">
+    <div
+      className="fader-wrap"
+      style={{ "--cap-half": `${capHalf}px` } as CSSProperties}
+    >
       <div className="fader-scale" aria-hidden="true">
-        {[0, -5, -10, -20, -40].map((db) => (
+        {[0, -5, -10, -15, -20, -40].map((db) => (
           <span
             key={db}
             className="fader-scale-mark"
@@ -292,7 +319,6 @@ function VerticalFader({ value, onChange, label }: FaderProps) {
           }
         }}
       >
-        <div className="fader-fill" style={{ height: `calc(${position} * (100% - ${capHalf * 2}px))` }} />
         <div className="fader-thumb" style={{ bottom: `calc(${capHalf}px + ${position} * (100% - ${capHalf * 2}px))` }} />
       </div>
     </div>

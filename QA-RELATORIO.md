@@ -346,26 +346,32 @@ A pedido do usuário, a partir de uma imagem de referência de faders
 realistas, o visual do fader de volume (canais e master) foi redesenhado
 sem mudar lógica de volume/pan/áudio nem testes:
 
-- Cap alto e retangular (40×60px; 44×54px no celular deitado e
-  48×60px no iPad/desktop deitado)
-  em grafite/preto com degradê metálico, ranhuras horizontais acima e
-  abaixo, linha central clara marcando a posição, chanfro lateral e
-  sombra. Saiu a pílula prateada com linha azul.
-- Trilho como slot fino, escuro e rebaixado, sem o preenchimento azul
-  grosso (restou só um filete discreto na cor do tema dentro do slot).
-- Escala com tracinhos dos dois lados do slot e os rótulos atuais
-  (0/−5/−10/−20/−40 dB) mantidos e alinhados ao curso do centro do cap;
-  nenhum ganho acima de 0 dB foi inventado e o mapeamento volume/dB não
-  mudou. O curso do centro do cap passou a respeitar a altura maior do
-  cap (30px de margem em cima/embaixo) para ele não sair da área em
-  nenhuma orientação.
+- Refinado depois que o usuário viu a primeira versão e achou pouco
+  fiel à referência: cap bem mais alto, altura ~2x a largura
+  (46×84px no retrato; 50×88px no celular deitado e 54×96px no
+  iPad/desktop deitado), grafite/preto com degradê metálico forte
+  (topo claro, meio escuro, base quase preta), cintura côncava nas
+  laterais (clip-path), ranhuras horizontais fortes e numerosas acima
+  e abaixo, linha central branca de 3px atravessando o cap inteiro e
+  sombra projetada para a direita/baixo. Canais alargados (118px no
+  retrato, 140px no celular deitado, 162px no iPad deitado) para
+  caber cap + escala sem apertar.
+- Trilho como slot PRETO grosso (9px), pontas arredondadas e
+  rebaixado, passando por trás do cap; sem preenchimento azul e sem
+  filete colorido do tema.
+- Escala densa: tracinhos menores a cada 7px e maiores a cada 35px
+  dos dois lados do slot, rótulos 0/−5/−10/−15/−20/−40 dB alinhados
+  ao curso do centro do cap; nenhum ganho acima de 0 dB foi inventado
+  e o mapeamento volume/dB não mudou. O curso do centro do cap
+  respeita metade da altura do cap em cada orientação (42/44/48px)
+  para ele não sair da área nem cobrir botões/valor.
 - Acessibilidade intacta: `role=slider`, aria, setas/Home/End, duplo
   toque volta a 0 dB, arrastar com pointer events. O pan horizontal não
   foi alterado.
 
 Paisagem grande (pedido complementar do usuário): ao girar o celular/
 iPad, os elementos ficam grandes aproveitando a tela, sem encolher —
-canais mais largos (128px no celular deitado, 146px no iPad/desktop
+canais mais largos (140px no celular deitado, 162px no iPad/desktop
 deitado), fader mais alto com cap maior, botões MUTE/SOLO/RPT e pan
 maiores e fontes de nomes/valores maiores, master também grande. Para
 caber, cabeçalho, abas e transporte ficam finos em paisagem (sem sumir

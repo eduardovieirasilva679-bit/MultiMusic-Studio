@@ -521,7 +521,7 @@ input[type="checkbox"] {
 
 .channel-strip {
   flex: none;
-  width: 104px;
+  width: 118px;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -534,13 +534,13 @@ input[type="checkbox"] {
 
 @media (min-width: 641px) {
   .channel-strip {
-    width: 114px;
+    width: 126px;
   }
 }
 
 @media (min-width: 1181px) {
   .channel-strip {
-    width: 122px;
+    width: 134px;
   }
   .panel-mixer {
     padding: 12px;
@@ -666,7 +666,7 @@ input[type="checkbox"] {
 
 .channel-fader-row {
   flex: 1;
-  min-height: 96px;
+  min-height: 150px;
   display: flex;
   gap: 5px;
   align-items: stretch;
@@ -683,7 +683,7 @@ input[type="checkbox"] {
 
 /* Medidor de LEDs vertical */
 .led-meter {
-  width: 12px;
+  width: 10px;
   flex: none;
   display: flex;
   flex-direction: column-reverse;
@@ -713,62 +713,83 @@ input[type="checkbox"] {
   box-shadow: 0 0 6px var(--led-peak);
 }
 
-/* Fader vertical estilo mesa real: slot fino escuro, cap alto grafite
-   com ranhuras e linha central clara, escala com tracinhos dos dois lados. */
+/* Fader vertical fiel ao cap de mesa da referência: botão ALTO (altura
+   ~2x a largura) grafite com cintura côncava, ranhuras fortes, linha
+   central branca, slot preto grosso e escala densa dos dois lados. */
 .fader-wrap {
+  --cap-half: 42px;
   flex: 1;
   display: flex;
-  gap: 3px;
+  gap: 2px;
   min-height: 0;
 }
 
 .fader-scale {
   position: relative;
-  width: 20px;
+  width: 22px;
   flex: none;
 }
 
 .fader-scale-mark {
   position: absolute;
-  right: 7px;
+  right: 8px;
   transform: translateY(50%);
   font-size: 9px;
+  font-weight: 700;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
-/* Tracinho alinhado a cada rótulo da escala, apontando para o slot. */
+/* Tracinho maior alinhado a cada rótulo, apontando para o slot. */
 .fader-scale-mark::after {
   content: "";
   position: absolute;
   left: calc(100% + 2px);
   top: 50%;
-  width: 5px;
-  height: 1px;
+  width: 7px;
+  height: 2px;
+  transform: translateY(-50%);
   background: var(--muted);
-  opacity: 0.75;
+  opacity: 0.9;
 }
 
 .fader {
   position: relative;
   flex: 1;
-  min-width: 40px;
+  min-width: 64px;
   border-radius: 8px;
-  /* Tracinhos menores dos dois lados do slot, como na escala impressa
-     de uma mesa; o fundo do canal continua na cor do tema. */
+  /* Escala impressa densa: tracinhos menores a cada 7px e maiores a
+     cada 35px, dos DOIS lados do slot, ao longo de todo o curso do
+     centro do cap (de --cap-half do topo a --cap-half da base). */
   background:
     repeating-linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.28) 0 1px,
-        transparent 1px 9px
+        rgba(255, 255, 255, 0.55) 0 2px,
+        transparent 2px 35px
       )
-      left calc(50% - 17px) top 30px / 8px calc(100% - 60px) no-repeat,
+      left calc(50% - 25px) top var(--cap-half) / 17px
+      calc(100% - var(--cap-half) * 2) no-repeat,
     repeating-linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.28) 0 1px,
-        transparent 1px 9px
+        rgba(255, 255, 255, 0.55) 0 2px,
+        transparent 2px 35px
       )
-      left calc(50% + 9px) top 30px / 8px calc(100% - 60px) no-repeat,
+      left calc(50% + 8px) top var(--cap-half) / 17px
+      calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.34) 0 1px,
+        transparent 1px 7px
+      )
+      left calc(50% - 21px) top var(--cap-half) / 13px
+      calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.34) 0 1px,
+        transparent 1px 7px
+      )
+      left calc(50% + 8px) top var(--cap-half) / 13px
+      calc(100% - var(--cap-half) * 2) no-repeat,
     var(--input-bg);
   touch-action: none;
   cursor: ns-resize;
@@ -781,115 +802,128 @@ input[type="checkbox"] {
   outline-offset: 2px;
 }
 
-/* Slot fino, escuro e rebaixado por onde o cap desliza. */
+/* Slot PRETO grosso, pontas arredondadas e rebaixado, passando por trás
+   do cap e aparecendo acima e abaixo dele. Sem filete colorido. */
 .fader::before {
   content: "";
   position: absolute;
   left: 50%;
-  top: 6px;
-  bottom: 6px;
-  width: 5px;
+  top: 4px;
+  bottom: 4px;
+  width: 9px;
   transform: translateX(-50%);
-  border-radius: 3px;
-  background: linear-gradient(90deg, #2a2d30, #050607 45%, #000 55%, #1d1f22);
+  border-radius: 5px;
+  background: linear-gradient(
+    90deg,
+    #3a3e42,
+    #0a0b0c 30%,
+    #000 50%,
+    #050607 72%,
+    #26292d
+  );
   box-shadow:
-    inset 0 1px 3px rgba(0, 0, 0, 0.95),
-    0 1px 0 rgba(255, 255, 255, 0.08);
+    inset 0 2px 5px rgba(0, 0, 0, 0.98),
+    inset 1px 0 2px rgba(0, 0, 0, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.14),
+    -1px 0 0 rgba(255, 255, 255, 0.05);
 }
 
-/* Só um filete discreto na cor do tema dentro do slot, sem preenchimento. */
-.fader-fill {
-  position: absolute;
-  left: 50%;
-  bottom: 30px;
-  width: 2px;
-  max-height: calc(100% - 60px);
-  transform: translateX(-50%);
-  border-radius: 1px;
-  background: var(--accent);
-  opacity: 0.55;
-  pointer-events: none;
-}
-
-/* Cap alto e retangular, grafite com degradê metálico e chanfro lateral. */
+/* Cap alto grafite/preto: degradê metálico forte (topo claro, meio
+   escuro, base quase preta), cintura côncava nas laterais via clip-path
+   e sombra projetada para a direita/baixo via drop-shadow. */
 .fader-thumb {
   position: absolute;
   left: 50%;
-  width: 40px;
-  height: 60px;
+  width: 46px;
+  height: 84px;
   transform: translate(-50%, 50%);
-  border-radius: 4px;
-  border: 1px solid rgba(0, 0, 0, 0.85);
+  clip-path: polygon(
+    7% 0,
+    93% 0,
+    100% 3%,
+    96% 26%,
+    91% 50%,
+    96% 74%,
+    100% 97%,
+    93% 100%,
+    7% 100%,
+    0 97%,
+    4% 74%,
+    9% 50%,
+    4% 26%,
+    0 3%
+  );
   background:
     linear-gradient(
       90deg,
-      rgba(255, 255, 255, 0.28),
-      rgba(255, 255, 255, 0.04) 22%,
-      rgba(0, 0, 0, 0.18) 78%,
-      rgba(0, 0, 0, 0.62)
+      rgba(255, 255, 255, 0.5),
+      rgba(255, 255, 255, 0.1) 18%,
+      rgba(0, 0, 0, 0.12) 55%,
+      rgba(0, 0, 0, 0.55) 84%,
+      rgba(0, 0, 0, 0.85)
     ),
     linear-gradient(
       180deg,
-      #767c82 0%,
-      #3a3e42 14%,
-      #17191b 34%,
-      #43484d 47%,
-      #101214 53%,
-      #2b2f33 68%,
-      #0a0b0c 88%,
-      #33373b 100%
+      #a7adb3 0%,
+      #6b7278 5%,
+      #33383d 15%,
+      #0c0e10 30%,
+      #454c52 43%,
+      #14171a 49%,
+      #050607 52%,
+      #2e343a 60%,
+      #0a0c0e 78%,
+      #000000 93%,
+      #23272b 100%
     );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.35),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.8),
-    inset 2px 0 3px rgba(255, 255, 255, 0.12),
-    inset -3px 0 4px rgba(0, 0, 0, 0.55),
-    3px 4px 7px rgba(0, 0, 0, 0.6);
+  filter: drop-shadow(4px 5px 5px rgba(0, 0, 0, 0.7));
   pointer-events: none;
 }
 
-/* Ranhuras horizontais acima e abaixo da linha central. */
+/* Ranhuras horizontais fortes e numerosas acima e abaixo da linha
+   central: sulco escuro com filete claro, pegada antiderrapante. */
 .fader-thumb::before {
   content: "";
   position: absolute;
-  inset: 4px 3px;
-  border-radius: 2px;
+  inset: 5px 4px;
   background: repeating-linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.22) 0 1px,
-    rgba(0, 0, 0, 0.7) 1px 3px,
-    transparent 3px 6px
+    rgba(255, 255, 255, 0.42) 0 1px,
+    rgba(0, 0, 0, 0.95) 1px 3px,
+    rgba(255, 255, 255, 0.14) 3px 4px,
+    transparent 4px 7px
   );
   -webkit-mask-image: linear-gradient(
     180deg,
-    #000 0 40%,
-    transparent 40% 60%,
-    #000 60% 100%
+    #000 0 41%,
+    transparent 41% 59%,
+    #000 59% 100%
   );
   mask-image: linear-gradient(
     180deg,
-    #000 0 40%,
-    transparent 40% 60%,
-    #000 60% 100%
+    #000 0 41%,
+    transparent 41% 59%,
+    #000 59% 100%
   );
 }
 
-/* Linha central clara que marca a posição, como no cap de uma mesa. */
+/* Linha central branca fina atravessando o cap inteiro: o marcador. */
 .fader-thumb::after {
   content: "";
   position: absolute;
-  left: 2px;
-  right: 2px;
+  left: 0;
+  right: 0;
   top: 50%;
   height: 3px;
   transform: translateY(-50%);
-  background: linear-gradient(180deg, #ffffff, #d7dde2);
-  border-radius: 1px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+  background: linear-gradient(180deg, #ffffff, #cfd6dc);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.85),
+    0 -1px 1px rgba(0, 0, 0, 0.6);
 }
 
 .fader:active .fader-thumb {
-  filter: brightness(1.18);
+  filter: brightness(1.22) drop-shadow(4px 5px 5px rgba(0, 0, 0, 0.7));
 }
 
 /* Pan */
@@ -2251,13 +2285,13 @@ input[type="checkbox"] {
     padding-bottom: 2px;
   }
   .channel-strip {
-    width: 128px;
-    gap: 5px;
-    padding: 7px;
+    width: 140px;
+    gap: 4px;
+    padding: 6px;
     border-radius: 14px;
   }
   .scribble {
-    min-height: 46px;
+    min-height: 36px;
   }
   .channel-number {
     font-size: 16px;
@@ -2277,41 +2311,43 @@ input[type="checkbox"] {
     display: none;
   }
   .pan {
-    height: 48px;
+    height: 40px;
   }
   .pan-thumb {
     width: 30px;
-    height: 38px;
+    height: 34px;
   }
   .pan-labels {
     display: none;
   }
   .master-spacer {
-    height: 48px;
+    height: 42px;
   }
   .toggle-btn {
-    min-height: 48px;
+    min-height: 42px;
     font-size: 12px;
   }
   .channel-fader-row {
-    min-height: 110px;
-    gap: 6px;
+    /* Cresce com a altura disponível; o mínimo garante curso do cap
+       de 88px sem empurrar o valor para fora em telas baixas. */
+    min-height: 120px;
+    gap: 5px;
   }
   .led-meter {
     width: 14px;
   }
   .fader-scale {
-    width: 22px;
+    width: 24px;
   }
   .fader-scale-mark {
     font-size: 10px;
   }
   .fader {
-    min-width: 48px;
+    min-width: 70px;
   }
   .fader-thumb {
-    width: 44px;
-    height: 54px;
+    width: 50px;
+    height: 88px;
   }
   .channel-value {
     font-size: 13px;
@@ -2364,7 +2400,7 @@ input[type="checkbox"] {
     gap: 10px;
   }
   .channel-strip {
-    width: 146px;
+    width: 162px;
     gap: 7px;
     padding: 9px;
     border-radius: 16px;
@@ -2408,17 +2444,17 @@ input[type="checkbox"] {
     width: 16px;
   }
   .fader-scale {
-    width: 24px;
+    width: 26px;
   }
   .fader-scale-mark {
     font-size: 11px;
   }
   .fader {
-    min-width: 54px;
+    min-width: 78px;
   }
   .fader-thumb {
-    width: 48px;
-    height: 60px;
+    width: 54px;
+    height: 96px;
   }
   .channel-value {
     font-size: 14px;
