@@ -89,8 +89,10 @@ const MEMORY_WARN_BYTES = 1200 * 1024 * 1024;
 const PROJECTS_KEY = "multimusic-projects";
 const TEMPO_KEY = "multimusic-tempo";
 const THEME_KEY = "multimusic-theme";
+const FONT_SIZE_KEY = "multimusic-font-size";
 
 type ThemeId = "yamaha" | "ui24" | "x32" | "classico";
+type FontSizeId = "pequena" | "normal" | "grande" | "muito-grande";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
 type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa";
 
@@ -107,6 +109,27 @@ function readTheme(): ThemeId {
     return THEMES.some((t) => t.id === saved) ? (saved as ThemeId) : "yamaha";
   } catch {
     return "yamaha";
+  }
+}
+
+/* Tamanho da fonte das letras do sistema (Configurações). A escala vira
+   a variável CSS --font-scale-base em [data-font-size]; "normal" = 1,
+   ou seja, o visual atual sem nenhuma mudança. */
+const FONT_SIZES: { id: FontSizeId; label: string; previewPx: number }[] = [
+  { id: "pequena", label: "Pequena", previewPx: 15 },
+  { id: "normal", label: "Normal", previewPx: 19 },
+  { id: "grande", label: "Grande", previewPx: 24 },
+  { id: "muito-grande", label: "Muito grande", previewPx: 30 },
+];
+
+function readFontSize(): FontSizeId {
+  try {
+    const saved = localStorage.getItem(FONT_SIZE_KEY);
+    return FONT_SIZES.some((f) => f.id === saved)
+      ? (saved as FontSizeId)
+      : "normal";
+  } catch {
+    return "normal";
   }
 }
 
@@ -673,6 +696,7 @@ export default function App() {
   const [screen, setScreen] = useState<ScreenId>("intro");
   const [activeTab, setActiveTab] = useState<TabId>("mixer");
   const [theme, setTheme] = useState<ThemeId>(() => readTheme());
+  const [fontSize, setFontSize] = useState<FontSizeId>(() => readFontSize());
   const [settingsReturn, setSettingsReturn] = useState<"menu" | "mesa">("menu");
   const [tracks, setTracks] = useState<Track[]>([]);
   const [projectName, setProjectName] = useState("Meu projeto");
@@ -1821,6 +1845,14 @@ export default function App() {
     }
   }, [theme]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(FONT_SIZE_KEY, fontSize);
+    } catch {
+      /* armazenamento indisponível: tamanho vale só nesta sessão */
+    }
+  }, [fontSize]);
+
   const tabs: { id: TabId; label: string }[] = [
     { id: "mixer", label: "MIXER" },
     { id: "linha-do-tempo", label: "LINHA DO TEMPO" },
@@ -2059,7 +2091,7 @@ export default function App() {
   );
 
   return (
-    <main className="app-shell" data-theme={theme}>
+    <main className="app-shell" data-theme={theme} data-font-size={fontSize}>
       <input
         ref={fileInputRef}
         type="file"
@@ -2190,6 +2222,8 @@ export default function App() {
                   <strong>Configurações</strong>
                   <small>
                     Cor do sistema: {THEMES.find((t) => t.id === theme)?.label}
+                    {" · "}Fonte:{" "}
+                    {FONT_SIZES.find((f) => f.id === fontSize)?.label}
                   </small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
@@ -2374,7 +2408,47 @@ export default function App() {
                   );
                 })}
               </div>
-              <p className="muted" style={{ marginTop: 14, fontSize: 12 }}>
+            </div>
+            <div className="card screen-card font-size-card">
+              <h2>Tamanho da fonte</h2>
+              <p className="muted">
+                Escolha o tamanho das letras do sistema. Ele muda na hora em
+                todas as telas e fica salvo neste aparelho.
+              </p>
+              <div
+                className="theme-swatches font-size-options"
+                role="radiogroup"
+                aria-label="Tamanho da fonte"
+              >
+                {FONT_SIZES.map((f) => {
+                  const selected = fontSize === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`theme-swatch font-size-option${
+                        selected ? " theme-swatch-selected" : ""
+                      }`}
+                      onClick={() => setFontSize(f.id)}
+                    >
+                      <span
+                        className="font-size-preview"
+                        style={{ fontSize: f.previewPx }}
+                        aria-hidden="true"
+                      >
+                        Aa
+                      </span>
+                      <span className="theme-swatch-label">{f.label}</span>
+                      <span className="theme-swatch-state">
+                        {selected ? "Selecionada" : "Usar este tamanho"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="muted version-stamp">
                 Versão 2026.12.24 · paisagem corrigida
               </p>
             </div>

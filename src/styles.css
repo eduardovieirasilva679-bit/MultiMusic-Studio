@@ -50,6 +50,14 @@ body {
      no BPM (deitado, largura/altura trocadas). Paisagem so muda aqui. */
   --cap-short: 38px;
   --cap-long: 84px;
+  /* Tamanho da fonte (Configurações): --font-scale-base vem de
+     [data-font-size]; "normal" = 1 (visual atual, sem regressão).
+     Textos grandes (títulos, BPM, metrônomo) usam a escala de
+     exibição, mais suave, para não estourar a tela. */
+  --font-scale-base: 1;
+  --font-scale: var(--font-scale-base);
+  --font-scale-display: calc(1 + (var(--font-scale-base) - 1) * 0.6);
+  font-size: calc(16px * var(--font-scale));
   height: 100vh;
   height: 100dvh;
   display: flex;
@@ -106,6 +114,9 @@ body {
 
 button {
   font-family: inherit;
+  /* Tamanho padrão do navegador, escalado pela fonte escolhida;
+     classes com tamanho próprio sobrescrevem. */
+  font-size: calc(13.33px * var(--font-scale));
   min-height: 44px;
   cursor: pointer;
 }
@@ -129,7 +140,7 @@ button:disabled {
 input,
 select,
 textarea {
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale));
   font-family: inherit;
 }
 
@@ -165,7 +176,7 @@ input[type="checkbox"] {
 
 .muted {
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   line-height: 1.45;
 }
 
@@ -204,13 +215,13 @@ input[type="checkbox"] {
 .btn-small {
   min-height: 40px;
   padding: 8px 11px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 .btn-large {
   min-height: 52px;
   padding: 13px 22px;
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale));
 }
 
 .btn-block {
@@ -237,7 +248,7 @@ input[type="checkbox"] {
   padding: 4px 8px 4px 2px;
   cursor: pointer;
   user-select: none;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
 }
 
 .switch-label {
@@ -247,7 +258,7 @@ input[type="checkbox"] {
   min-height: 44px;
   cursor: pointer;
   font-weight: 800;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   letter-spacing: 0.04em;
 }
 
@@ -277,7 +288,7 @@ input[type="checkbox"] {
   color: var(--on-accent);
   border-radius: 7px;
   padding: 6px 7px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   letter-spacing: 0.05em;
 }
 
@@ -292,13 +303,13 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 700;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
 }
 
 .header-project-meta {
   color: var(--muted);
   font-weight: 400;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   margin-left: 8px;
 }
 
@@ -315,7 +326,7 @@ input[type="checkbox"] {
   }
     .header-import {
     padding: 8px 9px;
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
   }
 }
 
@@ -337,7 +348,7 @@ input[type="checkbox"] {
   color: var(--muted);
   font-weight: 800;
   letter-spacing: 0.06em;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   line-height: 1.15;
   padding: 6px 2px;
 }
@@ -350,7 +361,7 @@ input[type="checkbox"] {
 
 @media (max-width: 430px) {
   .tab {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
     letter-spacing: 0.02em;
   }
 }
@@ -400,13 +411,13 @@ input[type="checkbox"] {
 
 .card h2 {
   color: var(--accent);
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
   letter-spacing: 0.08em;
   margin: 0 0 10px;
 }
 
 .card h3 {
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   letter-spacing: 0.05em;
   margin: 14px 0 8px;
 }
@@ -431,7 +442,7 @@ input[type="checkbox"] {
 
 .form-grid label,
 .form-grid > div > span {
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--muted);
   font-weight: 700;
 }
@@ -449,7 +460,7 @@ input[type="checkbox"] {
   border: 1px solid;
   border-radius: 9px;
   padding: 9px 11px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   line-height: 1.5;
 }
 
@@ -468,7 +479,7 @@ input[type="checkbox"] {
   border: 1px solid var(--warning);
   border-radius: 10px;
   padding: 9px 11px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   max-height: 34%;
   overflow-y: auto;
   flex: none;
@@ -482,7 +493,7 @@ input[type="checkbox"] {
 
 .importing-box {
   flex: none;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   color: var(--muted);
 }
 
@@ -506,7 +517,7 @@ input[type="checkbox"] {
   border: 1px solid var(--warning);
   border-radius: 10px;
   padding: 8px 11px;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 /* ---------- Mixer: banco de canais ---------- */
@@ -585,12 +596,12 @@ input[type="checkbox"] {
 .scribble-master-name {
   font-weight: 900;
   letter-spacing: 0.1em;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 .channel-number {
   font-weight: 900;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   min-width: 16px;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -615,16 +626,19 @@ input[type="checkbox"] {
   border: none;
   border-radius: 6px;
   color: #161616;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   padding: 0;
 }
 
 .channel-meta {
   text-align: center;
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.05em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .master-spacer {
@@ -650,7 +664,7 @@ input[type="checkbox"] {
   background: var(--panel-2);
   color: var(--muted);
   font-weight: 900;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   letter-spacing: 0.03em;
   padding: 4px 1px;
 }
@@ -688,7 +702,7 @@ input[type="checkbox"] {
 
 .channel-value {
   text-align: center;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
@@ -749,7 +763,7 @@ input[type="checkbox"] {
   position: absolute;
   right: 8px;
   transform: translateY(50%);
-  font-size: 9px;
+  font-size: calc(9px * var(--font-scale));
   font-weight: 700;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -996,7 +1010,7 @@ input[type="checkbox"] {
 .pan-labels {
   display: flex;
   justify-content: space-between;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale));
   line-height: 1.2;
   color: var(--muted);
   font-weight: 800;
@@ -1155,13 +1169,13 @@ input[type="checkbox"] {
 
 .bpm-label {
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   font-weight: 800;
   letter-spacing: 0.12em;
 }
 
 .bpm-value {
-  font-size: 58px;
+  font-size: calc(58px * var(--font-scale-display));
   font-weight: 900;
   line-height: 1.05;
   font-variant-numeric: tabular-nums;
@@ -1358,7 +1372,7 @@ input[type="checkbox"] {
   position: absolute;
   top: 2px;
   transform: translateX(-50%);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale));
   font-weight: 700;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -1446,7 +1460,7 @@ input[type="checkbox"] {
 }
 
 .metronome-beat {
-  font-size: 68px;
+  font-size: calc(68px * var(--font-scale-display));
   font-weight: 900;
   line-height: 1;
   min-width: 78px;
@@ -1529,7 +1543,7 @@ input[type="checkbox"] {
 
 .help-details {
   margin-top: 12px;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   line-height: 1.55;
 }
 
@@ -1565,7 +1579,7 @@ input[type="checkbox"] {
   padding: 10px 12px;
   border-radius: 11px;
   border: 1px solid;
-  font-size: 14px;
+  font-size: calc(14px * var(--font-scale));
   line-height: 1.45;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
   max-height: 34dvh;
@@ -1584,7 +1598,7 @@ input[type="checkbox"] {
   background: transparent;
   border: none;
   color: inherit;
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale));
   padding: 0;
 }
 
@@ -1623,13 +1637,13 @@ input[type="checkbox"] {
 .transport-main {
   flex: 1 1 150px;
   min-height: 52px;
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale));
 }
 
 .transport-stop {
   flex: 0 1 120px;
   min-height: 52px;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
 }
 
 .transport-time {
@@ -1651,7 +1665,7 @@ input[type="checkbox"] {
   background: var(--panel);
   color: var(--text);
   font-weight: 800;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   padding: 8px 12px;
   white-space: nowrap;
 }
@@ -1660,7 +1674,7 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   color: var(--muted);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-weight: 800;
   letter-spacing: 0.05em;
   white-space: nowrap;
@@ -1673,11 +1687,11 @@ input[type="checkbox"] {
   .transport-main,
   .transport-stop {
     flex: 0 0 58px;
-    font-size: 18px;
+    font-size: calc(18px * var(--font-scale));
   }
   .transport-time {
     flex: 1;
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
   .transport-master {
     display: none;
@@ -1686,7 +1700,7 @@ input[type="checkbox"] {
 
 @media (max-width: 400px) {
   .transport-chip {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
     padding: 8px 9px;
   }
 }
@@ -1749,10 +1763,10 @@ input[type="checkbox"] {
     height: 60px;
   }
   .bpm-value {
-    font-size: 42px;
+    font-size: calc(42px * var(--font-scale-display));
   }
   .metronome-beat {
-    font-size: 48px;
+    font-size: calc(48px * var(--font-scale-display));
     min-width: 58px;
   }
   input[type="range"] {
@@ -1803,7 +1817,7 @@ input[type="checkbox"] {
 
 .screen-heading h1 {
   margin: 0;
-  font-size: 19px;
+  font-size: calc(19px * var(--font-scale));
   letter-spacing: 0.03em;
   white-space: nowrap;
   overflow: hidden;
@@ -1813,7 +1827,7 @@ input[type="checkbox"] {
 .screen-heading p {
   margin: 1px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1830,7 +1844,7 @@ input[type="checkbox"] {
 
 .screen-title {
   margin: 4px 0 4px;
-  font-size: clamp(26px, 5vw, 40px);
+  font-size: clamp(calc(26px * var(--font-scale-display)), calc(5vw * var(--font-scale-display)), calc(40px * var(--font-scale-display)));
   letter-spacing: 0.02em;
 }
 
@@ -1897,7 +1911,7 @@ input[type="checkbox"] {
   border-radius: 28%;
   background: linear-gradient(160deg, var(--accent), var(--accent-2));
   color: var(--on-accent);
-  font-size: clamp(34px, 8vw, 52px);
+  font-size: clamp(calc(34px * var(--font-scale-display)), calc(8vw * var(--font-scale-display)), calc(52px * var(--font-scale-display)));
   font-weight: 950;
   letter-spacing: 0.04em;
   box-shadow: 0 18px 44px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.35);
@@ -1925,7 +1939,7 @@ input[type="checkbox"] {
 }
 
 .intro-title {
-  font-size: clamp(30px, 7vw, 58px);
+  font-size: clamp(calc(30px * var(--font-scale-display)), calc(7vw * var(--font-scale-display)), calc(58px * var(--font-scale-display)));
   font-weight: 950;
   letter-spacing: 0.09em;
   line-height: 1.05;
@@ -1937,7 +1951,7 @@ input[type="checkbox"] {
 
 .intro-slogan {
   color: var(--muted);
-  font-size: clamp(16px, 3.4vw, 22px);
+  font-size: clamp(calc(16px * var(--font-scale-display)), calc(3.4vw * var(--font-scale-display)), calc(22px * var(--font-scale-display)));
   line-height: 1.35;
 }
 
@@ -1953,7 +1967,7 @@ input[type="checkbox"] {
   background: color-mix(in srgb, var(--panel) 82%, transparent);
   border-radius: 999px;
   padding: 7px 11px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   font-weight: 800;
   letter-spacing: 0.03em;
 }
@@ -2026,21 +2040,21 @@ input[type="checkbox"] {
 
 .menu-card strong,
 .menu-continue strong {
-  font-size: 19px;
+  font-size: calc(19px * var(--font-scale));
   line-height: 1.2;
 }
 
 .menu-card small,
 .menu-continue small {
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   line-height: 1.35;
 }
 
 .menu-arrow {
   flex: none;
   color: var(--accent);
-  font-size: 24px;
+  font-size: calc(24px * var(--font-scale));
   font-weight: 900;
 }
 
@@ -2097,7 +2111,7 @@ input[type="checkbox"] {
 .pro-hero h2 {
   margin: 0;
   color: var(--text);
-  font-size: 22px;
+  font-size: calc(22px * var(--font-scale));
   letter-spacing: 0.01em;
 }
 
@@ -2144,7 +2158,7 @@ input[type="checkbox"] {
 .create-meta {
   color: var(--accent);
   font-weight: 850;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
 }
 
 .create-card .btn-block {
@@ -2201,7 +2215,7 @@ input[type="checkbox"] {
 
 .pro-benefits span {
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   line-height: 1.4;
 }
 
@@ -2257,30 +2271,30 @@ input[type="checkbox"] {
   .intro-logo {
     width: 64px;
     height: 64px;
-    font-size: 27px;
+    font-size: calc(27px * var(--font-scale));
     border-radius: 18px;
   }
   .intro-bars {
     height: 48px;
   }
   .intro-title {
-    font-size: 30px;
+    font-size: calc(30px * var(--font-scale-display));
   }
   .intro-slogan {
-    font-size: 15px;
+    font-size: calc(15px * var(--font-scale));
   }
   .intro-features {
     display: none;
   }
   .intro-touch {
-    font-size: 13px;
+    font-size: calc(13px * var(--font-scale));
   }
   .screen-content {
     padding-top: 10px;
     padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   }
   .screen-title {
-    font-size: 25px;
+    font-size: calc(25px * var(--font-scale));
   }
   .screen-subtitle {
     margin-bottom: 10px;
@@ -2295,10 +2309,10 @@ input[type="checkbox"] {
     gap: 10px;
   }
   .menu-card strong {
-    font-size: 16px;
+    font-size: calc(16px * var(--font-scale));
   }
   .menu-card small {
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
   }
   .menu-icon {
     width: 27px;
@@ -2366,7 +2380,7 @@ input[type="checkbox"] {
     display: none;
   }
   .app-header   .header-import {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
     padding-left: 7px;
     padding-right: 7px;
   }
@@ -2439,14 +2453,14 @@ input[type="checkbox"] {
 }
 
 .theme-swatch-label {
-  font-size: 18px;
+  font-size: calc(18px * var(--font-scale));
   font-weight: 900;
   line-height: 1.15;
 }
 
 .theme-swatch-state {
   color: var(--muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale));
   font-weight: 700;
 }
 
@@ -2484,10 +2498,10 @@ input[type="checkbox"] {
   }
   .brand-mark {
     padding: 3px 5px;
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
   }
   .header-project {
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
   .header-menu,
   .header-settings,
@@ -2505,7 +2519,7 @@ input[type="checkbox"] {
   }
   .tab {
     min-height: 36px;
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
     padding: 3px 2px;
   }
   .panel-mixer {
@@ -2526,18 +2540,18 @@ input[type="checkbox"] {
     min-height: 36px;
   }
   .channel-number {
-    font-size: 16px;
+    font-size: calc(16px * var(--font-scale));
   }
   .scribble-name {
-    font-size: 16px;
+    font-size: calc(16px * var(--font-scale));
   }
   .scribble-master-name {
-    font-size: 15px;
+    font-size: calc(15px * var(--font-scale));
   }
   .channel-remove {
     width: 34px;
     min-height: 42px;
-    font-size: 15px;
+    font-size: calc(15px * var(--font-scale));
   }
   .channel-meta {
     display: none;
@@ -2558,7 +2572,7 @@ input[type="checkbox"] {
   }
   .toggle-btn {
     min-height: 42px;
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
   }
   .channel-fader-row {
     /* Cresce com a altura disponível; o mínimo garante curso do cap
@@ -2573,7 +2587,7 @@ input[type="checkbox"] {
     width: 24px;
   }
   .fader-scale-mark {
-    font-size: 10px;
+    font-size: calc(10px * var(--font-scale));
   }
   .fader {
     min-width: 70px;
@@ -2586,10 +2600,10 @@ input[type="checkbox"] {
     height: 78px;
   }
   .bpm-fader-mark {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
   }
   .channel-value {
-    font-size: 13px;
+    font-size: calc(13px * var(--font-scale));
   }
   .transport {
     gap: 6px;
@@ -2600,18 +2614,18 @@ input[type="checkbox"] {
   .transport-stop {
     flex: 0 0 66px;
     min-height: 44px;
-    font-size: 17px;
+    font-size: calc(17px * var(--font-scale));
   }
   .transport-label {
     display: none;
   }
   .transport-time {
     flex: 1;
-    font-size: 16px;
+    font-size: calc(16px * var(--font-scale));
   }
   .transport-chip {
     min-height: 40px;
-    font-size: 13px;
+    font-size: calc(13px * var(--font-scale));
     padding: 6px 12px;
   }
   .transport-master {
@@ -2629,7 +2643,7 @@ input[type="checkbox"] {
   }
   .tab {
     min-height: 42px;
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
   .panel-mixer {
     padding: 10px;
@@ -2648,16 +2662,16 @@ input[type="checkbox"] {
     min-height: 54px;
   }
   .channel-number {
-    font-size: 17px;
+    font-size: calc(17px * var(--font-scale));
   }
   .scribble-name {
-    font-size: 17px;
+    font-size: calc(17px * var(--font-scale));
   }
   .scribble-master-name {
-    font-size: 16px;
+    font-size: calc(16px * var(--font-scale));
   }
   .channel-meta {
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
   }
   .pan {
     height: 54px;
@@ -2667,7 +2681,7 @@ input[type="checkbox"] {
     height: 42px;
   }
   .pan-labels {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
   }
   .master-spacer {
     /* Pan de 54px + rotulos no iPad deitado. */
@@ -2675,7 +2689,7 @@ input[type="checkbox"] {
   }
   .toggle-btn {
     min-height: 52px;
-    font-size: 13px;
+    font-size: calc(13px * var(--font-scale));
   }
   .channel-fader-row {
     gap: 7px;
@@ -2687,7 +2701,7 @@ input[type="checkbox"] {
     width: 26px;
   }
   .fader-scale-mark {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
   }
   .fader {
     min-width: 78px;
@@ -2700,10 +2714,10 @@ input[type="checkbox"] {
     height: 84px;
   }
   .bpm-fader-mark {
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
   }
   .channel-value {
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
   .transport {
     padding-top: 6px;
@@ -2738,13 +2752,13 @@ input[type="checkbox"] {
   }
   .brand-mark {
     padding: 3px 5px;
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
   }
   .header-project {
-    font-size: 13px;
+    font-size: calc(13px * var(--font-scale));
   }
   .header-project-meta {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
     margin-left: 5px;
   }
   .header-menu,
@@ -2753,7 +2767,7 @@ input[type="checkbox"] {
     min-height: 34px;
     padding-top: 3px;
     padding-bottom: 3px;
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
   }
   .header-settings {
     min-width: 34px;
@@ -2764,7 +2778,7 @@ input[type="checkbox"] {
   }
   .tab {
     min-height: 32px;
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
     padding: 2px;
   }
   .panel-mixer {
@@ -2786,19 +2800,19 @@ input[type="checkbox"] {
     padding: 2px 3px;
   }
   .channel-number {
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
   .scribble-name {
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
     padding: 2px;
   }
   .scribble-master-name {
-    font-size: 13px;
+    font-size: calc(13px * var(--font-scale));
   }
   .channel-remove {
     width: 30px;
     min-height: 28px;
-    font-size: 13px;
+    font-size: calc(13px * var(--font-scale));
   }
   .channel-meta {
     display: none;
@@ -2819,7 +2833,7 @@ input[type="checkbox"] {
   }
   .toggle-btn {
     min-height: 32px;
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
     padding: 2px 1px;
   }
   .channel-fader-row {
@@ -2834,13 +2848,13 @@ input[type="checkbox"] {
     width: 20px;
   }
   .fader-scale-mark {
-    font-size: 9px;
+    font-size: calc(9px * var(--font-scale));
   }
   .fader {
     min-width: 54px;
   }
   .channel-value {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
     line-height: 1.2;
   }
   /* Estado vazio inteiro ao lado do master, sem corte. */
@@ -2854,16 +2868,16 @@ input[type="checkbox"] {
     height: 30px;
   }
   .empty-mixer h2 {
-    font-size: 18px;
+    font-size: calc(18px * var(--font-scale));
   }
   .empty-mixer p {
-    font-size: 13px;
+    font-size: calc(13px * var(--font-scale));
     line-height: 1.35;
   }
   .empty-mixer .btn-large {
     min-height: 40px;
     padding: 8px 18px;
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
   .transport {
     gap: 6px;
@@ -2874,14 +2888,14 @@ input[type="checkbox"] {
   .transport-stop {
     flex: 0 0 56px;
     min-height: 38px;
-    font-size: 16px;
+    font-size: calc(16px * var(--font-scale));
   }
   .transport-time {
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
   .transport-chip {
     min-height: 34px;
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
     padding: 4px 10px;
   }
   .status-toast {
@@ -2901,13 +2915,13 @@ input[type="checkbox"] {
     margin-top: 6px;
   }
   .bpm-value {
-    font-size: 34px;
+    font-size: calc(34px * var(--font-scale-display));
   }
   .bpm-fader {
     height: 58px;
   }
   .metronome-beat {
-    font-size: 40px;
+    font-size: calc(40px * var(--font-scale-display));
     min-width: 50px;
   }
 }
@@ -2955,7 +2969,7 @@ input[type="checkbox"] {
     display: none;
   }
   .empty-mixer p {
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
   }
   .transport-main,
   .transport-stop {
@@ -2989,15 +3003,15 @@ input[type="checkbox"] {
 }
 .channel-master .channel-number {
   min-width: 12px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
 }
 .scribble-master-name {
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale));
   letter-spacing: 0.06em;
   white-space: nowrap;
 }
 .channel-master .channel-meta {
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale));
   letter-spacing: 0.02em;
   white-space: nowrap;
 }
@@ -3077,7 +3091,7 @@ input[type="checkbox"] {
     --master-cap-long: 80px;
   }
   .scribble-master-name {
-    font-size: 14px;
+    font-size: calc(14px * var(--font-scale));
   }
 }
 
@@ -3096,10 +3110,10 @@ input[type="checkbox"] {
     gap: 2px;
   }
   .scribble-master-name {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
   }
   .channel-master .channel-number {
-    font-size: 11px;
+    font-size: calc(11px * var(--font-scale));
   }
 }
 
@@ -3164,7 +3178,7 @@ input[type="checkbox"] {
     height: 24px;
   }
   .empty-mixer h2 {
-    font-size: 20px;
+    font-size: calc(20px * var(--font-scale));
     margin: 0;
   }
   .empty-mixer p {
@@ -3187,14 +3201,75 @@ input[type="checkbox"] {
     min-height: 28px;
   }
   .empty-mixer h2 {
-    font-size: 18px;
+    font-size: calc(18px * var(--font-scale));
   }
   .empty-mixer p {
-    font-size: 12px;
+    font-size: calc(12px * var(--font-scale));
     line-height: 1.3;
   }
   .empty-mixer .btn-large {
     min-height: 36px;
     padding: 6px 16px;
   }
+}
+
+/* ---------- Tamanho da fonte (Configurações) ---------- */
+.app-shell[data-font-size="pequena"] {
+  --font-scale-base: 0.88;
+}
+.app-shell[data-font-size="normal"] {
+  --font-scale-base: 1;
+}
+.app-shell[data-font-size="grande"] {
+  --font-scale-base: 1.15;
+}
+.app-shell[data-font-size="muito-grande"] {
+  --font-scale-base: 1.3;
+}
+
+.font-size-card {
+  margin-top: 12px;
+}
+
+.font-size-option {
+  justify-content: flex-start;
+}
+
+/* Prévia em tamanho fixo de cada opção (não escala junto, para a
+   comparação entre os cartões ser verdadeira). */
+.font-size-preview {
+  font-weight: 900;
+  line-height: 1.1;
+  color: var(--accent);
+  min-height: 34px;
+  display: flex;
+  align-items: flex-end;
+}
+
+.version-stamp {
+  margin-top: 14px;
+  font-size: calc(12px * var(--font-scale));
+}
+
+/* Letras muito grandes não podem quebrar a mesa deitada: na paisagem
+   de altura curta, cabeçalho, abas, mixer e transporte usam no máximo
+   1.12 de escala — o fader continua inteiro e sem sobreposição, e as
+   telas de conteúdo (capa, menu, configurações, projeto) usam a
+   escala cheia com rolagem interna. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-header,
+  .tab-bar,
+  .panel-mixer,
+  .transport {
+    --font-scale: min(var(--font-scale-base), 1.12);
+  }
+}
+
+/* Em "Muito grande", textos de uma linha podem truncar com reticências
+   em vez de empurrar botões para fora da tela. */
+.app-shell[data-font-size="muito-grande"] .header-project,
+.app-shell[data-font-size="muito-grande"] .scribble-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

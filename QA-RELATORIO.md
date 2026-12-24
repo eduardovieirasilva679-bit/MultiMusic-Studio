@@ -546,3 +546,35 @@ Sem regressão esperada em paisagem organizada, retrato, master
 menor que os canais e acessibilidade (slider/aria/teclado/duplo
 toque). Roteiro: conferir caps mais estreitos e ainda tocáveis em
 pé e deitado, arrastar canais/master/BPM e duplo toque.
+
+## Tamanho da fonte nas Configurações
+
+Nova seção “Tamanho da fonte” abaixo de “Cor do sistema”, com quatro
+opções em radiogroup acessível no mesmo padrão visual dos cartões de
+cor (prévia “Aa” em tamanho fixo de cada opção, “Selecionada/Usar
+este tamanho”): Pequena (escala 0,88), Normal (1 — padrão, visual
+atual idêntico), Grande (1,15) e Muito grande (1,30). Persiste em
+localStorage (`multimusic-font-size`, leitura validada como o tema) e
+aplica na hora em capa, menu, configurações, mesa, linha do tempo,
+tempo/BPM e projeto.
+
+Implementação: todos os `font-size` em px do CSS viraram
+`calc(Npx * var(--font-scale))`; títulos e números grandes (≥30px e
+clamp) usam `--font-scale-display`, mais suave (60% do desvio), para
+não estourar a tela. Sem zoom global. Na paisagem de altura curta
+(≤500px), cabeçalho, abas, mixer e transporte limitam a escala a
+1,12 para preservar a paisagem organizada (fader inteiro, sem
+sobreposição); telas de conteúdo usam a escala cheia com rolagem
+interna. Selo de versão mantido nas Configurações.
+
+Conferência visual local (navegador de teste, build local): em
+“Muito grande”, Configurações em pé mostram os quatro cartões com
+prévia e selo; mesa deitada 800×360 com master inteiro e escala
+legível; mesa em pé utilizável (aba “LINHA DO TEMPO” quebra em duas
+linhas, sem corte essencial).
+
+Roteiro no aparelho: nos 4 tamanhos, em pé e deitado, conferir capa,
+menu, configurações, mixer (vazio e com faixas, arrastando faders),
+linha do tempo, tempo/BPM e projeto; fechar e reabrir o app para
+confirmar que o tamanho ficou salvo; voltar para Normal e confirmar
+o visual de sempre.
