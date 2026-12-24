@@ -1980,7 +1980,6 @@ export default function App() {
   const masterStrip = (
       <article className="channel-strip channel-master" aria-label="Canal master">
         <div className="scribble scribble-master">
-          <span className="channel-number">M</span>
           <span className="scribble-master-name">MASTER</span>
         </div>
         <div className="channel-meta">L / R STEREO</div>
