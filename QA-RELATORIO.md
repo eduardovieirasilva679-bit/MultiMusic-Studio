@@ -170,7 +170,7 @@ nova lógica pura em `src/lib/fader.ts`).
     de 2 colunas em telas largas.
   - **PROJETO**: nome/salvar/duplicar/compartilhar/novo, projetos salvos
     (abrir/excluir), importar + memória estimada + relatório de recusados,
-    seletor de tema, ajuda/limitações recolhível, apagar nomes salvos e os
+    ajuda/limitações recolhível, apagar nomes salvos e os
     placeholders honestos de gravação e Pro.
 - **Temas de mesa** via variáveis CSS (`data-theme` no shell), persistidos
   em `localStorage` (`multimusic-theme`): **Azul** (grafite/azul com
@@ -252,13 +252,13 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
   (Azul/Laranja/Amarelo/Verde), logo MM, nome, slogan, selos de recursos,
   barras de equalizador animadas em CSS e “TOQUE PARA ENTRAR”. O som de
   abertura é um arpejo curto sintetizado via WebAudio (~1 s), disparado
-  pelo toque de entrar — sem autoplay, como os navegadores exigem — e há
-  botão discreto “Clique para entrar”. Teclado: Enter/Espaço no botão de
-  entrar (foco inicial nele), aria-labels nos dois caminhos. Entrar é um
-  toque só e não depende do som funcionar.
-- **Menu principal**: quatro cards grandes com ícones SVG próprios (sem
+  pelo toque de entrar — sem autoplay, como os navegadores exigem. É um
+  botão só (“TOQUE PARA ENTRAR”, removido o antigo “Clique para entrar” a
+  pedido do usuário). Teclado: Enter/Espaço no botão de entrar (foco
+  inicial nele). Entrar é um toque só e não depende do som funcionar.
+- **Menu principal**: cinco cards grandes com ícones SVG próprios (sem
   emoji como ícone), grade 1 coluna no celular e 2 colunas em telas
-  largas/paisagem curta, seletor de tema no topo.
+  largas/paisagem curta.
   - **Novo projeto**: reaproveita a lógica existente; com faixas/marcadores
     carregados pede confirmação e, se cancelar, permanece no menu; se
     criar, vai para a mesa limpa no MIXER.
@@ -276,6 +276,15 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
     apresentação ao vivo, exportar mixagem), marcada como em
     desenvolvimento, sem preço nem promessa de compra/lançamento. Voltar
     ao menu.
+  - **Configurações**: página própria (quinta opção do menu, ícone de
+    engrenagem) com a **cor do sistema** centralizada — amostras de cor
+    (swatches) Azul/Laranja/Amarelo/Verde em radiogroup acessível,
+    aplicando na hora em todas as telas e persistindo em `localStorage`.
+    Os seletores duplicados do topo do menu, do cabeçalho da mesa e da
+    aba PROJETO foram removidos; no cabeçalho da mesa fica só uma
+    engrenagem discreta que abre as Configurações e volta para a mesa
+    (vindo do menu, voltar retorna ao menu), sem perder faixas/estado e
+    pausando a reprodução ao sair da mesa, como ao ir ao menu.
   - Com faixas carregadas, o menu mostra também **Continuar projeto
     atual** (nome + contagem) para voltar à mesa sem perder nada.
 - **Mesa intacta**: abas MIXER | LINHA DO TEMPO | TEMPO/BPM | PROJETO,
@@ -283,7 +292,7 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
   metrônomo e A/B sem alteração de motor. Ganhou só o botão discreto
   **MENU** no cabeçalho, que volta ao menu sem apagar faixas e pausa a
   reprodução (e para o metrônomo independente), já que o transporte só
-  existe na mesa. A aba PROJETO continua com nome/salvar/importar/tema/
+  existe na mesa. A aba PROJETO continua com nome/salvar/importar/
   ajuda, reaproveitando os mesmos handlers das telas novas (abrir salvo,
   excluir, novo projeto, importar) — sem lógica duplicada.
 - **Responsivo/rotação** em todas as telas: celular retrato/paisagem
@@ -307,13 +316,16 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
 ### Roteiro manual da intro/menu (celular, iPad e computador)
 
 1. **Abrir o app** → capa da introdução no tema salvo, equalizador
-   animado; tocar em qualquer lugar da capa → som curto de abertura e
-   menu principal. Recarregar e usar “Clique para entrar” → menu direto, sem
-   som. No computador, Enter/Espaço com o foco na capa também entra.
+   animado, um botão só (“TOQUE PARA ENTRAR”, sem “Clique para entrar”);
+   tocar em qualquer lugar da capa → som curto de abertura e menu
+   principal. No computador, Enter/Espaço com o foco na capa também entra.
 2. **Menu**: tocar em cada opção — Novo projeto (mesa limpa no MIXER),
-   Projetos salvos, Criar faixa e Conhecer MultiMusic Pro — e voltar com
-   ← MENU em cada tela. Trocar o tema no menu e conferir intro/menu/mesa
-   na cor nova.
+   Projetos salvos, Criar faixa, Conhecer MultiMusic Pro e Configurações —
+   e voltar com ← MENU/← VOLTAR em cada tela. Em Configurações, trocar a
+   cor pelas amostras e conferir intro/menu/mesa na cor nova, inclusive
+   fechando e reabrindo o app (cor salva). Na mesa, abrir as Configurações
+   pela engrenagem do cabeçalho tocando música → pausa, troca a cor, volta
+   para a mesma aba/faixas.
 3. **Projetos salvos**: sem nenhum nome → estado vazio e atalho de novo
    projeto; salvar um nome na aba PROJETO, voltar ao menu → nome aparece;
    ABRIR leva à mesa com o nome; EXCLUIR pede confirmação.
@@ -325,5 +337,5 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
    continuar volta à mesa com faixas e posição preservadas. Novo projeto
    a partir do menu pede confirmação; cancelar mantém tudo.
 6. **Rotação**: girar celular e iPad na intro, no menu e em cada tela
-   (salvos/criar/pro) → sem conteúdo cortado, botões tocáveis, nada de
+   (salvos/criar/pro/configurações) → sem conteúdo cortado, botões tocáveis, nada de
    rolagem horizontal.

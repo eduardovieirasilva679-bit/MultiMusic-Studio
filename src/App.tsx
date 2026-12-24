@@ -91,13 +91,13 @@ const THEME_KEY = "multimusic-theme";
 
 type ThemeId = "yamaha" | "ui24" | "x32" | "classico";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
-type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "mesa";
+type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa";
 
-const THEMES: { id: ThemeId; label: string }[] = [
-  { id: "yamaha", label: "Azul" },
-  { id: "ui24", label: "Laranja" },
-  { id: "x32", label: "Amarelo" },
-  { id: "classico", label: "Verde" },
+const THEMES: { id: ThemeId; label: string; swatch: string; swatch2: string }[] = [
+  { id: "yamaha", label: "Azul", swatch: "#35b6e8", swatch2: "#2f7fd0" },
+  { id: "ui24", label: "Laranja", swatch: "#ff7a1a", swatch2: "#e5484d" },
+  { id: "x32", label: "Amarelo", swatch: "#f5c518", swatch2: "#57cc5e" },
+  { id: "classico", label: "Verde", swatch: "#22c9a5", swatch2: "#1a9e80" },
 ];
 
 function readTheme(): ThemeId {
@@ -116,7 +116,7 @@ const CHANNEL_COLORS = [
   "#90be6d", "#f3722c", "#577590", "#c77dff", "#43aa8b", "#f9c74f",
 ];
 
-type MenuIconId = "novo" | "salvos" | "criar" | "pro" | "importar" | "gravar" | "continuar";
+type MenuIconId = "novo" | "salvos" | "criar" | "pro" | "importar" | "gravar" | "continuar" | "configuracoes";
 
 function MenuIcon({ id }: { id: MenuIconId }) {
   const paths: Record<MenuIconId, JSX.Element> = {
@@ -157,6 +157,12 @@ function MenuIcon({ id }: { id: MenuIconId }) {
     continuar: (
       <>
         <path d="m7 5 12 7-12 7Z" />
+      </>
+    ),
+    configuracoes: (
+      <>
+        <circle cx="12" cy="12" r="3" />
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
       </>
     ),
   };
@@ -493,6 +499,7 @@ export default function App() {
   const [screen, setScreen] = useState<ScreenId>("intro");
   const [activeTab, setActiveTab] = useState<TabId>("mixer");
   const [theme, setTheme] = useState<ThemeId>(() => readTheme());
+  const [settingsReturn, setSettingsReturn] = useState<"menu" | "mesa">("menu");
   const [tracks, setTracks] = useState<Track[]>([]);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
@@ -1739,10 +1746,29 @@ export default function App() {
     }
   };
 
-  const enterApp = (withSound: boolean) => {
-    if (withSound) void playIntroSound();
+  const enterApp = () => {
+    void playIntroSound();
     refreshProjects();
     setScreen("menu");
+  };
+
+  const goToSettings = (from: "menu" | "mesa") => {
+    // Sair da mesa pausa a reproducao (transporte so existe na mesa),
+    // sem apagar faixas nem perder o estado do projeto.
+    if (from === "mesa") {
+      if (playing) pauseAudio();
+      if (metronomePlayingRef.current) stopMetronome();
+    }
+    setSettingsReturn(from);
+    setScreen("configuracoes");
+  };
+
+  const backFromSettings = () => {
+    if (settingsReturn === "mesa") {
+      goToDesk(activeTab);
+    } else {
+      goToMenu();
+    }
   };
 
   useEffect(() => {
@@ -1842,23 +1868,6 @@ export default function App() {
     </div>
   );
 
-  const themePicker = (
-    <label className="theme-picker">
-      <span className="sr-only">Tema da mesa</span>
-      <select
-        value={theme}
-        onChange={(e) => setTheme(e.target.value as ThemeId)}
-        aria-label="Tema da mesa de som"
-      >
-        {THEMES.map((t) => (
-          <option key={t.id} value={t.id}>
-            {t.label}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-
   const screenHeader = (title: string, subtitle: string) => (
     <header className="screen-header">
       <button
@@ -1872,7 +1881,6 @@ export default function App() {
         <h1 id={`screen-title-${screen}`} tabIndex={-1}>{title}</h1>
         <p>{subtitle}</p>
       </div>
-      {themePicker}
     </header>
   );
 
@@ -1893,7 +1901,7 @@ export default function App() {
           <button
             id="intro-enter"
             className="intro-enter"
-            onClick={() => enterApp(true)}
+            onClick={enterApp}
             aria-label="Entrar no MultiMusic Studio com som de abertura"
           >
             <span className="intro-cover" aria-hidden="true">
@@ -1921,13 +1929,6 @@ export default function App() {
             </span>
             <span className="intro-touch">TOQUE PARA ENTRAR</span>
           </button>
-          <button
-            className="btn btn-ghost intro-silent"
-            onClick={() => enterApp(false)}
-            aria-label="Entrar no MultiMusic Studio sem som"
-          >
-            Clique para entrar
-          </button>
         </section>
       )}
 
@@ -1940,7 +1941,6 @@ export default function App() {
                 MULTIMUSIC <strong>STUDIO</strong>
               </span>
             </div>
-            {themePicker}
           </header>
           <div className="screen-content menu-content">
             <h1 id="screen-title-menu" className="screen-title" tabIndex={-1}>
@@ -2007,6 +2007,16 @@ export default function App() {
                 <span>
                   <strong>Conhecer MultiMusic Pro</strong>
                   <small>Recursos planejados</small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+              <button className="menu-card" onClick={() => goToSettings("menu")}>
+                <MenuIcon id="configuracoes" />
+                <span>
+                  <strong>Configurações</strong>
+                  <small>
+                    Cor do sistema: {THEMES.find((t) => t.id === theme)?.label}
+                  </small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
@@ -2131,6 +2141,70 @@ export default function App() {
         </section>
       )}
 
+      {screen === "configuracoes" && (
+        <section className="screen" aria-label="Configurações">
+          <header className="screen-header">
+            <button
+              className="btn btn-ghost btn-small screen-back"
+              onClick={backFromSettings}
+              aria-label={
+                settingsReturn === "mesa"
+                  ? "Voltar para a mesa"
+                  : "Voltar ao menu principal"
+              }
+            >
+              ← VOLTAR
+            </button>
+            <div className="screen-heading">
+              <h1 id="screen-title-configuracoes" tabIndex={-1}>
+                Configurações
+              </h1>
+              <p>Preferências deste aparelho.</p>
+            </div>
+          </header>
+          <div className="screen-content">
+            <div className="card screen-card">
+              <h2>Cor do sistema</h2>
+              <p className="muted">
+                Escolha a cor da mesa. Ela muda na hora em todas as telas e fica
+                salva neste aparelho.
+              </p>
+              <div
+                className="theme-swatches"
+                role="radiogroup"
+                aria-label="Cor do sistema"
+              >
+                {THEMES.map((t) => {
+                  const selected = theme === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`theme-swatch${selected ? " theme-swatch-selected" : ""}`}
+                      onClick={() => setTheme(t.id)}
+                    >
+                      <span
+                        className="theme-swatch-chip"
+                        style={{
+                          background: `linear-gradient(150deg, ${t.swatch}, ${t.swatch2})`,
+                        }}
+                        aria-hidden="true"
+                      />
+                      <span className="theme-swatch-label">{t.label}</span>
+                      <span className="theme-swatch-state">
+                        {selected ? "Selecionada" : "Usar esta cor"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {screen === "mesa" && (
         <>
       <header className="app-header">
@@ -2153,20 +2227,14 @@ export default function App() {
             {tracks.length}/{MAX_TRACKS} faixas
           </span>
         </div>
-        <label className="theme-picker">
-          <span className="sr-only">Tema da mesa</span>
-          <select
-            value={theme}
-            onChange={(e) => setTheme(e.target.value as ThemeId)}
-            aria-label="Tema da mesa de som"
-          >
-            {THEMES.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <button
+          className="btn btn-ghost btn-small header-settings"
+          onClick={() => goToSettings("mesa")}
+          aria-label="Configurações"
+          title="Configurações"
+        >
+          <MenuIcon id="configuracoes" />
+        </button>
         <button
           className="btn btn-primary btn-small header-import"
           onClick={() => fileInputRef.current?.click()}
@@ -2925,20 +2993,6 @@ export default function App() {
                     arquivos mais curtos.
                   </div>
                 )}
-                <label className="theme-picker theme-picker-block">
-                  <span>Tema da mesa</span>
-                  <select
-                    value={theme}
-                    onChange={(e) => setTheme(e.target.value as ThemeId)}
-                    aria-label="Tema da mesa de som"
-                  >
-                    {THEMES.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
                 <details className="help-details">
                   <summary>Limites e ajuda rápida</summary>
                   <ul>
