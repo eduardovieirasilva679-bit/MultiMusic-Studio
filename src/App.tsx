@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
 import {
   clamp,
   computePeaks,
@@ -21,6 +20,14 @@ import {
   tapTempoBpm,
 } from "./lib/tempo";
 import { detectSections } from "./lib/sectionDetection";
+import {
+  dbToFaderPosition,
+  faderToVolume,
+  formatDb,
+  formatPan,
+  snapPan,
+  volumeToFader,
+} from "./lib/fader";
 import type { TrackWindows } from "./lib/sectionDetection";
 
 type Track = {
@@ -39,15 +46,6 @@ type Track = {
 };
 
 type Marker = { id: string; name: string; time: number };
-
-type Screen =
-  | "abertura"
-  | "inicio"
-  | "multitracks"
-  | "gravacao"
-  | "projetos"
-  | "configuracoes"
-  | "pro";
 
 type StatusKind = "success" | "error" | "info";
 type Status = { kind: StatusKind; text: string } | null;
@@ -84,59 +82,286 @@ interface TempoSettings {
   offsetSeconds: number;
 }
 
-const GREEN = "#22c9a5";
-const PANEL = "#1d2733";
 const MAX_TRACKS = 18;
 // Acima disso, avisa que o projeto pode pesar no celular/iPad (não bloqueia).
 const MEMORY_WARN_BYTES = 1200 * 1024 * 1024;
 const PROJECTS_KEY = "multimusic-projects";
 const TEMPO_KEY = "multimusic-tempo";
+const THEME_KEY = "multimusic-theme";
 
-const btn: CSSProperties = {
-  background: GREEN,
-  color: "#06120f",
-  border: "none",
-  borderRadius: 10,
-  padding: "13px 16px",
-  fontWeight: 800,
-  cursor: "pointer",
-};
+type ThemeId = "yamaha" | "ui24" | "x32" | "classico";
+type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
 
-const smallBtn: CSSProperties = { ...btn, padding: "10px 12px", fontSize: 13 };
+const THEMES: { id: ThemeId; label: string }[] = [
+  { id: "yamaha", label: "Yamaha CL" },
+  { id: "ui24", label: "Soundcraft Ui24" },
+  { id: "x32", label: "Behringer X32" },
+  { id: "classico", label: "Verde clássico" },
+];
 
-const dangerBtn: CSSProperties = {
-  ...smallBtn,
-  background: "#a83f3f",
-  color: "white",
-};
+function readTheme(): ThemeId {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    return THEMES.some((t) => t.id === saved) ? (saved as ThemeId) : "yamaha";
+  } catch {
+    return "yamaha";
+  }
+}
 
-const card: CSSProperties = {
-  background: PANEL,
-  border: "1px solid #344454",
-  borderRadius: 14,
-  padding: 15,
-  marginBottom: 13,
-  minWidth: 0,
-};
+/* Cores do scribble strip (etiqueta colorida do canal, como nas mesas). */
+const CHANNEL_COLORS = [
+  "#e8b93c", "#3fa7d6", "#e4572e", "#7bc950", "#b388eb", "#ef6f9c",
+  "#4ecdc4", "#f2e14c", "#5b8e7d", "#bc4b51", "#8ecae6", "#ffb703",
+  "#90be6d", "#f3722c", "#577590", "#c77dff", "#43aa8b", "#f9c74f",
+];
 
-const inputStyle: CSSProperties = {
-  background: "#0b1118",
-  color: "white",
-  border: "1px solid #405163",
-  borderRadius: 8,
-  padding: 10,
-  width: "100%",
-  minHeight: 44,
-};
+/** Medidor vertical de LEDs do canal (nível real via AnalyserNode). */
+function LedMeter({ value, label }: { value: number; label: string }) {
+  const amount = clamp(value, 0, 1);
+  const segments = 18;
+  return (
+    <div className="led-meter" role="img" aria-label={`${label}: ${Math.round(amount * 100)}%`}>
+      {Array.from({ length: segments }).map((_, i) => {
+        const level = i / segments;
+        const lit = level < amount;
+        const zone = i >= segments - 2 ? "peak" : i >= segments - 5 ? "hot" : "ok";
+        return <span key={i} className={`led led-${zone}${lit ? " led-on" : ""}`} />;
+      })}
+    </div>
+  );
+}
 
-const sectionTitle: CSSProperties = {
-  fontSize: 18,
-  fontWeight: 800,
-  marginBottom: 12,
-  color: GREEN,
-};
+interface FaderProps {
+  /** Volume linear 0..1 (o mesmo do motor de áudio). */
+  value: number;
+  onChange: (volume: number) => void;
+  label: string;
+}
 
-const mutedText: CSSProperties = { color: "#a9bac5", fontSize: 13, lineHeight: 1.5 };
+/**
+ * Fader vertical de verdade, como numa mesa: arrastar com toque/mouse
+ * (pointer events, sem range rotacionado que quebra no iOS), setas do
+ * teclado, Home/End e duplo toque/clique para voltar a 0 dB.
+ */
+function VerticalFader({ value, onChange, label }: FaderProps) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const dragging = useRef(false);
+  const position = volumeToFader(value);
+
+  const updateFromPointer = (clientY: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 24) return;
+    onChange(faderToVolume(1 - (clientY - rect.top - 12) / (rect.height - 24)));
+  };
+
+  return (
+    <div className="fader-wrap">
+      <div className="fader-scale" aria-hidden="true">
+        {[0, -5, -10, -20, -40].map((db) => (
+          <span
+            key={db}
+            className="fader-scale-mark"
+            style={{ bottom: `calc(12px + ${dbToFaderPosition(db)} * (100% - 24px))` }}
+          >
+            {db === 0 ? "0" : db}
+          </span>
+        ))}
+      </div>
+      <div
+        ref={trackRef}
+        className="fader"
+        role="slider"
+        tabIndex={0}
+        aria-label={label}
+        aria-orientation="vertical"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(value * 100)}
+        aria-valuetext={`${Math.round(value * 100)}%, ${formatDb(value)}`}
+        title="Arraste para ajustar. Duplo toque/clique volta a 0 dB."
+        onPointerDown={(e) => {
+          dragging.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          updateFromPointer(e.clientY);
+        }}
+        onPointerMove={(e) => {
+          if (dragging.current) updateFromPointer(e.clientY);
+        }}
+        onPointerUp={() => {
+          dragging.current = false;
+        }}
+        onPointerCancel={() => {
+          dragging.current = false;
+        }}
+        onDoubleClick={() => onChange(1)}
+        onKeyDown={(e) => {
+          const step =
+            e.key === "PageUp" || e.key === "PageDown" ? 0.1 : 0.02;
+          if (e.key === "ArrowUp" || e.key === "ArrowRight" || e.key === "PageUp") {
+            e.preventDefault();
+            onChange(faderToVolume(position + step));
+          } else if (
+            e.key === "ArrowDown" ||
+            e.key === "ArrowLeft" ||
+            e.key === "PageDown"
+          ) {
+            e.preventDefault();
+            onChange(faderToVolume(position - step));
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            onChange(0);
+          } else if (e.key === "End") {
+            e.preventDefault();
+            onChange(1);
+          }
+        }}
+      >
+        <div className="fader-fill" style={{ height: `calc(${position} * (100% - 16px))` }} />
+        <div className="fader-thumb" style={{ bottom: `calc(12px + ${position} * (100% - 24px))` }} />
+      </div>
+    </div>
+  );
+}
+
+interface PanProps {
+  value: number;
+  onChange: (pan: number) => void;
+  label: string;
+}
+
+/** Pan estilo mesa: arrastar, setas, duplo toque/clique para centralizar. */
+function PanControl({ value, onChange, label }: PanProps) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const dragging = useRef(false);
+
+  const updateFromPointer = (clientX: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 24) return;
+    onChange(snapPan(((clientX - rect.left - 12) / (rect.width - 24)) * 2 - 1));
+  };
+
+  return (
+    <div className="pan-wrap">
+      <div
+        ref={trackRef}
+        className="pan"
+        role="slider"
+        tabIndex={0}
+        aria-label={label}
+        aria-orientation="horizontal"
+        aria-valuemin={-100}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(value * 100)}
+        aria-valuetext={
+          value === 0
+            ? "centro"
+            : value < 0
+            ? `esquerda ${Math.abs(Math.round(value * 100))}%`
+            : `direita ${Math.round(value * 100)}%`
+        }
+        title="Arraste para ajustar o pan. Duplo toque/clique centraliza."
+        onPointerDown={(e) => {
+          dragging.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          updateFromPointer(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (dragging.current) updateFromPointer(e.clientX);
+        }}
+        onPointerUp={() => {
+          dragging.current = false;
+        }}
+        onPointerCancel={() => {
+          dragging.current = false;
+        }}
+        onDoubleClick={() => onChange(0)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+            e.preventDefault();
+            onChange(snapPan(value + 0.05, 0.001));
+          } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+            e.preventDefault();
+            onChange(snapPan(value - 0.05, 0.001));
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            onChange(-1);
+          } else if (e.key === "End") {
+            e.preventDefault();
+            onChange(1);
+          } else if (e.key === "0" || e.key.toLowerCase() === "c") {
+            e.preventDefault();
+            onChange(0);
+          }
+        }}
+      >
+        <span className="pan-center-mark" aria-hidden="true" />
+        <span
+          className="pan-thumb"
+          style={{ left: `calc(12px + ${(value + 1) / 2} * (100% - 24px))` }}
+          aria-hidden="true"
+        />
+      </div>
+      <div className="pan-labels" aria-hidden="true">
+        <span>L</span>
+        <span className="pan-value">{formatPan(value)}</span>
+        <span>R</span>
+      </div>
+    </div>
+  );
+}
+
+/** Forma de onda geral (picos reais combinados) com playhead, marcadores e A/B. */
+function OverallWaveform({
+  peaks,
+  progress,
+  markers,
+  duration,
+  repeatRegion,
+}: {
+  peaks: number[];
+  progress: number;
+  markers: Marker[];
+  duration: number;
+  repeatRegion: { start: number; end: number } | null;
+}) {
+  return (
+    <div className="waveform" aria-hidden="true">
+      {repeatRegion && duration > 0 && (
+        <div
+          className="waveform-repeat"
+          style={{
+            left: `${(repeatRegion.start / duration) * 100}%`,
+            width: `${Math.max(0, ((repeatRegion.end - repeatRegion.start) / duration) * 100)}%`,
+          }}
+        />
+      )}
+      <div className="waveform-bars">
+        {peaks.map((peak, i) => (
+          <span
+            key={i}
+            className={`waveform-bar${(i + 0.5) / peaks.length <= progress ? " waveform-bar-played" : ""}`}
+            style={{ height: `${Math.max(6, Math.round(peak * 100))}%` }}
+          />
+        ))}
+      </div>
+      {duration > 0 &&
+        markers.map((marker) => (
+          <span
+            key={marker.id}
+            className="waveform-marker"
+            style={{ left: `${Math.min(100, (marker.time / duration) * 100)}%` }}
+            title={`${marker.name} ${formatTime(marker.time)}`}
+          />
+        ))}
+      <span className="waveform-playhead" style={{ left: `${progress * 100}%` }} />
+    </div>
+  );
+}
+
 
 function newId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -145,71 +370,6 @@ function newId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.floor(
     Math.random() * 1e9
   )}`;
-}
-
-function Meter({ value }: { value: number }) {
-  const amount = clamp(value, 0, 1);
-  return (
-    <div
-      aria-hidden="true"
-      style={{
-        display: "flex",
-        gap: 2,
-        height: 9,
-        background: "#080c10",
-        borderRadius: 5,
-        overflow: "hidden",
-        marginTop: 5,
-      }}
-    >
-      {Array.from({ length: 24 }).map((_, i) => (
-        <div
-          key={i}
-          style={{
-            flex: 1,
-            background:
-              i / 24 < amount
-                ? i >= 22
-                  ? "#f04444"
-                  : i >= 19
-                  ? "#e9c84b"
-                  : GREEN
-                : "#26313c",
-          }}
-        />
-      ))}
-    </div>
-  );
-}
-
-/** Waveform com picos reais do áudio decodificado (não é desenho decorativo). */
-function Waveform({ peaks, active }: { peaks: number[]; active: boolean }) {
-  return (
-    <div
-      aria-hidden="true"
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 2,
-        height: 35,
-        overflow: "hidden",
-        opacity: active ? 1 : 0.75,
-      }}
-    >
-      {peaks.map((peak, i) => (
-        <div
-          key={i}
-          style={{
-            flex: 1,
-            minWidth: 2,
-            height: `${Math.max(8, Math.round(peak * 100))}%`,
-            borderRadius: 3,
-            background: active ? GREEN : "#547183",
-          }}
-        />
-      ))}
-    </div>
-  );
 }
 
 function readSavedProjects(): { names: string[]; error: boolean } {
@@ -268,7 +428,8 @@ function readTempoSettings(): TempoSettings {
 }
 
 export default function App() {
-  const [screen, setScreen] = useState<Screen>("abertura");
+  const [activeTab, setActiveTab] = useState<TabId>("mixer");
+  const [theme, setTheme] = useState<ThemeId>(() => readTheme());
   const [tracks, setTracks] = useState<Track[]>([]);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
@@ -431,11 +592,6 @@ export default function App() {
   };
 
   useEffect(() => {
-    const timer = setTimeout(() => setScreen("inicio"), 2500);
-    return () => clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
     const { names, error } = readSavedProjects();
     setProjects(names);
     if (error) {
@@ -590,7 +746,7 @@ export default function App() {
     if (playing) {
       showStatus(
         "info",
-        "As faixas estão tocando: use o clique sincronizado do card TEMPO / BPM, ou pause para usar o metrônomo sozinho."
+        "As faixas estão tocando: use o clique sincronizado na aba TEMPO/BPM, ou pause para usar o metrônomo sozinho."
       );
       return;
     }
@@ -797,7 +953,7 @@ export default function App() {
         );
       if (toImport.length === 0) {
         setImportReport(report);
-        showStatus("error", "Nenhum arquivo WAV válido foi selecionado. Veja os motivos abaixo do botão de importar.");
+        showStatus("error", "Nenhum arquivo WAV válido foi selecionado. Veja os motivos no painel de importação.");
         return;
       }
 
@@ -882,10 +1038,10 @@ export default function App() {
       } else if (newTracks.length > 0) {
         showStatus(
           "info",
-          `${newTracks.length} faixa(s) importada(s); ${report.length} arquivo(s) recusado(s). Motivos abaixo do botão de importar.${memoryWarning}`
+          `${newTracks.length} faixa(s) importada(s); ${report.length} arquivo(s) recusado(s). Motivos no painel de importação.${memoryWarning}`
         );
       } else {
-        showStatus("error", "Nenhuma faixa foi importada. Veja os motivos abaixo do botão de importar.");
+        showStatus("error", "Nenhuma faixa foi importada. Veja os motivos no painel de importação.");
       }
     } finally {
       setImporting(null);
@@ -1248,7 +1404,7 @@ export default function App() {
           ? `${sections.length} seções sugeridas automaticamente (${sections
               .map((section) => section.name)
               .join(", ")}). São sugestões pela energia das faixas: confira, renomeie ou exclua os marcadores que não combinarem.`
-          : "Não encontrei fronteiras claras entre seções nesta música, então criei só uma sugestão inicial. Você pode criar os marcadores manualmente nos botões acima."
+          : "Não encontrei fronteiras claras entre seções nesta música, então criei só uma sugestão inicial. Você pode criar os marcadores manualmente nos botões de marcador."
       );
     } catch {
       showStatus("error", "A análise das seções falhou. Tente de novo ou crie os marcadores manualmente.");
@@ -1365,26 +1521,6 @@ export default function App() {
     }
   };
 
-  const goTo = (destination: Screen) => {
-    if (destination !== "multitracks") stopMetronome();
-    if (destination !== "multitracks" && playing) {
-      const pos = currentVisualPosition();
-      stopSources();
-      setPlaying(false);
-      setPaused(true);
-      setPosition(pos);
-      showStatus("info", `Reprodução pausada em ${formatTime(pos)} ao sair do mixer.`);
-    }
-    if (destination === "projetos") {
-      const { names, error } = readSavedProjects();
-      setProjects(names);
-      if (error) {
-        showStatus("error", "Os nomes de projetos salvos estavam corrompidos e foram ignorados.");
-      }
-    }
-    setScreen(destination);
-  };
-
   const displayPosition = scrub ?? position;
   const currentMusical = musicalPosition(
     displayPosition,
@@ -1420,575 +1556,772 @@ export default function App() {
       ? loopTotalMusical / playbackRate
       : loopTotalMusical;
 
-  const menuItems: { label: string; destination: Screen; description: string }[] = [
-    {
-      label: "USAR MULTITRACKS",
-      destination: "multitracks",
-      description: "Importe e mixe suas faixas WAV.",
-    },
-    {
-      label: "CRIAÇÃO DE FAIXAS",
-      destination: "gravacao",
-      description: "Em desenvolvimento — a gravação ainda não funciona nesta versão.",
-    },
-    {
-      label: "PROJETOS SALVOS",
-      destination: "projetos",
-      description: "Nomes de projetos guardados neste dispositivo (sem os arquivos WAV).",
-    },
-    {
-      label: "CONHECER MULTIMUSIC PRO",
-      destination: "pro",
-      description: "Em desenvolvimento — ainda não há versão Pro para assinar.",
-    },
-    {
-      label: "CONFIGURAÇÕES",
-      destination: "configuracoes",
-      description: "Limites do app e dados guardados neste dispositivo.",
-    },
+  const totalMemory = tracks.reduce((sum, t) => sum + t.memoryBytes, 0);
+  const overallPeaks =
+    tracks.length === 0
+      ? Array.from({ length: 64 }, () => 0)
+      : Array.from({ length: 64 }, (_, i) =>
+          Math.max(...tracks.map((t) => t.peaks[i] ?? 0))
+        );
+  const repeatRegion =
+    repeatEnabled && repeatStart !== null && repeatEnd !== null && repeatEnd > repeatStart
+      ? { start: repeatStart, end: repeatEnd }
+      : null;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      /* armazenamento indisponível: tema vale só nesta sessão */
+    }
+  }, [theme]);
+
+  const tabs: { id: TabId; label: string }[] = [
+    { id: "mixer", label: "MIXER" },
+    { id: "linha-do-tempo", label: "LINHA DO TEMPO" },
+    { id: "tempo", label: "TEMPO/BPM" },
+    { id: "projeto", label: "PROJETO" },
   ];
 
-  return (
-    <main className="app-shell">
-      <header
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 10,
-          borderBottom: "1px solid #344454",
-          paddingBottom: 12,
-          marginBottom: 18,
-        }}
-      >
-        <div>
-          <div style={{ fontWeight: 900, letterSpacing: 2 }}>
-            MULTIMUSIC <span style={{ color: GREEN }}>STUDIO</span>
-          </div>
-          <small style={{ color: "#8da0ae" }}>SUA MÚSICA. SEU ESTÚDIO.</small>
+  const selectTab = (tab: TabId) => {
+    // Trocar de aba NÃO para a reprodução nem o metrônomo: o estado vive
+    // no App e só o painel visível muda.
+    if (tab === "projeto") {
+      const { names, error } = readSavedProjects();
+      setProjects(names);
+      if (error) {
+        showStatus("error", "Os nomes de projetos salvos estavam corrompidos e foram ignorados.");
+      }
+    }
+    setActiveTab(tab);
+  };
+
+  const onTabKeyDown = (e: React.KeyboardEvent, index: number) => {
+    let next: number | null = null;
+    if (e.key === "ArrowRight") next = (index + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabs.length - 1;
+    if (next === null) return;
+    e.preventDefault();
+    selectTab(tabs[next].id);
+    document.getElementById(`tab-${tabs[next].id}`)?.focus();
+  };
+
+  const importButtonLabel = importing
+    ? `IMPORTANDO ${importing.current}/${importing.total}…`
+    : tracks.length >= MAX_TRACKS
+    ? `LIMITE ${MAX_TRACKS} FAIXAS`
+    : "＋ IMPORTAR WAV";
+
+  const importReportBox = importReport.length > 0 && (
+    <div className="report-box" role="alert">
+      <strong>Arquivos recusados na última importação:</strong>
+      <ul>
+        {importReport.map((line, i) => (
+          <li key={i}>{line}</li>
+        ))}
+      </ul>
+      <button className="btn btn-ghost btn-small" onClick={() => setImportReport([])}>
+        ENTENDI
+      </button>
+    </div>
+  );
+
+  const masterStrip = (
+      <article className="channel-strip channel-master" aria-label="Canal master">
+        <div className="scribble scribble-master">
+          <span className="channel-number">M</span>
+          <span className="scribble-master-name">MASTER</span>
         </div>
-        {screen !== "abertura" && screen !== "inicio" && (
-          <button style={smallBtn} onClick={() => goTo("inicio")} aria-label="Voltar ao menu inicial">
-            MENU
+        <div className="channel-meta">L / R STEREO</div>
+        <div className="master-spacer" aria-hidden="true" />
+        <div className="channel-buttons">
+          <button
+            className="toggle-btn toggle-repeat"
+            onClick={() => setVolumeMaster(1)}
+            aria-label="Master em 100 por cento"
+          >
+            100%
           </button>
-        )}
+        </div>
+        <div className="channel-fader-row">
+          <LedMeter value={masterMeter} label="Nível master" />
+          <VerticalFader
+            value={volumeMaster}
+            onChange={setVolumeMaster}
+            label="Volume master"
+          />
+        </div>
+        <div className="channel-value">
+          {Math.round(volumeMaster * 100)}% · {formatDb(volumeMaster)}
+        </div>
+      </article>
+  );
+
+  const importingBox = importing && (
+    <div className="importing-box">
+      <div
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={importing.total}
+        aria-valuenow={importing.current}
+        aria-label={`Importando ${importing.name}`}
+        className="progress-track"
+      >
+        <div
+          className="progress-fill"
+          style={{ width: `${Math.round((importing.current / importing.total) * 100)}%` }}
+        />
+      </div>
+      <small>
+        Lendo “{importing.name}” ({importing.current} de {importing.total})…
+      </small>
+    </div>
+  );
+
+  return (
+    <main className="app-shell" data-theme={theme}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".wav,audio/wav,audio/x-wav"
+        multiple
+        style={{ display: "none" }}
+        aria-label="Selecionar arquivos WAV"
+        onChange={(e) => void importFiles(e.target.files)}
+      />
+
+      <header className="app-header">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">MM</span>
+          <span className="brand-text">
+            MULTIMUSIC <strong>STUDIO</strong>
+          </span>
+        </div>
+        <div className="header-project" title={projectName}>
+          {projectName.trim() || "Meu projeto"}
+          <span className="header-project-meta">
+            {tracks.length}/{MAX_TRACKS} faixas
+          </span>
+        </div>
+        <label className="theme-picker">
+          <span className="sr-only">Tema da mesa</span>
+          <select
+            value={theme}
+            onChange={(e) => setTheme(e.target.value as ThemeId)}
+            aria-label="Tema da mesa de som"
+          >
+            {THEMES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          className="btn btn-primary btn-small header-import"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={!!importing || tracks.length >= MAX_TRACKS}
+        >
+          {importButtonLabel}
+        </button>
       </header>
 
-      {screen === "abertura" && (
-        <section
-          style={{
-            minHeight: "70vh",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            justifyContent: "center",
-            textAlign: "center",
-            gap: 8,
-          }}
-        >
-          <div aria-hidden="true" style={{ display: "flex", gap: 5, height: 90, alignItems: "center" }}>
-            {Array.from({ length: 31 }).map((_, i) => (
-              <div
-                key={i}
-                className="wave-bars"
-                style={{
-                  width: 5,
-                  height: `${20 + ((i * 19) % 75)}%`,
-                  background: GREEN,
-                  borderRadius: 8,
-                  animationDelay: `${i * 0.035}s`,
-                }}
-              />
-            ))}
-          </div>
-          <h1 style={{ fontSize: 30, letterSpacing: 3, margin: 0 }}>MULTIMUSIC</h1>
-          <h2 style={{ color: GREEN, margin: 0 }}>STUDIO</h2>
-          <p style={{ color: "#9aabb8" }}>SUA MÚSICA. SEU ESTÚDIO.</p>
-          <button style={btn} onClick={() => setScreen("inicio")} autoFocus>
-            PULAR ABERTURA
+      <nav className="tab-bar" role="tablist" aria-label="Painéis do mixer">
+        {tabs.map((tab, index) => (
+          <button
+            key={tab.id}
+            id={`tab-${tab.id}`}
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            aria-controls={`panel-${tab.id}`}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            className={`tab${activeTab === tab.id ? " tab-active" : ""}`}
+            onClick={() => selectTab(tab.id)}
+            onKeyDown={(e) => onTabKeyDown(e, index)}
+          >
+            {tab.label}
           </button>
-        </section>
-      )}
+        ))}
+      </nav>
 
-      {screen === "inicio" && (
-        <section>
-          <h2 style={sectionTitle}>O que você deseja fazer?</h2>
-          <div className="menu-grid">
-            {menuItems.map((item) => (
-              <button
-                key={item.destination}
-                onClick={() => goTo(item.destination)}
-                style={{
-                  ...card,
-                  marginBottom: 0,
-                  color: "white",
-                  textAlign: "left",
-                  cursor: "pointer",
-                  display: "block",
-                  width: "100%",
-                }}
-              >
-                <div style={{ color: GREEN, fontWeight: 900 }}>{item.label}</div>
-                <small style={{ color: "#a5b4c0" }}>{item.description}</small>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {screen === "multitracks" && (
-        <section>
-          <h2 style={sectionTitle}>MIXER MULTITRACK</h2>
-
-          <div style={card}>
-            <label htmlFor="project-name">Nome do projeto</label>
-            <input
-              id="project-name"
-              style={{ ...inputStyle, marginTop: 7 }}
-              value={projectName}
-              maxLength={80}
-              onChange={(e) => setProjectName(e.target.value)}
-            />
-            <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 10 }}>
-              <button style={smallBtn} onClick={newProject}>NOVO</button>
-              <button style={smallBtn} onClick={saveProjectName}>SALVAR NOME</button>
-              <button style={smallBtn} onClick={duplicateProject}>DUPLICAR</button>
-              <button style={smallBtn} onClick={shareProject}>COMPARTILHAR</button>
-            </div>
-            <p style={{ ...mutedText, marginBottom: 0 }}>
-              Salvar guarda <strong>só o nome</strong>, neste dispositivo. Os arquivos WAV
-              não são salvos: ao abrir o projeto depois, importe as faixas de novo.
-            </p>
-          </div>
-
-          <div style={card}>
-            <button
-              style={{ ...btn, width: "100%" }}
-              onClick={() => fileInputRef.current?.click()}
-              disabled={!!importing || tracks.length >= MAX_TRACKS}
-            >
-              {importing
-                ? `IMPORTANDO ${importing.current} DE ${importing.total}...`
-                : "＋ IMPORTAR FAIXAS WAV"}
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".wav,audio/wav,audio/x-wav"
-              multiple
-              style={{ display: "none" }}
-              aria-label="Selecionar arquivos WAV"
-              onChange={(e) => void importFiles(e.target.files)}
-            />
-            <div style={{ marginTop: 10, color: "#a9bac5", fontSize: 13 }}>
-              {tracks.length} de {MAX_TRACKS} faixas carregadas
-              {tracks.length >= MAX_TRACKS ? " — limite atingido, remova uma faixa para importar outra." : ""}
-              {tracks.length > 0
-                ? ` · memória estimada das faixas: ${formatMemory(
-                    tracks.reduce((sum, t) => sum + t.memoryBytes, 0)
-                  )}`
-                : ""}
-            </div>
-            {tracks.reduce((sum, t) => sum + t.memoryBytes, 0) > MEMORY_WARN_BYTES && (
-              <div style={{ marginTop: 6, color: "#e9c84b", fontSize: 13 }}>
-                Projeto pesado para celular/iPad: se o navegador travar ou fechar,
-                remova algumas faixas ou use arquivos mais curtos.
+      <div className="panel-area">
+        {activeTab === "mixer" && (
+          <section
+            id="panel-mixer"
+            role="tabpanel"
+            aria-labelledby="tab-mixer"
+            className="panel panel-mixer"
+          >
+            {importingBox}
+            {importReportBox}
+            {totalMemory > MEMORY_WARN_BYTES && (
+              <div className="memory-warning" role="alert">
+                Projeto pesado ({formatMemory(totalMemory)} estimados): em celular/iPad
+                pode travar. Remova faixas ou use arquivos mais curtos se travar.
               </div>
             )}
-            {importing && (
-              <div style={{ marginTop: 8 }}>
-                <div
-                  role="progressbar"
-                  aria-valuemin={0}
-                  aria-valuemax={importing.total}
-                  aria-valuenow={importing.current}
-                  aria-label={`Importando ${importing.name}`}
-                  style={{ height: 10, background: "#080c10", borderRadius: 5, overflow: "hidden" }}
-                >
-                  <div
-                    style={{
-                      height: "100%",
-                      width: `${Math.round((importing.current / importing.total) * 100)}%`,
-                      background: GREEN,
-                    }}
-                  />
-                </div>
-                <small style={mutedText}>Lendo “{importing.name}”...</small>
-              </div>
-            )}
-            {importReport.length > 0 && (
-              <div
-                style={{
-                  marginTop: 10,
-                  background: "#2b2113",
-                  border: "1px solid #8a6d2f",
-                  borderRadius: 9,
-                  padding: 10,
-                }}
-              >
-                <strong style={{ color: "#f0d48a", fontSize: 13 }}>
-                  Arquivos recusados na última importação:
-                </strong>
-                <ul style={{ margin: "6px 0", paddingLeft: 18, fontSize: 13, lineHeight: 1.5 }}>
-                  {importReport.map((line, i) => (
-                    <li key={i}>{line}</li>
+            {tracks.length === 0 ? (
+              <div className="channel-bank" aria-label="Canais do mixer">
+              <div className="empty-mixer">
+                <div className="empty-mixer-bars" aria-hidden="true">
+                  {Array.from({ length: 17 }).map((_, i) => (
+                    <span key={i} style={{ height: `${25 + ((i * 23) % 70)}%` }} />
                   ))}
-                </ul>
-                <button style={smallBtn} onClick={() => setImportReport([])}>
-                  ENTENDI
+                </div>
+                <h2>Sua mesa está vazia</h2>
+                <p>
+                  Importe até {MAX_TRACKS} faixas WAV e mixe como numa mesa digital:
+                  fader, pan, mute, solo e medidor por canal.
+                </p>
+                <button
+                  className="btn btn-primary btn-large"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={!!importing}
+                >
+                  {importButtonLabel}
                 </button>
               </div>
+              {masterStrip}
+              </div>
+            ) : (
+              <div className="channel-bank" aria-label="Canais do mixer">
+                {tracks.map((track, index) => {
+                  const color = CHANNEL_COLORS[index % CHANNEL_COLORS.length];
+                  return (
+                    <article key={track.id} className="channel-strip">
+                      <div className="scribble" style={{ background: color }}>
+                        <span className="channel-number">{index + 1}</span>
+                        <label className="sr-only" htmlFor={`track-name-${track.id}`}>
+                          Nome da faixa {index + 1}
+                        </label>
+                        <input
+                          id={`track-name-${track.id}`}
+                          className="scribble-name"
+                          value={track.name}
+                          maxLength={60}
+                          onChange={(e) => updateTrack(track.id, { name: e.target.value })}
+                          onBlur={(e) => {
+                            if (!e.target.value.trim()) {
+                              updateTrack(track.id, { name: track.sourceName });
+                              showStatus(
+                                "info",
+                                `A faixa não pode ficar sem nome; voltou para “${track.sourceName}”.`
+                              );
+                            }
+                          }}
+                        />
+                        <button
+                          className="channel-remove"
+                          onClick={() => removeTrack(track)}
+                          aria-label={`Remover faixa ${track.name}`}
+                          title={`Remover faixa ${track.name}`}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div className="channel-meta">{formatTime(track.duration)}</div>
+                      <PanControl
+                        value={track.pan}
+                        onChange={(pan) => updateTrack(track.id, { pan })}
+                        label={`Pan da faixa ${track.name}`}
+                      />
+                      <div className="channel-buttons">
+                        <button
+                          className={`toggle-btn toggle-mute${track.mute ? " toggle-on" : ""}`}
+                          aria-pressed={track.mute}
+                          aria-label={`Mudo da faixa ${track.name}`}
+                          onClick={() => updateTrack(track.id, { mute: !track.mute })}
+                        >
+                          MUTE
+                        </button>
+                        <button
+                          className={`toggle-btn toggle-solo${track.solo ? " toggle-on" : ""}`}
+                          aria-pressed={track.solo}
+                          aria-label={`Solo da faixa ${track.name}`}
+                          onClick={() => updateTrack(track.id, { solo: !track.solo })}
+                        >
+                          SOLO
+                        </button>
+                        <button
+                          className={`toggle-btn toggle-repeat${track.repeat ? " toggle-on" : ""}`}
+                          aria-pressed={track.repeat}
+                          aria-label={`Repetir faixa ${track.name} no trecho A/B selecionado`}
+                          title="Incluir esta faixa na repetição A/B de faixas selecionadas"
+                          onClick={() => updateTrack(track.id, { repeat: !track.repeat })}
+                        >
+                          RPT
+                        </button>
+                      </div>
+                      <div className="channel-fader-row">
+                        <LedMeter
+                          value={trackMeters[track.id] || 0}
+                          label={`Nível da faixa ${track.name}`}
+                        />
+                        <VerticalFader
+                          value={track.volume}
+                          onChange={(volume) => updateTrack(track.id, { volume })}
+                          label={`Volume da faixa ${track.name}`}
+                        />
+                      </div>
+                      <div className="channel-value">
+                        {Math.round(track.volume * 100)}% · {formatDb(track.volume)}
+                      </div>
+                    </article>
+                  );
+                })}
+
+                {masterStrip}
+              </div>
             )}
-          </div>
+          </section>
+        )}
 
-          <div style={card}>
-            <div style={{ display: "flex", justifyContent: "space-between" }}>
-              <label htmlFor="master-volume"><strong>MASTER</strong></label>
-              <strong style={{ color: GREEN }}>{Math.round(volumeMaster * 100)}%</strong>
-            </div>
-            <Meter value={masterMeter} />
-            <input
-              id="master-volume"
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value={volumeMaster}
-              onChange={(e) => setVolumeMaster(Number(e.target.value))}
-            />
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <button style={smallBtn} onClick={() => setVolumeMaster(1)}>
-                VOLUME 100%
-              </button>
-              <span style={{ fontSize: 12, color: "#9aabb8" }}>L / R STEREO</span>
-            </div>
-          </div>
-
-          <div style={card}>
-            <div style={{ display: "flex", justifyContent: "space-between" }}>
-              <label htmlFor="timeline"><strong>LINHA DO TEMPO</strong></label>
-              <strong style={{ color: GREEN }}>
-                {formatTime(displayPosition)} / {formatTime(duration)}
-              </strong>
-            </div>
-            <input
-              id="timeline"
-              type="range"
-              min="0"
-              max={Math.max(duration, 0.01)}
-              step="0.05"
-              value={Math.min(displayPosition, Math.max(duration, 0.01))}
-              disabled={tracks.length === 0}
-              aria-valuetext={`${formatTime(displayPosition)} de ${formatTime(duration)}`}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                scrubRef.current = v;
-                setScrub(v);
-              }}
-              onPointerUp={() => {
-                if (scrubRef.current !== null) commitSeek(scrubRef.current);
-              }}
-              onKeyUp={() => {
-                if (scrubRef.current !== null) commitSeek(scrubRef.current);
-              }}
-              onBlur={() => {
-                if (scrubRef.current !== null) commitSeek(scrubRef.current);
-              }}
-            />
-            <small style={mutedText}>
-              Arraste e solte para ir até a posição — a reprodução só muda ao soltar.
-              {(clickEnabled || playbackRate !== 1) && tracks.length > 0
-                ? ` Compasso ${currentMusical.bar} · tempo ${currentMusical.beat} de ${beatsPerBar}.`
-                : ""}
-            </small>
-            <div style={{ marginTop: 10 }}>
+        {activeTab === "linha-do-tempo" && (
+          <section
+            id="panel-linha-do-tempo"
+            role="tabpanel"
+            aria-labelledby="tab-linha-do-tempo"
+            className="panel panel-scroll"
+          >
+            <div className="card timeline-card">
+              <div className="card-head">
+                <h2>LINHA DO TEMPO</h2>
+                <strong className="accent-text">
+                  {formatTime(displayPosition)} / {formatTime(duration)}
+                </strong>
+              </div>
+              <OverallWaveform
+                peaks={overallPeaks}
+                progress={duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0}
+                markers={markers}
+                duration={duration}
+                repeatRegion={repeatRegion}
+              />
+              <label className="sr-only" htmlFor="timeline">
+                Posição na música
+              </label>
+              <input
+                id="timeline"
+                type="range"
+                min="0"
+                max={Math.max(duration, 0.01)}
+                step="0.05"
+                value={Math.min(displayPosition, Math.max(duration, 0.01))}
+                disabled={tracks.length === 0}
+                aria-valuetext={`${formatTime(displayPosition)} de ${formatTime(duration)}`}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  scrubRef.current = v;
+                  setScrub(v);
+                }}
+                onPointerUp={() => {
+                  if (scrubRef.current !== null) commitSeek(scrubRef.current);
+                }}
+                onKeyUp={() => {
+                  if (scrubRef.current !== null) commitSeek(scrubRef.current);
+                }}
+                onBlur={() => {
+                  if (scrubRef.current !== null) commitSeek(scrubRef.current);
+                }}
+              />
+              <small className="muted">
+                Arraste e solte para ir à posição.
+                {(clickEnabled || playbackRate !== 1) && tracks.length > 0
+                  ? ` Compasso ${currentMusical.bar} · tempo ${currentMusical.beat} de ${beatsPerBar}.`
+                  : ""}
+                {repeatRegion
+                  ? ` Repetição A/B: ${formatTime(repeatRegion.start)}–${formatTime(repeatRegion.end)}.`
+                  : ""}
+              </small>
               <button
-                style={{ ...btn, width: "100%" }}
+                className="btn btn-primary btn-block"
                 disabled={tracks.length === 0 || detectingSections}
                 onClick={() => void detectSectionsAutomatically()}
                 aria-label="Detectar seções da música automaticamente"
               >
                 {detectingSections
-                  ? "ANALISANDO AS FAIXAS..."
+                  ? "ANALISANDO AS FAIXAS…"
                   : "✨ DETECTAR SEÇÕES AUTOMATICAMENTE"}
               </button>
-              <p style={{ ...mutedText, marginBottom: 0 }}>
-                O app analisa a energia das faixas e <strong>sugere</strong> onde ficam
-                intro, verso, refrão, ponte e final. É uma estimativa: confira e ajuste
-                os marcadores, que continuam editáveis e removíveis.
-              </p>
-            </div>
-            <div style={{ display: "flex", gap: 7, flexWrap: "wrap", marginTop: 10 }}>
-              {["INTRO", "VERSO", "PRÉ-REFRÃO", "REFRÃO", "PONTE", "FINAL"].map((name) => (
-                <button
-                  key={name}
-                  style={smallBtn}
-                  disabled={tracks.length === 0}
-                  onClick={() => addMarker(name)}
-                  aria-label={`Criar marcador ${name} na posição atual`}
-                >
-                  + {name}
-                </button>
-              ))}
-            </div>
-            {markers.map((marker) => (
-              <div key={marker.id} className="marker-row">
-                <label htmlFor={`marker-${marker.id}`} style={{ position: "absolute", left: -9999 }}>
-                  Nome do marcador em {formatTime(marker.time)}
-                </label>
-                <input
-                  id={`marker-${marker.id}`}
-                  style={inputStyle}
-                  value={marker.name}
-                  maxLength={40}
-                  onChange={(e) => updateMarker(marker.id, { name: e.target.value })}
-                  onBlur={(e) => {
-                    if (!e.target.value.trim()) {
-                      updateMarker(marker.id, { name: "Marcador" });
-                      showStatus("info", "O marcador não pode ficar sem nome; renomeado para “Marcador”.");
-                    }
-                  }}
-                />
-                <button
-                  style={smallBtn}
-                  onClick={() => void playAudio(marker.time)}
-                  aria-label={`Tocar a partir do marcador ${marker.name} em ${formatTime(marker.time)}`}
-                >
-                  ▶ {formatTime(marker.time)}
-                </button>
-                <button
-                  style={dangerBtn}
-                  onClick={() => {
-                    setMarkers((old) => old.filter((m) => m.id !== marker.id));
-                    showStatus("info", `Marcador “${marker.name}” excluído.`);
-                  }}
-                  aria-label={`Excluir marcador ${marker.name}`}
-                >
-                  ✕
-                </button>
+              <small className="muted">
+                Sugere intro/verso/refrão/ponte/final pela energia das faixas. É uma
+                estimativa editável — confira os marcadores.
+              </small>
+              <div className="chip-row" aria-label="Criar marcador na posição atual">
+                {["INTRO", "VERSO", "PRÉ-REFRÃO", "REFRÃO", "PONTE", "FINAL"].map((name) => (
+                  <button
+                    key={name}
+                    className="btn btn-ghost btn-small"
+                    disabled={tracks.length === 0}
+                    onClick={() => addMarker(name)}
+                    aria-label={`Criar marcador ${name} na posição atual`}
+                  >
+                    + {name}
+                  </button>
+                ))}
               </div>
-            ))}
-          </div>
-
-          <div style={card}>
-            <h3 style={{ color: GREEN, marginTop: 0 }}>TEMPO / BPM</h3>
-            <p style={{ ...mutedText, marginTop: 0 }}>
-              Informe o BPM original da música e escolha o BPM alvo: as faixas
-              tocam mais rápido ou mais devagar de verdade. Nesta versão o tom
-              muda junto, como numa fita acelerada — manter o tom é evolução futura.
-            </p>
-
-            <div className="tempo-grid">
-              <div>
-                <label htmlFor="bpm-original">BPM original da música</label>
-                <input
-                  id="bpm-original"
-                  style={inputStyle}
-                  type="text"
-                  inputMode="numeric"
-                  value={originalBpmInput}
-                  onChange={(e) => setOriginalBpmInput(e.target.value)}
-                  onBlur={() => {
-                    if (!originalBpmValid) {
-                      setOriginalBpmInput("120");
-                      showStatus(
-                        "info",
-                        "BPM original inválido; voltei para 120. Use um valor entre 30 e 300."
-                      );
-                    } else {
-                      setOriginalBpmInput(String(originalBpm));
-                    }
-                  }}
-                  aria-describedby="bpm-original-help"
-                />
-                <small id="bpm-original-help" style={mutedText}>
-                  {originalBpmValid
-                    ? "É o andamento em que as faixas foram gravadas."
-                    : "Use um valor entre 30 e 300."}
-                </small>
-              </div>
-              <div>
-                <span id="time-signature-label">Compasso</span>
-                <button
-                  style={{ ...btn, width: "100%", marginTop: 4 }}
-                  onClick={() => setTimeSignatureOpen((open) => !open)}
-                  aria-expanded={timeSignatureOpen}
-                  aria-labelledby="time-signature-label"
-                  aria-label={`Compasso atual ${beatsPerBar} por 4. Toque para escolher outro compasso`}
-                >
-                  {beatsPerBar}/4 {timeSignatureOpen ? "▲" : "▼"}
-                </button>
-                <small style={mutedText}>
-                  Tempos por compasso, como 3/4, 4/4, 5/4 ou 6/4.
-                </small>
-              </div>
-              <div>
-                <span id="subdivision-label">Subdivisão do clique</span>
-                <div
-                  role="group"
-                  aria-labelledby="subdivision-label"
-                  style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}
-                >
-                  {[
-                    { value: 1, label: "1", name: "semínima, um clique por tempo" },
-                    { value: 2, label: "2", name: "colcheias, dois cliques por tempo" },
-                    { value: 3, label: "3", name: "tercina, três cliques por tempo" },
-                    { value: 4, label: "4", name: "semicolcheias, quatro cliques por tempo" },
-                  ].map((option) => (
-                    <button
-                      key={option.value}
-                      style={{
-                        ...smallBtn,
-                        flex: "1 1 52px",
-                        background: subdivision === option.value ? GREEN : "#344454",
-                        color: subdivision === option.value ? "#06120f" : "white",
-                      }}
-                      aria-pressed={subdivision === option.value}
-                      aria-label={`Subdivisão ${option.name}`}
-                      onClick={() => setSubdivision(option.value)}
-                    >
-                      {option.label}
-                    </button>
+              {markers.length === 0 ? (
+                <p className="muted">Nenhum marcador ainda. Detecte as seções ou crie manualmente.</p>
+              ) : (
+                <div className="marker-list">
+                  {markers.map((marker) => (
+                    <div key={marker.id} className="marker-row">
+                      <label className="sr-only" htmlFor={`marker-${marker.id}`}>
+                        Nome do marcador em {formatTime(marker.time)}
+                      </label>
+                      <input
+                        id={`marker-${marker.id}`}
+                        className="text-input"
+                        value={marker.name}
+                        maxLength={40}
+                        onChange={(e) => updateMarker(marker.id, { name: e.target.value })}
+                        onBlur={(e) => {
+                          if (!e.target.value.trim()) {
+                            updateMarker(marker.id, { name: "Marcador" });
+                            showStatus("info", "O marcador não pode ficar sem nome; renomeado para “Marcador”.");
+                          }
+                        }}
+                      />
+                      <button
+                        className="btn btn-primary btn-small"
+                        onClick={() => void playAudio(marker.time)}
+                        aria-label={`Tocar a partir do marcador ${marker.name} em ${formatTime(marker.time)}`}
+                      >
+                        ▶ {formatTime(marker.time)}
+                      </button>
+                      <button
+                        className="btn btn-danger btn-small"
+                        onClick={() => {
+                          setMarkers((old) => old.filter((m) => m.id !== marker.id));
+                          showStatus("info", `Marcador “${marker.name}” excluído.`);
+                        }}
+                        aria-label={`Excluir marcador ${marker.name}`}
+                      >
+                        ✕
+                      </button>
+                    </div>
                   ))}
                 </div>
-                <small style={mutedText}>Cliques por tempo: 1, 2, 3 ou 4.</small>
-              </div>
+              )}
             </div>
 
-            {timeSignatureOpen && (
-              <div
-                style={{
-                  marginTop: 12,
-                  background: "#141d27",
-                  border: "1px solid #405163",
-                  borderRadius: 12,
-                  padding: 12,
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: 8,
-                  }}
-                >
-                  <strong>Escolha o compasso</strong>
+            <div className="card">
+              <div className="card-head">
+                <h2>REPETIÇÃO A / B</h2>
+                <label className="switch-label" htmlFor="repeat-enabled">
+                  <input
+                    id="repeat-enabled"
+                    type="checkbox"
+                    checked={repeatEnabled}
+                    onChange={(e) => setRepeatEnabled(e.target.checked)}
+                  />
+                  ATIVAR
+                </label>
+              </div>
+              <label className="check-label" htmlFor="repeat-selected">
+                <input
+                  id="repeat-selected"
+                  type="checkbox"
+                  checked={repeatSelectedOnly}
+                  disabled={!repeatEnabled}
+                  onChange={(e) => setRepeatSelectedOnly(e.target.checked)}
+                />
+                Repetir somente faixas com RPT ligado no mixer
+              </label>
+              <div className="form-grid">
+                <div>
+                  <label htmlFor="repeat-start">
+                    Início A (segundos){repeatStart !== null ? ` — ${formatTime(repeatStart)}` : ""}
+                  </label>
+                  <input
+                    id="repeat-start"
+                    className="text-input"
+                    type="text"
+                    inputMode="decimal"
+                    value={repeatStartInput}
+                    disabled={!repeatEnabled}
+                    onChange={(e) => setRepeatStartInput(e.target.value)}
+                  />
                   <button
-                    style={smallBtn}
-                    onClick={() => setTimeSignatureOpen(false)}
-                    aria-label="Fechar seleção de compasso"
+                    className="btn btn-ghost btn-small btn-block"
+                    disabled={!repeatEnabled}
+                    onClick={() => setRepeatStartInput(position.toFixed(1))}
                   >
-                    FECHAR ✕
+                    A NA POSIÇÃO ATUAL
                   </button>
                 </div>
-                <div
-                  className="time-signature-grid"
-                  role="group"
-                  aria-label="Compassos de 1 por 4 até 16 por 4"
-                >
-                  {Array.from({ length: 16 }, (_, i) => i + 1).map((beats) => (
-                    <button
-                      key={beats}
-                      style={{
-                        ...smallBtn,
-                        background: beatsPerBar === beats ? GREEN : "#344454",
-                        color: beatsPerBar === beats ? "#06120f" : "white",
-                      }}
-                      aria-pressed={beatsPerBar === beats}
-                      aria-label={`Compasso ${beats} por 4`}
-                      onClick={() => {
-                        setBeatsPerBar(beats);
-                        setTimeSignatureOpen(false);
-                        showStatus("info", `Compasso definido para ${beats}/4.`);
-                      }}
-                    >
-                      {beats}/4
-                    </button>
-                  ))}
+                <div>
+                  <label htmlFor="repeat-end">
+                    Final B (segundos){repeatEnd !== null ? ` — ${formatTime(repeatEnd)}` : ""}
+                  </label>
+                  <input
+                    id="repeat-end"
+                    className="text-input"
+                    type="text"
+                    inputMode="decimal"
+                    value={repeatEndInput}
+                    disabled={!repeatEnabled}
+                    onChange={(e) => setRepeatEndInput(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-ghost btn-small btn-block"
+                    disabled={!repeatEnabled}
+                    onClick={() => setRepeatEndInput(position.toFixed(1))}
+                  >
+                    B NA POSIÇÃO ATUAL
+                  </button>
+                </div>
+                <div>
+                  <label htmlFor="repeat-count">Repetições adicionais</label>
+                  <select
+                    id="repeat-count"
+                    className="text-input"
+                    value={repeatCount}
+                    disabled={!repeatEnabled}
+                    onChange={(e) => setRepeatCount(e.target.value)}
+                  >
+                    <option value="0">Nenhuma (só a passagem normal)</option>
+                    {[1, 2, 3, 4, 5, 10, 20].map((n) => (
+                      <option key={n} value={String(n)}>
+                        {n} {n === 1 ? "repetição" : "repetições"}
+                      </option>
+                    ))}
+                    <option value="infinite">Infinito ∞ (até pausar/parar)</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="repeat-finish">Ao terminar as repetições</label>
+                  <select
+                    id="repeat-finish"
+                    className="text-input"
+                    value={repeatFinish}
+                    disabled={!repeatEnabled || repeatCount === "infinite" || repeatCount === "0"}
+                    onChange={(e) => setRepeatFinish(e.target.value as "continue" | "stop")}
+                  >
+                    <option value="continue">Continuar depois do ponto B</option>
+                    <option value="stop">Parar no ponto B</option>
+                  </select>
                 </div>
               </div>
-            )}
-
-            <div className="bpm-target">
-              <div style={{ color: "#a9bac5", fontSize: 13, fontWeight: 800 }}>
-                BPM ALVO
-              </div>
-              <div className="bpm-target-value" aria-live="polite">
-                {targetBpm}
-              </div>
-              <label htmlFor="bpm-target-slider" style={{ position: "absolute", left: -9999 }}>
-                BPM alvo, de 30 a 300
-              </label>
-              <input
-                id="bpm-target-slider"
-                type="range"
-                min="30"
-                max="300"
-                step="1"
-                value={targetBpm}
-                onChange={(e) => setTargetBpm(clampBpm(Number(e.target.value)))}
-                aria-valuetext={`${targetBpm} BPM`}
-              />
-              <div className="bpm-buttons">
-                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm - 5))} aria-label="Diminuir BPM alvo em 5">
-                  −5
-                </button>
-                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm - 1))} aria-label="Diminuir BPM alvo em 1">
-                  −1
-                </button>
-                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm + 1))} aria-label="Aumentar BPM alvo em 1">
-                  +1
-                </button>
-                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm + 5))} aria-label="Aumentar BPM alvo em 5">
-                  +5
-                </button>
-                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm / 2))} aria-label="Dividir BPM alvo por 2">
-                  ÷2
-                </button>
-                <button style={smallBtn} onClick={() => setTargetBpm((bpm) => clampBpm(bpm * 2))} aria-label="Dobrar BPM alvo">
-                  ×2
-                </button>
-              </div>
-              <div className="bpm-buttons">
-                <button style={{ ...btn, flex: "1 1 180px" }} onClick={handleTapTempo} aria-label="Tocar no ritmo para definir o BPM alvo">
-                  👆 TOCAR NO RITMO
-                </button>
+              <div className="chip-row">
                 <button
-                  style={{ ...smallBtn, flex: "1 1 180px" }}
+                  className="btn btn-ghost btn-small"
+                  disabled={!repeatEnabled}
                   onClick={() => {
-                    setTargetBpm(originalBpm);
-                    setTapHint("");
+                    setRepeatStartInput("0");
+                    setRepeatEndInput(String(Math.min(10, duration || 10)));
                   }}
                 >
-                  VOLTAR AO BPM ORIGINAL
+                  RESETAR A/B
                 </button>
+                {loopTotalFromStart !== null && (
+                  <span className="muted">
+                    {Number.isFinite(loopTotalFromStart)
+                      ? `Do início, leva cerca de ${formatTime(loopTotalFromStart)} no total.`
+                      : "Infinito: toca até pausar/parar."}
+                  </span>
+                )}
               </div>
-              {tapHint && <p style={{ ...mutedText, marginBottom: 0 }}>{tapHint}</p>}
-              <p style={{ ...mutedText, marginBottom: 0 }}>
-                Velocidade de reprodução:{" "}
-                <strong style={{ color: GREEN }}>
-                  {playbackRate.toFixed(2).replace(".", ",")}×
-                </strong>{" "}
-                (tocando a cerca de {currentEffectiveBpm} BPM
-                {currentEffectiveBpm !== targetBpm
-                  ? ", limitado à faixa segura de 0,5× a 2×"
-                  : ""}
-                ). Mudar o tempo durante o play reinicia da posição atual.
-              </p>
+              {repeatEnabled && repeatValidation.errors.length > 0 && (
+                <div className="alert-box alert-error" role="alert">
+                  {repeatValidation.errors.map((err, i) => (
+                    <div key={i}>• {err}</div>
+                  ))}
+                </div>
+              )}
+              {repeatEnabled && repeatValidation.warnings.length > 0 && (
+                <div className="alert-box alert-warning">
+                  {repeatValidation.warnings.map((warn, i) => (
+                    <div key={i}>• {warn}</div>
+                  ))}
+                </div>
+              )}
+              <small className="muted">
+                Mudar a repetição ou o tempo durante o play reinicia da posição atual.
+              </small>
             </div>
+          </section>
+        )}
 
-            <label className="check-label" htmlFor="click-enabled" style={{ marginTop: 8 }}>
-              <input
-                id="click-enabled"
-                type="checkbox"
-                checked={clickEnabled}
-                onChange={(e) => setClickEnabled(e.target.checked)}
-              />
-              CLIQUE DE METRÔNOMO JUNTO COM AS FAIXAS
-            </label>
-            <div className="tempo-grid">
-              <div>
+        {activeTab === "tempo" && (
+          <section
+            id="panel-tempo"
+            role="tabpanel"
+            aria-labelledby="tab-tempo"
+            className="panel panel-scroll"
+          >
+            <div className="tempo-layout">
+              <div className="card bpm-card">
+                <div className="bpm-label">BPM ALVO</div>
+                <div className="bpm-value" aria-live="polite">
+                  {targetBpm}
+                </div>
+                <label className="sr-only" htmlFor="bpm-target-slider">
+                  BPM alvo, de 30 a 300
+                </label>
+                <input
+                  id="bpm-target-slider"
+                  type="range"
+                  min="30"
+                  max="300"
+                  step="1"
+                  value={targetBpm}
+                  onChange={(e) => setTargetBpm(clampBpm(Number(e.target.value)))}
+                  aria-valuetext={`${targetBpm} BPM`}
+                />
+                <div className="bpm-buttons">
+                  <button className="btn btn-ghost btn-small" onClick={() => setTargetBpm((bpm) => clampBpm(bpm - 5))} aria-label="Diminuir BPM alvo em 5">−5</button>
+                  <button className="btn btn-ghost btn-small" onClick={() => setTargetBpm((bpm) => clampBpm(bpm - 1))} aria-label="Diminuir BPM alvo em 1">−1</button>
+                  <button className="btn btn-ghost btn-small" onClick={() => setTargetBpm((bpm) => clampBpm(bpm + 1))} aria-label="Aumentar BPM alvo em 1">+1</button>
+                  <button className="btn btn-ghost btn-small" onClick={() => setTargetBpm((bpm) => clampBpm(bpm + 5))} aria-label="Aumentar BPM alvo em 5">+5</button>
+                  <button className="btn btn-ghost btn-small" onClick={() => setTargetBpm((bpm) => clampBpm(bpm / 2))} aria-label="Dividir BPM alvo por 2">÷2</button>
+                  <button className="btn btn-ghost btn-small" onClick={() => setTargetBpm((bpm) => clampBpm(bpm * 2))} aria-label="Dobrar BPM alvo">×2</button>
+                </div>
+                <div className="bpm-buttons">
+                  <button className="btn btn-primary" onClick={handleTapTempo} aria-label="Tocar no ritmo para definir o BPM alvo">
+                    👆 TOCAR NO RITMO
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      setTargetBpm(originalBpm);
+                      setTapHint("");
+                    }}
+                  >
+                    VOLTAR AO ORIGINAL
+                  </button>
+                </div>
+                {tapHint && <p className="muted">{tapHint}</p>}
+                <p className="muted">
+                  Velocidade:{" "}
+                  <strong className="accent-text">
+                    {playbackRate.toFixed(2).replace(".", ",")}×
+                  </strong>{" "}
+                  (cerca de {currentEffectiveBpm} BPM
+                  {currentEffectiveBpm !== targetBpm ? ", limitado a 0,5×–2×" : ""}).
+                  O tom muda junto, como numa fita.
+                </p>
+              </div>
+
+              <div className="card">
+                <h2>COMPASSO E CLIQUE</h2>
+                <div className="form-grid">
+                  <div>
+                    <label htmlFor="bpm-original">BPM original da música</label>
+                    <input
+                      id="bpm-original"
+                      className="text-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={originalBpmInput}
+                      onChange={(e) => setOriginalBpmInput(e.target.value)}
+                      onBlur={() => {
+                        if (!originalBpmValid) {
+                          setOriginalBpmInput("120");
+                          showStatus("info", "BPM original inválido; voltei para 120. Use um valor entre 30 e 300.");
+                        } else {
+                          setOriginalBpmInput(String(originalBpm));
+                        }
+                      }}
+                      aria-describedby="bpm-original-help"
+                    />
+                    <small id="bpm-original-help" className="muted">
+                      {originalBpmValid ? "Andamento em que as faixas foram gravadas." : "Use um valor entre 30 e 300."}
+                    </small>
+                  </div>
+                  <div>
+                    <span id="time-signature-label">Compasso</span>
+                    <button
+                      className="btn btn-primary btn-block"
+                      onClick={() => setTimeSignatureOpen((open) => !open)}
+                      aria-expanded={timeSignatureOpen}
+                      aria-labelledby="time-signature-label"
+                      aria-label={`Compasso atual ${beatsPerBar} por 4. Toque para escolher outro compasso`}
+                    >
+                      {beatsPerBar}/4 {timeSignatureOpen ? "▲" : "▼"}
+                    </button>
+                    <small className="muted">Tempos por compasso: 3/4, 4/4, 5/4, 6/4…</small>
+                  </div>
+                  <div>
+                    <span id="subdivision-label">Subdivisão do clique</span>
+                    <div className="segmented" role="group" aria-labelledby="subdivision-label">
+                      {[
+                        { value: 1, label: "1", name: "semínima, um clique por tempo" },
+                        { value: 2, label: "2", name: "colcheias, dois cliques por tempo" },
+                        { value: 3, label: "3", name: "tercina, três cliques por tempo" },
+                        { value: 4, label: "4", name: "semicolcheias, quatro cliques por tempo" },
+                      ].map((option) => (
+                        <button
+                          key={option.value}
+                          className={`segmented-btn${subdivision === option.value ? " segmented-on" : ""}`}
+                          aria-pressed={subdivision === option.value}
+                          aria-label={`Subdivisão ${option.name}`}
+                          onClick={() => setSubdivision(option.value)}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                    <small className="muted">Cliques por tempo: 1, 2, 3 ou 4.</small>
+                  </div>
+                  <div>
+                    <label htmlFor="first-beat-offset">Primeiro tempo em (segundos)</label>
+                    <input
+                      id="first-beat-offset"
+                      className="text-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={offsetInput}
+                      onChange={(e) => setOffsetInput(e.target.value)}
+                      onBlur={() => setOffsetInput(String(offsetSeconds))}
+                    />
+                    <small className="muted">Se há introdução antes do tempo 1.</small>
+                  </div>
+                </div>
+
+                {timeSignatureOpen && (
+                  <div className="time-signature-box">
+                    <div className="card-head">
+                      <strong>Escolha o compasso</strong>
+                      <button
+                        className="btn btn-ghost btn-small"
+                        onClick={() => setTimeSignatureOpen(false)}
+                        aria-label="Fechar seleção de compasso"
+                      >
+                        FECHAR ✕
+                      </button>
+                    </div>
+                    <div className="time-signature-grid" role="group" aria-label="Compassos de 1 por 4 até 16 por 4">
+                      {Array.from({ length: 16 }, (_, i) => i + 1).map((beats) => (
+                        <button
+                          key={beats}
+                          className={`segmented-btn${beatsPerBar === beats ? " segmented-on" : ""}`}
+                          aria-pressed={beatsPerBar === beats}
+                          aria-label={`Compasso ${beats} por 4`}
+                          onClick={() => {
+                            setBeatsPerBar(beats);
+                            setTimeSignatureOpen(false);
+                            showStatus("info", `Compasso definido para ${beats}/4.`);
+                          }}
+                        >
+                          {beats}/4
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <label className="check-label" htmlFor="click-enabled">
+                  <input
+                    id="click-enabled"
+                    type="checkbox"
+                    checked={clickEnabled}
+                    onChange={(e) => setClickEnabled(e.target.checked)}
+                  />
+                  Clique de metrônomo junto com as faixas
+                </label>
                 <label htmlFor="click-volume">
                   Volume do clique: {Math.round(clickVolume * 100)}%
                 </label>
@@ -2001,654 +2334,296 @@ export default function App() {
                   value={clickVolume}
                   onChange={(e) => setClickVolume(Number(e.target.value))}
                 />
+                {(clickEnabled || playbackRate !== 1) && tracks.length > 0 && (
+                  <p className="muted">
+                    Agora: compasso {currentMusical.bar}, tempo {currentMusical.beat} de{" "}
+                    {beatsPerBar} ({beatsPerBar}/4).
+                  </p>
+                )}
               </div>
-              <div>
-                <label htmlFor="first-beat-offset">
-                  Primeiro tempo começa em (segundos)
-                </label>
-                <input
-                  id="first-beat-offset"
-                  style={inputStyle}
-                  type="text"
-                  inputMode="decimal"
-                  value={offsetInput}
-                  onChange={(e) => setOffsetInput(e.target.value)}
-                  onBlur={() => setOffsetInput(String(offsetSeconds))}
-                />
-                <small style={mutedText}>
-                  Use se a música tem uma introdução antes do tempo 1.
-                </small>
+
+              <div className="card metronome-card">
+                <h2>METRÔNOMO</h2>
+                <div className="metronome-display">
+                  <div
+                    className="metronome-beat"
+                    aria-label={
+                      metronomePlaying
+                        ? `Metrônomo no tempo ${metronomeBeat} de ${beatsPerBar}, compasso ${metronomeBar}`
+                        : "Metrônomo parado"
+                    }
+                  >
+                    {metronomePlaying ? metronomeBeat : "–"}
+                  </div>
+                  <div className="metronome-side">
+                    <div className="beat-dots" aria-hidden="true">
+                      {Array.from({ length: beatsPerBar }, (_, i) => i + 1).map((beat) => (
+                        <span
+                          key={beat}
+                          className={`beat-dot${metronomePlaying && metronomeBeat === beat ? " beat-dot-active" : ""}`}
+                        >
+                          {beat}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="muted">
+                      {metronomePlaying
+                        ? `Compasso ${metronomeBar} · ${targetBpm} BPM em ${beatsPerBar}/4.`
+                        : "Sozinho, sem as faixas, no BPM alvo e compasso escolhidos."}
+                    </p>
+                    {metronomePlaying ? (
+                      <button className="btn btn-danger btn-block" onClick={() => stopMetronome(true)}>
+                        ■ PARAR METRÔNOMO
+                      </button>
+                    ) : (
+                      <button
+                        className="btn btn-primary btn-block"
+                        onClick={() => void startMetronome()}
+                        disabled={playing}
+                        aria-label="Iniciar metrônomo independente"
+                      >
+                        ▶ INICIAR METRÔNOMO
+                      </button>
+                    )}
+                    {playing && !metronomePlaying && (
+                      <small className="muted">Com as faixas tocando, use o clique sincronizado.</small>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
-            {(clickEnabled || playbackRate !== 1) && tracks.length > 0 && (
-              <p style={mutedText} aria-live="off">
-                Agora: compasso {currentMusical.bar}, tempo {currentMusical.beat} de{" "}
-                {beatsPerBar} ({beatsPerBar}/4).
-              </p>
-            )}
+          </section>
+        )}
 
-            <div className="metronome-display">
-              <div
-                className="metronome-beat"
-                aria-label={
-                  metronomePlaying
-                    ? `Metrônomo no tempo ${metronomeBeat} de ${beatsPerBar}, compasso ${metronomeBar}`
-                    : "Metrônomo parado"
-                }
-              >
-                {metronomePlaying ? metronomeBeat : "–"}
-              </div>
-              <div style={{ flex: "1 1 220px", minWidth: 0 }}>
-                <div className="beat-dots" aria-hidden="true">
-                  {Array.from({ length: beatsPerBar }, (_, i) => i + 1).map((beat) => (
-                    <span
-                      key={beat}
-                      className={`beat-dot${
-                        metronomePlaying && metronomeBeat === beat
-                          ? " beat-dot-active"
-                          : ""
-                      }`}
-                    >
-                      {beat}
-                    </span>
-                  ))}
+        {activeTab === "projeto" && (
+          <section
+            id="panel-projeto"
+            role="tabpanel"
+            aria-labelledby="tab-projeto"
+            className="panel panel-scroll"
+          >
+            <div className="project-layout">
+              <div className="card">
+                <h2>PROJETO</h2>
+                <label htmlFor="project-name">Nome do projeto</label>
+                <input
+                  id="project-name"
+                  className="text-input"
+                  value={projectName}
+                  maxLength={80}
+                  onChange={(e) => setProjectName(e.target.value)}
+                />
+                <div className="chip-row">
+                  <button className="btn btn-primary btn-small" onClick={saveProjectName}>SALVAR NOME</button>
+                  <button className="btn btn-ghost btn-small" onClick={duplicateProject}>DUPLICAR</button>
+                  <button className="btn btn-ghost btn-small" onClick={shareProject}>COMPARTILHAR</button>
+                  <button className="btn btn-danger btn-small" onClick={newProject}>NOVO PROJETO</button>
                 </div>
-                <p style={{ ...mutedText, margin: "8px 0" }}>
-                  {metronomePlaying
-                    ? `Metrônomo sozinho: compasso ${metronomeBar}, ${targetBpm} BPM em ${beatsPerBar}/4.`
-                    : "Metrônomo sozinho, sem as faixas, no BPM alvo e compasso escolhidos."}
+                <p className="muted">
+                  Salvar guarda <strong>só o nome</strong>, neste dispositivo. Os WAV não
+                  são salvos: ao abrir depois, importe as faixas de novo.
                 </p>
-                {metronomePlaying ? (
-                  <button
-                    style={{ ...btn, background: "#d95353", color: "white", width: "100%" }}
-                    onClick={() => stopMetronome(true)}
-                  >
-                    ■ PARAR METRÔNOMO
-                  </button>
+                <h3>Projetos salvos ({projects.length})</h3>
+                {projects.length === 0 ? (
+                  <p className="muted">Nenhum nome salvo ainda.</p>
                 ) : (
-                  <button
-                    style={{ ...btn, width: "100%" }}
-                    onClick={() => void startMetronome()}
-                    disabled={playing}
-                    aria-label="Iniciar metrônomo independente"
-                  >
-                    ▶ INICIAR METRÔNOMO
-                  </button>
+                  <div className="saved-list">
+                    {projects.map((name) => (
+                      <div key={name} className="saved-row">
+                        <strong title={name}>{name}</strong>
+                        <span className="saved-actions">
+                          <button
+                            className="btn btn-primary btn-small"
+                            onClick={() => {
+                              setProjectName(name);
+                              selectTab("mixer");
+                              showStatus(
+                                "info",
+                                tracks.length > 0
+                                  ? `Nome “${name}” carregado. As faixas do mixer foram mantidas.`
+                                  : `Nome “${name}” carregado. Importe os arquivos WAV do projeto.`
+                              );
+                            }}
+                            aria-label={`Abrir projeto ${name}`}
+                          >
+                            ABRIR
+                          </button>
+                          <button
+                            className="btn btn-danger btn-small"
+                            onClick={() => deleteProjectName(name)}
+                            aria-label={`Excluir nome de projeto ${name}`}
+                          >
+                            EXCLUIR
+                          </button>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )}
-                {playing && !metronomePlaying && (
-                  <small style={mutedText}>
-                    Com as faixas tocando, use o clique sincronizado acima.
-                  </small>
+              </div>
+
+              <div className="card">
+                <h2>FAIXAS E APARELHO</h2>
+                <button
+                  className="btn btn-primary btn-block"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={!!importing || tracks.length >= MAX_TRACKS}
+                >
+                  {importButtonLabel}
+                </button>
+                {importingBox}
+                {importReportBox}
+                <p className="muted">
+                  {tracks.length} de {MAX_TRACKS} faixas carregadas
+                  {tracks.length > 0
+                    ? ` · memória estimada: ${formatMemory(totalMemory)}`
+                    : ""}
+                  . Só arquivos WAV; inválidos são recusados com o motivo.
+                </p>
+                {totalMemory > MEMORY_WARN_BYTES && (
+                  <div className="alert-box alert-warning" role="alert">
+                    Projeto pesado para celular/iPad: se travar, remova faixas ou use
+                    arquivos mais curtos.
+                  </div>
                 )}
-              </div>
-            </div>
-          </div>
-
-          <div style={card}>
-            <h3 style={{ color: GREEN, marginTop: 0 }}>REPETIÇÃO A / B</h3>
-            <label className="check-label" htmlFor="repeat-enabled">
-              <input
-                id="repeat-enabled"
-                type="checkbox"
-                checked={repeatEnabled}
-                onChange={(e) => setRepeatEnabled(e.target.checked)}
-              />
-              ATIVAR REPETIÇÃO
-            </label>
-            <br />
-            <label className="check-label" htmlFor="repeat-selected">
-              <input
-                id="repeat-selected"
-                type="checkbox"
-                checked={repeatSelectedOnly}
-                disabled={!repeatEnabled}
-                onChange={(e) => setRepeatSelectedOnly(e.target.checked)}
-              />
-              REPETIR SOMENTE FAIXAS SELECIONADAS
-            </label>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-                gap: 10,
-                marginTop: 8,
-              }}
-            >
-              <div>
-                <label htmlFor="repeat-start">
-                  Início A (segundos)
-                  {repeatStart !== null ? ` — ${formatTime(repeatStart)}` : ""}
-                </label>
-                <input
-                  id="repeat-start"
-                  style={inputStyle}
-                  type="text"
-                  inputMode="decimal"
-                  value={repeatStartInput}
-                  disabled={!repeatEnabled}
-                  onChange={(e) => setRepeatStartInput(e.target.value)}
-                />
-                <button
-                  style={{ ...smallBtn, width: "100%", marginTop: 7 }}
-                  disabled={!repeatEnabled}
-                  onClick={() => setRepeatStartInput(position.toFixed(1))}
-                >
-                  DEFINIR A NA POSIÇÃO ATUAL
-                </button>
-              </div>
-              <div>
-                <label htmlFor="repeat-end">
-                  Final B (segundos)
-                  {repeatEnd !== null ? ` — ${formatTime(repeatEnd)}` : ""}
-                </label>
-                <input
-                  id="repeat-end"
-                  style={inputStyle}
-                  type="text"
-                  inputMode="decimal"
-                  value={repeatEndInput}
-                  disabled={!repeatEnabled}
-                  onChange={(e) => setRepeatEndInput(e.target.value)}
-                />
-                <button
-                  style={{ ...smallBtn, width: "100%", marginTop: 7 }}
-                  disabled={!repeatEnabled}
-                  onClick={() => setRepeatEndInput(position.toFixed(1))}
-                >
-                  DEFINIR B NA POSIÇÃO ATUAL
-                </button>
-              </div>
-            </div>
-
-            <button
-              style={{ ...smallBtn, marginTop: 10 }}
-              disabled={!repeatEnabled}
-              onClick={() => {
-                setRepeatStartInput("0");
-                setRepeatEndInput(String(Math.min(10, duration || 10)));
-              }}
-            >
-              RESETAR A/B
-            </button>
-
-            <div style={{ marginTop: 15 }}>
-              <label htmlFor="repeat-count">Quantidade de repetições adicionais</label>
-              <select
-                id="repeat-count"
-                style={inputStyle}
-                value={repeatCount}
-                disabled={!repeatEnabled}
-                onChange={(e) => setRepeatCount(e.target.value)}
-              >
-                <option value="0">Nenhuma (só a passagem normal)</option>
-                {[1, 2, 3, 4, 5, 10, 20].map((n) => (
-                  <option key={n} value={String(n)}>
-                    {n} {n === 1 ? "repetição" : "repetições"}
-                  </option>
-                ))}
-                <option value="infinite">Infinito ∞ (até pausar/parar)</option>
-              </select>
-              <small style={mutedText}>
-                A primeira passagem pelo trecho A-B não entra nessa contagem.
-              </small>
-            </div>
-
-            <div style={{ marginTop: 15 }}>
-              <label htmlFor="repeat-finish">Quando terminar as repetições</label>
-              <select
-                id="repeat-finish"
-                style={inputStyle}
-                value={repeatFinish}
-                disabled={!repeatEnabled || repeatCount === "infinite" || repeatCount === "0"}
-                onChange={(e) => setRepeatFinish(e.target.value as "continue" | "stop")}
-              >
-                <option value="continue">Continuar a música depois do ponto B</option>
-                <option value="stop">Parar automaticamente no ponto B</option>
-              </select>
-              {(repeatCount === "infinite" || repeatCount === "0") && (
-                <small style={mutedText}>
-                  {repeatCount === "infinite"
-                    ? "No modo infinito não há término automático: use PAUSAR ou PARAR."
-                    : "Sem repetições adicionais, a música toca uma vez só."}
-                </small>
-              )}
-            </div>
-
-            {repeatEnabled && repeatValidation.errors.length > 0 && (
-              <div
-                role="alert"
-                style={{
-                  marginTop: 12,
-                  background: "#3d1a1a",
-                  border: "1px solid #a83f3f",
-                  borderRadius: 9,
-                  padding: 10,
-                  color: "#ffd7d7",
-                  fontSize: 13,
-                  lineHeight: 1.5,
-                }}
-              >
-                {repeatValidation.errors.map((err, i) => (
-                  <div key={i}>• {err}</div>
-                ))}
-              </div>
-            )}
-            {repeatEnabled && repeatValidation.warnings.length > 0 && (
-              <div
-                style={{
-                  marginTop: 12,
-                  background: "#2b2113",
-                  border: "1px solid #8a6d2f",
-                  borderRadius: 9,
-                  padding: 10,
-                  color: "#f0d48a",
-                  fontSize: 13,
-                  lineHeight: 1.5,
-                }}
-              >
-                {repeatValidation.warnings.map((warn, i) => (
-                  <div key={i}>• {warn}</div>
-                ))}
-              </div>
-            )}
-            {loopTotalFromStart !== null && (
-              <p style={mutedText}>
-                {Number.isFinite(loopTotalFromStart)
-                  ? `Tocando do início com essas repetições, a reprodução leva cerca de ${formatTime(loopTotalFromStart)} no total.`
-                  : "No modo infinito, a reprodução continua até você pausar ou parar."}
-              </p>
-            )}
-            <p style={{ ...mutedText, marginBottom: 0 }}>
-              As faixas que repetem voltam ao ponto A; as demais tocam uma vez só e podem
-              terminar antes. Mudar a repetição ou o tempo durante o play reinicia da posição atual.
-            </p>
-          </div>
-
-          <h3 style={sectionTitle}>FAIXAS ({tracks.length})</h3>
-          <div className="track-grid">
-            {tracks.map((track, index) => (
-              <div key={track.id} style={{ ...card, marginBottom: 0 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 7, alignItems: "center" }}>
-                  <strong style={{ color: GREEN }}>
-                    FAIXA {index + 1} · {formatTime(track.duration)}
-                  </strong>
-                  <button
-                    style={dangerBtn}
-                    onClick={() => removeTrack(track)}
-                    aria-label={`Remover faixa ${track.name}`}
+                <label className="theme-picker theme-picker-block">
+                  <span>Tema da mesa</span>
+                  <select
+                    value={theme}
+                    onChange={(e) => setTheme(e.target.value as ThemeId)}
+                    aria-label="Tema da mesa de som"
                   >
-                    REMOVER
-                  </button>
-                </div>
-
-                <label htmlFor={`track-name-${track.id}`} style={{ position: "absolute", left: -9999 }}>
-                  Nome da faixa {index + 1}
+                    {THEMES.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
                 </label>
-                <input
-                  id={`track-name-${track.id}`}
-                  style={{ ...inputStyle, marginTop: 9 }}
-                  value={track.name}
-                  maxLength={60}
-                  onChange={(e) => updateTrack(track.id, { name: e.target.value })}
-                  onBlur={(e) => {
-                    if (!e.target.value.trim()) {
-                      updateTrack(track.id, { name: track.sourceName });
-                      showStatus("info", `A faixa não pode ficar sem nome; voltou para “${track.sourceName}”.`);
+                <details className="help-details">
+                  <summary>Limites e ajuda rápida</summary>
+                  <ul>
+                    <li>Até {MAX_TRACKS} faixas WAV por projeto; outros formatos são recusados.</li>
+                    <li>Salvar guarda só o nome do projeto neste dispositivo — nenhum áudio sai do aparelho.</li>
+                    <li>Mudar o BPM muda o tom junto (efeito fita), entre 0,5× e 2×.</li>
+                    <li>Seções automáticas são sugestões pela energia: confira os marcadores.</li>
+                    <li>Pausar/buscar dentro do A/B reinicia a contagem de repetições.</li>
+                    <li>Trocar de app no celular pode pausar o áudio; mantenha a tela ativa.</li>
+                    <li>Duplo toque no fader volta a 0 dB; duplo toque no pan centraliza.</li>
+                  </ul>
+                </details>
+                <button
+                  className="btn btn-danger btn-small"
+                  disabled={projects.length === 0}
+                  onClick={() => {
+                    if (
+                      !window.confirm(
+                        `Apagar todos os ${projects.length} nomes de projetos salvos neste dispositivo?`
+                      )
+                    ) {
+                      return;
+                    }
+                    if (writeSavedProjects([])) {
+                      setProjects([]);
+                      showStatus("success", "Todos os nomes de projetos salvos foram apagados.");
+                    } else {
+                      showStatus("error", "Não foi possível apagar (armazenamento indisponível).");
                     }
                   }}
-                />
-
-                <div style={{ marginTop: 10 }}>
-                  <Waveform peaks={track.peaks} active={playing} />
-                  <Meter value={trackMeters[track.id] || 0} />
-                </div>
-
-                <div style={{ marginTop: 12 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <label htmlFor={`track-volume-${track.id}`}>VOLUME</label>
-                    <span>{Math.round(track.volume * 100)}%</span>
-                  </div>
-                  <input
-                    id={`track-volume-${track.id}`}
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.01"
-                    value={track.volume}
-                    onChange={(e) => updateTrack(track.id, { volume: Number(e.target.value) })}
-                  />
-                </div>
-
-                <div style={{ marginTop: 10 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between" }}>
-                    <label htmlFor={`track-pan-${track.id}`}>PAN</label>
-                    <span>
-                      {track.pan === 0
-                        ? "CENTRO"
-                        : track.pan < 0
-                        ? `L ${Math.abs(Math.round(track.pan * 100))}%`
-                        : `R ${Math.round(track.pan * 100)}%`}
-                    </span>
-                  </div>
-                  <input
-                    id={`track-pan-${track.id}`}
-                    type="range"
-                    min="-1"
-                    max="1"
-                    step="0.01"
-                    value={track.pan}
-                    onChange={(e) => updateTrack(track.id, { pan: Number(e.target.value) })}
-                  />
-                  <button
-                    style={{ ...smallBtn, width: "100%", marginTop: 5 }}
-                    onClick={() => updateTrack(track.id, { pan: 0 })}
-                    aria-label={`Centralizar pan da faixa ${track.name}`}
-                  >
-                    CENTRALIZAR PAN
-                  </button>
-                </div>
-
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 8, fontSize: 13 }}>
-                  <label className="check-label" htmlFor={`track-mute-${track.id}`}>
-                    <input
-                      id={`track-mute-${track.id}`}
-                      type="checkbox"
-                      checked={track.mute}
-                      onChange={(e) => updateTrack(track.id, { mute: e.target.checked })}
-                    />
-                    MUDO
-                  </label>
-                  <label className="check-label" htmlFor={`track-solo-${track.id}`}>
-                    <input
-                      id={`track-solo-${track.id}`}
-                      type="checkbox"
-                      checked={track.solo}
-                      onChange={(e) => updateTrack(track.id, { solo: e.target.checked })}
-                    />
-                    SOLO
-                  </label>
-                  <label
-                    className="check-label"
-                    htmlFor={`track-repeat-${track.id}`}
-                    style={{ color: track.repeat ? GREEN : "white" }}
-                  >
-                    <input
-                      id={`track-repeat-${track.id}`}
-                      type="checkbox"
-                      checked={track.repeat}
-                      onChange={(e) => updateTrack(track.id, { repeat: e.target.checked })}
-                    />
-                    REPETIR
-                  </label>
-                </div>
+                >
+                  APAGAR NOMES SALVOS
+                </button>
               </div>
-            ))}
-          </div>
-          {tracks.length === 0 && (
-            <div style={{ ...card, textAlign: "center", color: "#9aabb8" }}>
-              Importe suas faixas WAV para começar. Arquivos inválidos são recusados na
-              importação, com o motivo explicado.
-            </div>
-          )}
-        </section>
-      )}
 
-      {screen === "gravacao" && (
-        <section>
-          <h2 style={sectionTitle}>CRIAÇÃO DE FAIXAS</h2>
-          <div style={card}>
-            <p>
-              <strong style={{ color: "#f0d48a" }}>EM DESENVOLVIMENTO</strong> — a gravação
-              ainda não funciona nesta versão. Nada aqui grava áudio por enquanto.
-            </p>
-            <p style={mutedText}>
-              A ideia futura é gravar voz, violão e instrumentos. Instrumentos com cabo P10
-              vão precisar de uma interface de áudio compatível com seu celular ou tablet.
-              Por enquanto, grave em outro app, exporte em WAV e importe no mixer
-              multitrack.
-            </p>
-            <button style={btn} disabled aria-disabled="true">
-              GRAVAÇÃO INDISPONÍVEL NESTA VERSÃO
-            </button>
-            <div style={{ marginTop: 10 }}>
-              <button style={smallBtn} onClick={() => goTo("multitracks")}>
-                IR PARA O MIXER MULTITRACK
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {screen === "projetos" && (
-        <section>
-          <h2 style={sectionTitle}>PROJETOS SALVOS</h2>
-          <div style={card}>
-            <p style={mutedText}>
-              Aqui ficam só os <strong>nomes</strong> dos projetos, guardados neste
-              dispositivo. Os arquivos WAV não são salvos — ao abrir, importe as faixas
-              novamente.
-            </p>
-            <button
-              style={btn}
-              onClick={() => {
-                const { names, error } = readSavedProjects();
-                setProjects(names);
-                showStatus(
-                  error ? "error" : "success",
-                  error
-                    ? "Os nomes salvos estavam corrompidos e foram ignorados."
-                    : "Lista atualizada."
-                );
-              }}
-            >
-              ATUALIZAR LISTA
-            </button>
-            {projects.length === 0 && (
-              <p style={{ color: "#a9bac5" }}>
-                Nenhum nome de projeto salvo ainda. Salve um pelo mixer multitrack.
-              </p>
-            )}
-            {projects.map((name) => (
-              <div
-                key={name}
-                style={{
-                  padding: 12,
-                  borderBottom: "1px solid #405163",
-                  marginTop: 8,
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: 8,
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <strong style={{ overflowWrap: "anywhere" }}>{name}</strong>
-                  <div style={{ color: "#a9bac5", fontSize: 12 }}>
-                    Só o nome, neste dispositivo.
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 7 }}>
-                  <button
-                    style={smallBtn}
-                    onClick={() => {
-                      setProjectName(name);
-                      goTo("multitracks");
-                      showStatus(
-                        "info",
-                        tracks.length > 0
-                          ? `Nome “${name}” carregado. As faixas que já estavam no mixer foram mantidas.`
-                          : `Nome “${name}” carregado. Importe os arquivos WAV do projeto.`
-                      );
-                    }}
-                    aria-label={`Abrir projeto ${name}`}
-                  >
-                    ABRIR
-                  </button>
-                  <button
-                    style={dangerBtn}
-                    onClick={() => deleteProjectName(name)}
-                    aria-label={`Excluir nome de projeto ${name}`}
-                  >
-                    EXCLUIR
-                  </button>
-                </div>
+              <div className="card">
+                <h2>CRIAÇÃO DE FAIXAS</h2>
+                <p>
+                  <strong className="warning-text">EM DESENVOLVIMENTO</strong> — a gravação
+                  ainda não funciona nesta versão.
+                </p>
+                <p className="muted">
+                  A ideia futura é gravar voz e instrumentos (com cabo P10, via interface
+                  de áudio). Por enquanto, grave em outro app, exporte em WAV e importe
+                  no mixer.
+                </p>
+                <button className="btn btn-ghost btn-block" disabled aria-disabled="true">
+                  GRAVAÇÃO INDISPONÍVEL NESTA VERSÃO
+                </button>
               </div>
-            ))}
-          </div>
-        </section>
-      )}
 
-      {screen === "configuracoes" && (
-        <section>
-          <h2 style={sectionTitle}>CONFIGURAÇÕES</h2>
-          <div style={card}>
-            <p>MultiMusic Studio</p>
-            <p style={mutedText}>
-              Limite atual: {MAX_TRACKS} faixas WAV por projeto. Outros formatos (MP3 etc.)
-              são recusados na importação.
-            </p>
-            <p style={mutedText}>
-              Para reprodução multitrack, mantenha o dispositivo com a tela ativa e o áudio
-              habilitado. Em celulares, o som pode pausar se você trocar de app.
-            </p>
-            <p style={mutedText}>
-              Dados guardados neste dispositivo: apenas os nomes dos projetos (
-              {projects.length} no momento). Nenhum áudio é enviado para servidor algum.
-            </p>
-            <button
-              style={dangerBtn}
-              disabled={projects.length === 0}
-              onClick={() => {
-                if (
-                  !window.confirm(
-                    `Apagar todos os ${projects.length} nomes de projetos salvos neste dispositivo?`
-                  )
-                ) {
-                  return;
-                }
-                if (writeSavedProjects([])) {
-                  setProjects([]);
-                  showStatus("success", "Todos os nomes de projetos salvos foram apagados.");
-                } else {
-                  showStatus("error", "Não foi possível apagar (armazenamento indisponível).");
-                }
-              }}
-            >
-              APAGAR NOMES DE PROJETOS SALVOS
-            </button>
-          </div>
-        </section>
-      )}
+              <div className="card">
+                <h2>MULTIMUSIC PRO</h2>
+                <p>
+                  <strong className="warning-text">EM DESENVOLVIMENTO</strong> — ainda não
+                  há versão Pro para assinar; isto é só uma prévia das ideias.
+                </p>
+                <ul className="pro-list">
+                  <li>Mais ferramentas de edição e mixagem avançada.</li>
+                  <li>Projetos personalizados e apresentação ao vivo.</li>
+                  <li>Transposição e recursos extras de BPM.</li>
+                </ul>
+                <button className="btn btn-ghost btn-block" disabled aria-disabled="true">
+                  PRO INDISPONÍVEL POR ENQUANTO
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
 
-      {screen === "pro" && (
-        <section>
-          <h2 style={{ color: "#c5a5ff" }}>MULTIMUSIC PRO</h2>
-          <div style={card}>
-            <p>
-              <strong style={{ color: "#f0d48a" }}>EM DESENVOLVIMENTO</strong> — ainda não
-              existe versão Pro para assinar ou comprar. Esta tela é só uma prévia das
-              ideias.
-            </p>
-            <ul style={{ lineHeight: 2, color: "#c7d1da" }}>
-              <li>Mais ferramentas de edição.</li>
-              <li>Recursos avançados de mixagem.</li>
-              <li>Projetos personalizados.</li>
-              <li>Ferramentas de apresentação ao vivo.</li>
-              <li>Recursos extras de transposição e BPM.</li>
-            </ul>
-            <button style={btn} disabled aria-disabled="true">
-              PRO INDISPONÍVEL POR ENQUANTO
-            </button>
-          </div>
-        </section>
-      )}
-
-      {screen !== "inicio" && screen !== "abertura" && (
-        <button
-          style={{ ...btn, width: "100%", marginTop: 18 }}
-          onClick={() => goTo("inicio")}
+      {status && (
+        <div
+          className={`status-toast status-${status.kind}`}
+          role={status.kind === "error" ? "alert" : "status"}
+          aria-live={status.kind === "error" ? "assertive" : "polite"}
         >
-          VOLTAR AO MENU
-        </button>
-      )}
-
-      <footer
-        style={{
-          textAlign: "center",
-          color: "#647684",
-          fontSize: 11,
-          padding: "25px 0 10px",
-        }}
-      >
-        MULTIMUSIC STUDIO
-      </footer>
-
-      {(status || screen === "multitracks") && (
-        <div className="bottom-bar">
-          <div className="bottom-bar-inner">
-            {status && (
-              <div
-                className={`status-box status-${status.kind}`}
-                role={status.kind === "error" ? "alert" : "status"}
-                aria-live={status.kind === "error" ? "assertive" : "polite"}
-                style={{ display: "flex", gap: 8, alignItems: "flex-start" }}
-              >
-                <span style={{ flex: 1 }}>{status.text}</span>
-                <button
-                  onClick={() => setStatus(null)}
-                  aria-label="Fechar aviso"
-                  style={{
-                    background: "transparent",
-                    border: "none",
-                    color: "inherit",
-                    cursor: "pointer",
-                    minHeight: 44,
-                    minWidth: 44,
-                    fontSize: 16,
-                    padding: 0,
-                  }}
-                >
-                  ✕
-                </button>
-              </div>
-            )}
-            {screen === "multitracks" && (
-              <div className="transport-row">
-                {playing ? (
-                  <button style={btn} onClick={pauseAudio} aria-label="Pausar reprodução">
-                    ❚❚ PAUSAR
-                  </button>
-                ) : (
-                  <button
-                    style={btn}
-                    onClick={() => void playAudio()}
-                    disabled={tracks.length === 0 || !!importing}
-                    aria-label={paused ? "Retomar reprodução da posição atual" : "Tocar"}
-                  >
-                    {paused ? "▶ RETOMAR" : "▶ TOCAR"}
-                  </button>
-                )}
-                <button
-                  style={{ ...btn, background: "#d95353", color: "white" }}
-                  onClick={stopPlayback}
-                  disabled={!playing && !paused && position === 0}
-                  aria-label="Parar reprodução e zerar a posição"
-                >
-                  ■ PARAR
-                </button>
-                <div className="transport-time" aria-hidden="true">
-                  {formatTime(displayPosition)} / {formatTime(duration)}
-                  {playing && (clickEnabled || playbackRate !== 1)
-                    ? ` · C${currentMusical.bar} T${currentMusical.beat}`
-                    : ""}
-                </div>
-              </div>
-            )}
-          </div>
+          <span>{status.text}</span>
+          <button onClick={() => setStatus(null)} aria-label="Fechar aviso">
+            ✕
+          </button>
         </div>
       )}
+
+      <footer className="transport" aria-label="Transporte">
+        {playing ? (
+          <button className="btn btn-primary transport-main" onClick={pauseAudio} aria-label="Pausar reprodução">
+            ❚❚ <span className="transport-label">PAUSAR</span>
+          </button>
+        ) : (
+          <button
+            className="btn btn-primary transport-main"
+            onClick={() => void playAudio()}
+            disabled={tracks.length === 0 || !!importing}
+            aria-label={paused ? "Retomar reprodução da posição atual" : "Tocar"}
+          >
+            ▶ <span className="transport-label">{paused ? "RETOMAR" : "TOCAR"}</span>
+          </button>
+        )}
+        <button
+          className="btn btn-danger transport-stop"
+          onClick={stopPlayback}
+          disabled={!playing && !paused && position === 0}
+          aria-label="Parar reprodução e zerar a posição"
+        >
+          ■ <span className="transport-label">PARAR</span>
+        </button>
+        <div className="transport-time" aria-hidden="true">
+          {formatTime(displayPosition)} / {formatTime(duration)}
+          {(clickEnabled || playbackRate !== 1) && tracks.length > 0
+            ? ` · C${currentMusical.bar} T${currentMusical.beat}`
+            : ""}
+        </div>
+        <button
+          className="transport-chip"
+          onClick={() => selectTab("tempo")}
+          aria-label={`Tempo ${targetBpm} BPM, compasso ${beatsPerBar} por 4${clickEnabled ? ", clique ligado" : ""}. Abrir painel de tempo`}
+        >
+          {targetBpm} BPM · {beatsPerBar}/4{clickEnabled ? " · CLIQUE" : ""}
+        </button>
+        <div className="transport-master" aria-hidden="true">
+          MASTER {Math.round(volumeMaster * 100)}%
+        </div>
+      </footer>
     </main>
   );
 }

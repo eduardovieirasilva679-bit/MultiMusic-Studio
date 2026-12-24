@@ -126,3 +126,109 @@ Breakpoints em `src/styles.css`:
 4. **Clique + A/B + velocidade**: A/B finito e infinito com BPM alterado e clique ligado → cliques acompanham as voltas sem duplicar; pausar, buscar posição e retomar não duplicam cliques; “parar no B” para no ponto certo também com velocidade alterada.
 5. **Metrônomo sozinho**: iniciar/parar, número do tempo e contagem de compassos em 4/4 e 5/4, mudar BPM/compasso com ele tocando.
 6. **Rotação**: girar celular e iPad (retrato/paisagem) com o card de tempo aberto, grade de compasso aberta e metrônomo tocando → sem rolagem horizontal, botões tocáveis, barra inferior sem cobrir o conteúdo.
+
+## Redesign: mesa digital compacta (substitui o layout anterior)
+
+Pedido do usuário: mesmo modelo e funcionalidades, mas compacto, com pouca
+informação por tela, navegação fácil, menos scroll e visual de mesa digital
+(Yamaha, Soundcraft Ui24 etc.). O motor de áudio/tempo/seções não foi
+alterado; mudou a organização da interface (`src/App.tsx` + `src/styles.css`,
+nova lógica pura em `src/lib/fader.ts`).
+
+### O que mudou
+
+- **Shell sem rolagem de página** (`100dvh`, `overflow: hidden` no body):
+  cabeçalho compacto (logo, nome do projeto + contagem de faixas, seletor de
+  tema, botão importar), barra de abas, área central com **um painel por
+  vez** e transporte fixo embaixo (tocar/pausar/retomar, parar, posição/
+  duração, compasso/tempo quando aplicável, chip de BPM/compasso que abre a
+  aba de tempo e nível do master). Avisos viraram toast sobre o transporte,
+  sem empurrar o layout. Rolagem só dentro do painel (vertical) ou do banco
+  de canais (horizontal). A tela de abertura e o menu inicial saíram: o app
+  abre direto no mixer.
+- **Abas** `MIXER | LINHA DO TEMPO | TEMPO/BPM | PROJETO`
+  (`role=tablist/tab/tabpanel`, `aria-selected`, setas/Home/End com foco
+  itinerante). Trocar de aba **não** interrompe reprodução, clique nem
+  metrônomo — o estado vive no App e só o painel visível muda (antes, sair
+  do multitrack pausava). Medidores/forma de onda são divs (sem canvas),
+  então montar/desmontar painel não quebra o loop de atualização.
+  - **MIXER**: canais verticais lado a lado (rolagem horizontal quando não
+    cabem): número, etiqueta colorida (scribble strip) com nome editável,
+    remover discreto, duração, pan arrastável, botões quadrados MUTE
+    (vermelho)/SOLO (amarelo)/RPT (cor do tema) que acendem, medidor de LEDs
+    vertical com nível real, fader vertical com escala 0/−5/−10/−20/−40 dB
+    e valor em %/dB. Canal **MASTER** destacado, fixo à direita
+    (`position: sticky`) mesmo rolando os canais, presente também sem
+    faixas. Estado vazio convidativo com botão de importar.
+  - **LINHA DO TEMPO**: forma de onda geral (picos reais combinados) com
+    playhead, marcadores e região A/B desenhados, seek arrastar-e-soltar,
+    detecção automática de seções, criação/edição/exclusão de marcadores e
+    toda a repetição A/B, compactos.
+  - **TEMPO/BPM**: BPM alvo grande com slider e botões, tap tempo, BPM
+    original, compasso 1/4–16/4 em grade ao tocar, subdivisões, clique
+    sincronizado (volume/deslocamento) e metrônomo independente — em grade
+    de 2 colunas em telas largas.
+  - **PROJETO**: nome/salvar/duplicar/compartilhar/novo, projetos salvos
+    (abrir/excluir), importar + memória estimada + relatório de recusados,
+    seletor de tema, ajuda/limitações recolhível, apagar nomes salvos e os
+    placeholders honestos de gravação e Pro.
+- **Temas de mesa** via variáveis CSS (`data-theme` no shell), persistidos
+  em `localStorage` (`multimusic-theme`): **Yamaha CL** (grafite/azul com
+  ciano, padrão), **Soundcraft Ui24** (preto com laranja/vermelho),
+  **Behringer X32** (cinza escuro com amarelo/verde) e **Verde clássico**
+  (o tema anterior). Canais, faders, LEDs, botões acesos, abas, transporte
+  e painéis respondem ao tema; LEDs mantêm verde/amarelo/vermelho de mesa.
+- **Fader e pan próprios e acessíveis** (sem range rotacionado, que quebra
+  no iOS): `role=slider`, `aria-valuenow/valuetext`, pointer events com
+  captura (toque e mouse), setas/PageUp/PageDown/Home/End, duplo
+  toque/clique no fader volta a 0 dB e no pan centraliza (com ímã no
+  centro ao arrastar). Curva quadrática do fader (mais resolução em volume
+  baixo) em `src/lib/fader.ts`, com testes. Volume/pan/mute/solo continuam
+  ao vivo no play e no loop A/B (mesmo motor de antes).
+- **Responsivo com rotação**: celular retrato (canais com rolagem
+  horizontal, cabeçalho/transporte enxutos), celular paisagem de altura
+  curta (cabeçalho, abas, pan, faders e transporte compactos, alvos
+  principais ≥40px), iPad retrato/paisagem (mais canais visíveis, grades de
+  2 colunas nos painéis largos) e desktop (largura aproveitada, canais mais
+  largos). Safe-area insets nas laterais e embaixo, inputs de texto com
+  16px (sem zoom do iOS), foco visível na cor do tema.
+
+### Verificação executada (redesign)
+
+- `npx tsc --noEmit` → **passa**.
+- `CI=true npm test` → **28 testes passam** (23 anteriores + 5 novos de
+  fader/pan em `src/lib/fader.test.ts`: ida-e-volta volume↔fader, curva,
+  escala em dB, rótulos dB/pan, ímã do centro).
+- `CI=true npm run build` → **passa sem warnings novos** (63,1 kB JS +
+  4,4 kB CSS após gzip; só o aviso de depreciação do Node já existente).
+- Sem dependências novas. Auditoria manual do JSX novo conferiu a presença
+  de todas as funções anteriores (importar/memória/relatório, canais,
+  master, linha do tempo/marcadores/detecção, A/B, BPM/compasso/subdivisões/
+  clique/metrônomo, projeto/salvos, placeholders).
+- **Honestidade visual**: sem navegador/aparelho real neste ambiente, o
+  layout foi validado por CSS/estrutura e build — **não** por screenshot.
+  O roteiro abaixo é o que precisa ser conferido no celular/iPad reais.
+
+### Roteiro manual do redesign (celular, iPad e computador)
+
+1. **Abas sem parar o som**: importe faixas, dê play e troque entre MIXER,
+   LINHA DO TEMPO, TEMPO/BPM e PROJETO → o áudio não pausa, posição e
+   medidores continuam coerentes ao voltar; com clique ligado, ele continua
+   sincronizado após trocar de aba; idem metrônomo sozinho.
+2. **Canais de mesa**: arraste faders e pans com o dedo durante o play
+   (efeito imediato), duplo toque no fader (volta a 0 dB) e no pan
+   (centraliza), MUTE/SOLO/RPT acendem nas cores certas, medidores de LED
+   acompanham o nível real, master fica visível à direita ao rolar os
+   canais. Importe **18 faixas** e role o banco de canais até o fim.
+3. **Temas**: troque entre Yamaha CL, Soundcraft Ui24, Behringer X32 e
+   Verde clássico em cada aba → tudo muda de cor com texto legível; feche e
+   reabra o app → o tema escolhido continua.
+4. **Rotação em cada aba**: gire celular e iPad (retrato/paisagem) no
+   MIXER (faders utilizáveis deitado), na LINHA DO TEMPO, no TEMPO/BPM com
+   a grade de compasso aberta e no PROJETO → sem rolagem de página, sem
+   conteúdo cortado, transporte sempre visível.
+5. **A/B e clique após trocar de aba**: configure A/B finito e infinito com
+   clique ligado, troque de aba durante as voltas → repetições e cliques
+   seguem sem duplicar; pausar/retomar pelo transporte em qualquer aba.
+6. **Teclado (computador)**: Tab até as abas e navegue com setas; foque um
+   fader/pan e ajuste com setas, Home/End; foco sempre visível.

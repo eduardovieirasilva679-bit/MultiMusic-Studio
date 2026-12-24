@@ -1,6 +1,6 @@
 # MultiMusic Studio
 
-Mixer multitrack de arquivos WAV que roda direto no navegador (celular, iPad/tablet e computador). Importe até 18 faixas, ajuste volume e pan de cada uma, use mute/solo, marcadores de seção (intro, verso, refrão...), detecção automática de seções, repetição A/B, mudança de BPM com metrônomo e clique sincronizado para ensaiar trechos.
+Mixer multitrack de arquivos WAV que roda direto no navegador (celular, iPad/tablet e computador), com interface compacta de **mesa de som digital**: canais lado a lado com fader vertical, pan, mute/solo e medidor de LEDs, navegação por abas e temas inspirados em mesas Yamaha CL, Soundcraft Ui24 e Behringer X32 (além do verde clássico). Importe até 18 faixas e use marcadores de seção (intro, verso, refrão...), detecção automática de seções, repetição A/B, mudança de BPM com metrônomo e clique sincronizado para ensaiar trechos — sem rolagem de página.
 
 Feito com React 18 + TypeScript (Create React App / react-scripts 5) e Web Audio API. Sem backend: nenhum áudio sai do seu dispositivo.
 
@@ -32,7 +32,10 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 - Waveform e meters reais (picos do áudio decodificado e nível via `AnalyserNode`).
 - **Detecção automática de seções**: botão na linha do tempo analisa a energia e as faixas ativas e sugere marcadores de intro/verso/pré-refrão/refrão/ponte/final. É uma estimativa editável, não uma certeza — confira e ajuste.
 - **Tempo/BPM e metrônomo**: BPM original e alvo (slider, botões −5/−1/+1/+5/÷2/×2 e tap tempo), compasso de 1/4 a 16/4, subdivisões do clique (1–4 por tempo), clique sincronizado com as faixas (acento no tempo 1, volume e deslocamento do primeiro tempo) e metrônomo independente com contagem de tempos/compassos. As preferências de tempo ficam salvas neste dispositivo.
-- Layout responsivo: 1 coluna de faixas no celular, 2 no iPad/tablet, 3 no desktop; barra de transporte fixa embaixo.
+- **Interface de mesa digital compacta, sem rolagem de página**: cabeçalho enxuto (projeto, tema, importar), abas **MIXER | LINHA DO TEMPO | TEMPO/BPM | PROJETO** (trocar de aba não interrompe a reprodução) e transporte fixo embaixo com play/pause/stop, posição, BPM/compasso e master. Rolagem só dentro do painel ou do banco de canais.
+- **Mixer como mesa**: cada faixa é um canal vertical (channel strip) com etiqueta colorida e nome editável, pan arrastável (duplo toque centraliza), botões MUTE/SOLO/RPT que acendem, medidor de LEDs vertical, fader vertical com escala em dB (duplo toque volta a 0 dB, setas do teclado funcionam) e canal MASTER destacado fixo à direita. No celular os canais rolam na horizontal; no iPad/desktop cabem mais canais de uma vez.
+- **Temas de mesa selecionáveis** no cabeçalho ou na aba Projeto — Yamaha CL (grafite/azul com ciano), Soundcraft Ui24 (preto com laranja), Behringer X32 (cinza com amarelo/verde) e Verde clássico — salvos neste dispositivo.
+- Layout responsivo com rotação: celular em retrato e paisagem (altura curta compacta cabeçalho, abas, faders e transporte), iPad nos dois sentidos e desktop aproveitando a largura.
 - Salvar/duplicar/excluir **nomes** de projetos neste dispositivo e compartilhar o nome do projeto.
 
 ## Limitações conhecidas (honestas)
@@ -53,5 +56,6 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 - `src/lib/audioMath.ts` — lógica pura de tempo, validação A/B, duração total com repetições e picos da waveform (com testes em `audioMath.test.ts`).
 - `src/lib/tempo.ts` — BPM/taxa de reprodução, compasso/tempo, tap tempo e agendamento de cliques (com testes em `tempo.test.ts`).
 - `src/lib/sectionDetection.ts` — heurística de detecção automática de seções (com testes sintéticos em `sectionDetection.test.ts`).
-- `src/styles.css` — estilos globais e breakpoints responsivos.
+- `src/lib/fader.ts` — conversões puras do fader/pan de mesa (volume↔posição com curva, escala em dB, rótulos L/C/R, ímã do centro do pan), com testes em `fader.test.ts`.
+- `src/styles.css` — shell compacto sem rolagem de página, temas de mesa via variáveis CSS (`data-theme`), channel strips/faders/LEDs e breakpoints de rotação.
 - `QA-RELATORIO.md` — relatório da varredura de QA/UX e roteiro de testes manuais.
