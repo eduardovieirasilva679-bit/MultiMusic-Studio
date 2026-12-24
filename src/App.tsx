@@ -93,10 +93,10 @@ type ThemeId = "yamaha" | "ui24" | "x32" | "classico";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
 
 const THEMES: { id: ThemeId; label: string }[] = [
-  { id: "yamaha", label: "Yamaha CL" },
-  { id: "ui24", label: "Soundcraft Ui24" },
-  { id: "x32", label: "Behringer X32" },
-  { id: "classico", label: "Verde clássico" },
+  { id: "yamaha", label: "Azul" },
+  { id: "ui24", label: "Laranja" },
+  { id: "x32", label: "Amarelo" },
+  { id: "classico", label: "Verde" },
 ];
 
 function readTheme(): ThemeId {

@@ -37,7 +37,7 @@ body {
   --border: #3a4656;
   --text: #eef3f8;
   --muted: #9fb0c1;
-  --accent: #35b6e8; /* Yamaha CL: grafite/azul com ciano */
+  --accent: #35b6e8; /* Tema Azul: grafite/azul com ciano */
   --accent-2: #2f7fd0;
   --on-accent: #04121a;
   --danger: #e5484d;
@@ -60,7 +60,7 @@ body {
 }
 
 .app-shell[data-theme="ui24"] {
-  --bg: #0d0d0f; /* Soundcraft Ui24: preto com laranja/vermelho */
+  --bg: #0d0d0f; /* Tema Laranja: preto com laranja/vermelho */
   --panel: #1d1d20;
   --panel-2: #141416;
   --input-bg: #09090a;
@@ -73,7 +73,7 @@ body {
 }
 
 .app-shell[data-theme="x32"] {
-  --bg: #191a17; /* Behringer X32: cinza escuro com amarelo/verde */
+  --bg: #191a17; /* Tema Amarelo: cinza escuro com amarelo/verde */
   --panel: #2a2b26;
   --panel-2: #20211c;
   --input-bg: #12130f;
@@ -86,7 +86,7 @@ body {
 }
 
 .app-shell[data-theme="classico"] {
-  --bg: #10151d; /* Verde clássico original */
+  --bg: #10151d; /* Tema Verde original */
   --panel: #1d2733;
   --panel-2: #16202b;
   --input-bg: #0b1118;

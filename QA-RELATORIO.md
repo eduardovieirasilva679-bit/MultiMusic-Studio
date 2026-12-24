@@ -173,9 +173,9 @@ nova lógica pura em `src/lib/fader.ts`).
     seletor de tema, ajuda/limitações recolhível, apagar nomes salvos e os
     placeholders honestos de gravação e Pro.
 - **Temas de mesa** via variáveis CSS (`data-theme` no shell), persistidos
-  em `localStorage` (`multimusic-theme`): **Yamaha CL** (grafite/azul com
-  ciano, padrão), **Soundcraft Ui24** (preto com laranja/vermelho),
-  **Behringer X32** (cinza escuro com amarelo/verde) e **Verde clássico**
+  em `localStorage` (`multimusic-theme`): **Azul** (grafite/azul com
+  ciano, padrão), **Laranja** (preto com laranja/vermelho),
+  **Amarelo** (cinza escuro com amarelo/verde) e **Verde**
   (o tema anterior). Canais, faders, LEDs, botões acesos, abas, transporte
   e painéis respondem ao tema; LEDs mantêm verde/amarelo/vermelho de mesa.
 - **Fader e pan próprios e acessíveis** (sem range rotacionado, que quebra
@@ -220,8 +220,8 @@ nova lógica pura em `src/lib/fader.ts`).
    (centraliza), MUTE/SOLO/RPT acendem nas cores certas, medidores de LED
    acompanham o nível real, master fica visível à direita ao rolar os
    canais. Importe **18 faixas** e role o banco de canais até o fim.
-3. **Temas**: troque entre Yamaha CL, Soundcraft Ui24, Behringer X32 e
-   Verde clássico em cada aba → tudo muda de cor com texto legível; feche e
+3. **Temas**: troque entre Azul, Laranja, Amarelo e
+   Verde em cada aba → tudo muda de cor com texto legível; feche e
    reabra o app → o tema escolhido continua.
 4. **Rotação em cada aba**: gire celular e iPad (retrato/paisagem) no
    MIXER (faders utilizáveis deitado), na LINHA DO TEMPO, no TEMPO/BPM com

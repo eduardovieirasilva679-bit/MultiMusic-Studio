@@ -1,6 +1,6 @@
 # MultiMusic Studio
 
-Mixer multitrack de arquivos WAV que roda direto no navegador (celular, iPad/tablet e computador), com interface compacta de **mesa de som digital**: canais lado a lado com fader vertical, pan, mute/solo e medidor de LEDs, navegação por abas e temas inspirados em mesas Yamaha CL, Soundcraft Ui24 e Behringer X32 (além do verde clássico). Importe até 18 faixas e use marcadores de seção (intro, verso, refrão...), detecção automática de seções, repetição A/B, mudança de BPM com metrônomo e clique sincronizado para ensaiar trechos — sem rolagem de página.
+Mixer multitrack de arquivos WAV que roda direto no navegador (celular, iPad/tablet e computador), com interface compacta de **mesa de som digital**: canais lado a lado com fader vertical, pan, mute/solo e medidor de LEDs, navegação por abas e temas de cores no estilo de mesas digitais (azul, laranja, amarelo e verde). Importe até 18 faixas e use marcadores de seção (intro, verso, refrão...), detecção automática de seções, repetição A/B, mudança de BPM com metrônomo e clique sincronizado para ensaiar trechos — sem rolagem de página.
 
 Feito com React 18 + TypeScript (Create React App / react-scripts 5) e Web Audio API. Sem backend: nenhum áudio sai do seu dispositivo.
 
@@ -34,7 +34,7 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 - **Tempo/BPM e metrônomo**: BPM original e alvo (slider, botões −5/−1/+1/+5/÷2/×2 e tap tempo), compasso de 1/4 a 16/4, subdivisões do clique (1–4 por tempo), clique sincronizado com as faixas (acento no tempo 1, volume e deslocamento do primeiro tempo) e metrônomo independente com contagem de tempos/compassos. As preferências de tempo ficam salvas neste dispositivo.
 - **Interface de mesa digital compacta, sem rolagem de página**: cabeçalho enxuto (projeto, tema, importar), abas **MIXER | LINHA DO TEMPO | TEMPO/BPM | PROJETO** (trocar de aba não interrompe a reprodução) e transporte fixo embaixo com play/pause/stop, posição, BPM/compasso e master. Rolagem só dentro do painel ou do banco de canais.
 - **Mixer como mesa**: cada faixa é um canal vertical (channel strip) com etiqueta colorida e nome editável, pan arrastável (duplo toque centraliza), botões MUTE/SOLO/RPT que acendem, medidor de LEDs vertical, fader vertical com escala em dB (duplo toque volta a 0 dB, setas do teclado funcionam) e canal MASTER destacado fixo à direita. No celular os canais rolam na horizontal; no iPad/desktop cabem mais canais de uma vez.
-- **Temas de mesa selecionáveis** no cabeçalho ou na aba Projeto — Yamaha CL (grafite/azul com ciano), Soundcraft Ui24 (preto com laranja), Behringer X32 (cinza com amarelo/verde) e Verde clássico — salvos neste dispositivo.
+- **Temas de mesa selecionáveis** no cabeçalho ou na aba Projeto — Azul (grafite/azul com ciano), Laranja (preto com laranja), Amarelo (cinza com amarelo/verde) e Verde — salvos neste dispositivo.
 - Layout responsivo com rotação: celular em retrato e paisagem (altura curta compacta cabeçalho, abas, faders e transporte), iPad nos dois sentidos e desktop aproveitando a largura.
 - Salvar/duplicar/excluir **nomes** de projetos neste dispositivo e compartilhar o nome do projeto.
 
