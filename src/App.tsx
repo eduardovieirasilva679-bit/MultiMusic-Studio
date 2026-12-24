@@ -212,8 +212,9 @@ interface FaderProps {
  * (pointer events, sem range rotacionado que quebra no iOS), setas do
  * teclado, Home/End e duplo toque/clique para voltar a 0 dB.
  */
-/** Metade da altura do cap em cada orientação (retrato 84px, celular
- *  deitado 88px, iPad/desktop deitado 96px), casando com o CSS. */
+/** Metade da altura do cap em cada orientação, casando com o CSS:
+ *  retrato 84px, celular deitado 62px (54px se a altura for bem curta,
+ *  para o fader caber inteiro sem corte) e iPad/desktop deitado 96px. */
 function faderCapHalf(): number {
   if (typeof window === "undefined") return 42;
   if (
@@ -223,7 +224,18 @@ function faderCapHalf(): number {
   ) {
     return 48;
   }
-  if (window.matchMedia("(orientation: landscape)").matches) return 44;
+  if (
+    window.matchMedia("(orientation: landscape) and (max-height: 380px)")
+      .matches
+  ) {
+    return 27;
+  }
+  if (
+    window.matchMedia("(orientation: landscape) and (max-height: 500px)")
+      .matches
+  ) {
+    return 31;
+  }
   return 42;
 }
 
@@ -345,8 +357,8 @@ function BpmFader({ value, originalBpm, onChange }: BpmFaderProps) {
   const dragging = useRef(false);
   const position = (clampBpm(value) - 30) / 270;
   // Metade da largura do cap em cada orientação (retrato 84px, celular
-  // deitado 88px, iPad/desktop deitado 96px), casando com o CSS e com
-  // o fader de volume.
+  // deitado 62/54px, iPad/desktop deitado 96px), casando com o CSS e
+  // com o fader de volume.
   const [capHalf, setCapHalf] = useState(faderCapHalf);
   useEffect(() => {
     const update = () => setCapHalf(faderCapHalf());

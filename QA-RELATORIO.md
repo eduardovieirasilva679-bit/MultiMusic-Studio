@@ -439,3 +439,29 @@ central branca, cintura, sombra, slot preto de 9px e escala com
 tracinhos. Conferir no aparelho: master alinhado e do mesmo tamanho
 dos canais em pé e deitado, e o fader de BPM idêntico ao do master
 girado.
+
+
+## Correção: paisagem curta sem corte (print do celular deitado)
+
+- **Causa do corte**: em paisagem de altura curta, cabeçalho + abas +
+  transporte ocupavam grande parte da altura e os blocos fixos do canal
+  (scribble, pan, botões, área do fader com mínimo de 120px e valor)
+  somavam mais que o painel; a faixa transbordava e o fader do MASTER
+  ficava abaixo da área visível, com o estado vazio cortado no topo.
+- **Correção por construção**: área do fader flexível (`flex: 1` com
+  `min-height: 0`, sem mínimo fixo), faixa com `max-height: 100%`,
+  cabeçalho/abas/transporte finos em paisagem curta (botões de 34/32/
+  38px), blocos do canal compactos (scribble 30px, pan 30px, botões
+  32px) e cap menor (40×62px; 36×54px se a altura for ≤380px, com
+  chrome ainda mais fino). O canal/master inteiro — scribble, pan/
+  botões, fader com cap e escala, valor — fica visível sem rolar.
+- **Estado vazio** compacto em paisagem (barras 30px, título/texto/
+  botão menores; barras somem em altura ≤380px), inteiro ao lado do
+  master. Outras abas mantêm rolagem interna com cartões compactos.
+- **Sem regressão**: retrato igual; iPad deitado (altura ≥501px) mantém
+  canais largos e cap 54×96px. Master continua do mesmo tamanho dos
+  canais e sticky à direita; com faixas, canais rolam na horizontal.
+- **Roteiro**: girar o celular com a mesa vazia (estado vazio e fader
+  do master inteiros), importar faixas e girar (todos os faders
+  visíveis, arrastar funcionando), conferir as outras abas deitado e
+  girar o iPad nos dois sentidos.

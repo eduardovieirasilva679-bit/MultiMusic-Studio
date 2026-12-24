@@ -520,6 +520,7 @@ input[type="checkbox"] {
   gap: 7px;
   overflow-x: auto;
   overflow-y: hidden;
+  align-items: stretch;
   -webkit-overflow-scrolling: touch;
   padding-bottom: 4px;
   scrollbar-width: thin;
@@ -536,6 +537,8 @@ input[type="checkbox"] {
   border-radius: 12px;
   padding: 6px;
   min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
 }
 
 @media (min-width: 641px) {
@@ -674,8 +677,10 @@ input[type="checkbox"] {
 }
 
 .channel-fader-row {
-  flex: 1;
-  min-height: 150px;
+  /* Encolhe com a altura do painel: nada de minimo fixo transbordando
+     em paisagem curta e escondendo o fader abaixo da dobra. */
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   gap: 5px;
   align-items: stretch;
@@ -728,6 +733,7 @@ input[type="checkbox"] {
 .fader-wrap {
   --cap-half: 42px;
   flex: 1;
+  min-width: 0;
   display: flex;
   gap: 2px;
   min-height: 0;
@@ -2706,5 +2712,256 @@ input[type="checkbox"] {
   .transport-main,
   .transport-stop {
     min-height: 48px;
+  }
+}
+
+/* ---------- Paisagem curta: TUDO cabe, sem corte ----------
+   Correção do print do celular deitado: cabeçalho/abas/transporte altos
+   + blocos fixos do canal (scribble, pan, botões, fader com mínimo de
+   120px, valor) somavam mais que a altura do painel, e o fader do
+   master ficava abaixo da área visível. Agora o chrome é fino, os
+   blocos do canal encolhem e a área do fader é flexível (flex:1 com
+   min-height:0), com cap menor — o canal/master inteiro, incluindo
+   cap, escala e valor, fica visível sem rolar. Vale só para altura
+   curta; iPad deitado (min-height:501px) mantém o tamanho grande. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-shell {
+    --cap-short: 40px;
+    --cap-long: 62px;
+  }
+  .app-header {
+    padding: 2px 6px;
+    gap: 6px;
+  }
+  .app-header .brand-text {
+    display: none;
+  }
+  .brand-mark {
+    padding: 3px 5px;
+    font-size: 11px;
+  }
+  .header-project {
+    font-size: 13px;
+  }
+  .header-project-meta {
+    font-size: 11px;
+    margin-left: 5px;
+  }
+  .header-menu,
+  .header-settings,
+  .header-import {
+    min-height: 34px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    font-size: 12px;
+  }
+  .header-settings {
+    min-width: 34px;
+  }
+  .header-settings .menu-icon {
+    width: 18px;
+    height: 18px;
+  }
+  .tab {
+    min-height: 32px;
+    font-size: 11px;
+    padding: 2px;
+  }
+  .panel-mixer {
+    padding: 4px;
+    gap: 4px;
+  }
+  .channel-bank {
+    --channel-width: 124px;
+    gap: 6px;
+    padding-bottom: 0;
+  }
+  .channel-strip {
+    gap: 2px;
+    padding: 4px;
+    border-radius: 10px;
+  }
+  .scribble {
+    min-height: 30px;
+    padding: 2px 3px;
+  }
+  .channel-number {
+    font-size: 14px;
+  }
+  .scribble-name {
+    font-size: 14px;
+    padding: 2px;
+  }
+  .scribble-master-name {
+    font-size: 13px;
+  }
+  .channel-remove {
+    width: 30px;
+    min-height: 28px;
+    font-size: 13px;
+  }
+  .channel-meta {
+    display: none;
+  }
+  .pan {
+    height: 30px;
+  }
+  .pan-thumb {
+    width: 26px;
+    height: 26px;
+  }
+  .pan-labels {
+    display: none;
+  }
+  .master-spacer {
+    /* Mesma altura do pan, para o fader do master alinhar com os canais. */
+    height: 30px;
+  }
+  .toggle-btn {
+    min-height: 32px;
+    font-size: 11px;
+    padding: 2px 1px;
+  }
+  .channel-fader-row {
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: 4px;
+  }
+  .led-meter {
+    width: 10px;
+  }
+  .fader-scale {
+    width: 20px;
+  }
+  .fader-scale-mark {
+    font-size: 9px;
+  }
+  .fader {
+    min-width: 54px;
+  }
+  .channel-value {
+    font-size: 11px;
+    line-height: 1.2;
+  }
+  /* Estado vazio inteiro ao lado do master, sem corte. */
+  .empty-mixer {
+    min-width: 220px;
+    gap: 5px;
+    padding: 8px;
+    overflow: hidden;
+  }
+  .empty-mixer-bars {
+    height: 30px;
+  }
+  .empty-mixer h2 {
+    font-size: 18px;
+  }
+  .empty-mixer p {
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  .empty-mixer .btn-large {
+    min-height: 40px;
+    padding: 8px 18px;
+    font-size: 14px;
+  }
+  .transport {
+    gap: 6px;
+    padding-top: 3px;
+    padding-bottom: calc(3px + env(safe-area-inset-bottom, 0px));
+  }
+  .transport-main,
+  .transport-stop {
+    flex: 0 0 56px;
+    min-height: 38px;
+    font-size: 16px;
+  }
+  .transport-time {
+    font-size: 14px;
+  }
+  .transport-chip {
+    min-height: 34px;
+    font-size: 12px;
+    padding: 4px 10px;
+  }
+  .status-toast {
+    bottom: calc(50px + env(safe-area-inset-bottom, 0px));
+  }
+  /* Outras abas: rolagem interna continua, mas com chrome fino e
+     cartões compactos nada essencial fica escondido. */
+  .panel-scroll {
+    padding: 6px;
+  }
+  .card {
+    padding: 8px;
+    margin-bottom: 6px;
+  }
+  .waveform {
+    height: 48px;
+    margin-top: 6px;
+  }
+  .bpm-value {
+    font-size: 34px;
+  }
+  .bpm-fader {
+    height: 58px;
+  }
+  .metronome-beat {
+    font-size: 40px;
+    min-width: 50px;
+  }
+}
+
+/* Celular deitado bem baixo (ex.: com barra do navegador): encolhe
+   mais um degrau para o fader continuar inteiro e tocável. */
+@media (orientation: landscape) and (max-height: 380px) {
+  .app-shell {
+    --cap-short: 36px;
+    --cap-long: 54px;
+  }
+  .app-header {
+    padding: 1px 6px;
+  }
+  .header-menu,
+  .header-settings,
+  .header-import {
+    min-height: 30px;
+  }
+  .tab {
+    min-height: 28px;
+  }
+  .channel-bank {
+    --channel-width: 116px;
+  }
+  .scribble {
+    min-height: 26px;
+  }
+  .channel-remove {
+    min-height: 24px;
+  }
+  .pan {
+    height: 26px;
+  }
+  .pan-thumb {
+    height: 22px;
+  }
+  .master-spacer {
+    height: 26px;
+  }
+  .toggle-btn {
+    min-height: 28px;
+  }
+  .empty-mixer-bars {
+    display: none;
+  }
+  .empty-mixer p {
+    font-size: 12px;
+  }
+  .transport-main,
+  .transport-stop {
+    min-height: 34px;
+  }
+  .transport-chip {
+    min-height: 30px;
   }
 }
