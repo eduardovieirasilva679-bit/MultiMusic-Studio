@@ -1152,6 +1152,220 @@ input[type="checkbox"] {
   color: var(--accent);
 }
 
+/* Fader horizontal de BPM: mesmo cap realista do volume, girado 90° —
+   botão LARGO grafite com cintura côncava, ranhuras verticais, linha
+   central branca vertical, slot preto grosso e escala com tracinhos
+   acima e abaixo. */
+.bpm-fader-wrap {
+  --cap-half: 42px;
+  margin: 2px 0 4px;
+}
+
+.bpm-fader {
+  position: relative;
+  height: 72px;
+  border-radius: 8px;
+  /* Escala impressa densa: tracinhos menores a cada 7px e maiores a
+     cada 35px, ACIMA e ABAIXO do slot, ao longo de todo o curso do
+     centro do cap (de --cap-half da esquerda a --cap-half da direita). */
+  background:
+    repeating-linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.55) 0 2px,
+        transparent 2px 35px
+      )
+      left var(--cap-half) top 5px / calc(100% - var(--cap-half) * 2) 17px
+      no-repeat,
+    repeating-linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.55) 0 2px,
+        transparent 2px 35px
+      )
+      left var(--cap-half) bottom 5px / calc(100% - var(--cap-half) * 2) 17px
+      no-repeat,
+    repeating-linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.34) 0 1px,
+        transparent 1px 7px
+      )
+      left var(--cap-half) top 9px / calc(100% - var(--cap-half) * 2) 13px
+      no-repeat,
+    repeating-linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.34) 0 1px,
+        transparent 1px 7px
+      )
+      left var(--cap-half) bottom 9px / calc(100% - var(--cap-half) * 2) 13px
+      no-repeat,
+    var(--input-bg);
+  touch-action: none;
+  cursor: ew-resize;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.bpm-fader:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Slot PRETO grosso horizontal, pontas arredondadas e rebaixado,
+   passando por trás do cap. Sem preenchimento colorido. */
+.bpm-fader::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 4px;
+  right: 4px;
+  height: 9px;
+  transform: translateY(-50%);
+  border-radius: 5px;
+  background: linear-gradient(
+    180deg,
+    #3a3e42,
+    #0a0b0c 30%,
+    #000 50%,
+    #050607 72%,
+    #26292d
+  );
+  box-shadow:
+    inset 2px 0 5px rgba(0, 0, 0, 0.98),
+    inset 0 1px 2px rgba(0, 0, 0, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.14),
+    0 -1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Cap largo grafite/preto: degradê metálico forte (esquerda clara,
+   meio escuro, direita quase preta), cintura côncava nas laterais
+   superior/inferior via clip-path e sombra projetada. */
+.bpm-fader-thumb {
+  position: absolute;
+  top: 50%;
+  width: 84px;
+  height: 46px;
+  transform: translate(-50%, -50%);
+  clip-path: polygon(
+    0 7%,
+    3% 0,
+    26% 4%,
+    50% 9%,
+    74% 4%,
+    97% 0,
+    100% 7%,
+    100% 93%,
+    97% 100%,
+    74% 96%,
+    50% 91%,
+    26% 96%,
+    3% 100%,
+    0 93%
+  );
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.5),
+      rgba(255, 255, 255, 0.1) 18%,
+      rgba(0, 0, 0, 0.12) 55%,
+      rgba(0, 0, 0, 0.55) 84%,
+      rgba(0, 0, 0, 0.85)
+    ),
+    linear-gradient(
+      90deg,
+      #a7adb3 0%,
+      #6b7278 5%,
+      #33383d 15%,
+      #0c0e10 30%,
+      #454c52 43%,
+      #14171a 49%,
+      #050607 52%,
+      #2e343a 60%,
+      #0a0c0e 78%,
+      #000000 93%,
+      #23272b 100%
+    );
+  filter: drop-shadow(4px 5px 5px rgba(0, 0, 0, 0.7));
+  pointer-events: none;
+}
+
+/* Ranhuras verticais fortes e numerosas dos dois lados da linha
+   central: sulco escuro com filete claro, pegada antiderrapante. */
+.bpm-fader-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 4px 5px;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.42) 0 1px,
+    rgba(0, 0, 0, 0.95) 1px 3px,
+    rgba(255, 255, 255, 0.14) 3px 4px,
+    transparent 4px 7px
+  );
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 0 41%,
+    transparent 41% 59%,
+    #000 59% 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    #000 0 41%,
+    transparent 41% 59%,
+    #000 59% 100%
+  );
+}
+
+/* Linha central branca fina atravessando o cap inteiro: o marcador. */
+.bpm-fader-thumb::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 3px;
+  transform: translateX(-50%);
+  background: linear-gradient(90deg, #ffffff, #cfd6dc);
+  box-shadow:
+    1px 0 2px rgba(0, 0, 0, 0.85),
+    -1px 0 1px rgba(0, 0, 0, 0.6);
+}
+
+.bpm-fader:active .bpm-fader-thumb {
+  filter: brightness(1.22) drop-shadow(4px 5px 5px rgba(0, 0, 0, 0.7));
+}
+
+.bpm-fader-scale {
+  position: relative;
+  height: 18px;
+}
+
+.bpm-fader-mark {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tracinho maior alinhado a cada número, apontando para o slot. */
+.bpm-fader-mark::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -7px;
+  width: 2px;
+  height: 6px;
+  transform: translateX(-50%);
+  background: var(--muted);
+  opacity: 0.9;
+}
+
+.bpm-fader-hint {
+  display: block;
+  margin-top: 2px;
+}
+
 .bpm-buttons {
   display: flex;
   flex-wrap: wrap;
@@ -2349,6 +2563,16 @@ input[type="checkbox"] {
     width: 50px;
     height: 88px;
   }
+  .bpm-fader {
+    height: 78px;
+  }
+  .bpm-fader-thumb {
+    width: 88px;
+    height: 50px;
+  }
+  .bpm-fader-mark {
+    font-size: 11px;
+  }
   .channel-value {
     font-size: 13px;
   }
@@ -2455,6 +2679,16 @@ input[type="checkbox"] {
   .fader-thumb {
     width: 54px;
     height: 96px;
+  }
+  .bpm-fader {
+    height: 84px;
+  }
+  .bpm-fader-thumb {
+    width: 96px;
+    height: 54px;
+  }
+  .bpm-fader-mark {
+    font-size: 12px;
   }
   .channel-value {
     font-size: 14px;

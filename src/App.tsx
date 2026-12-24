@@ -325,6 +325,130 @@ function VerticalFader({ value, onChange, label }: FaderProps) {
   );
 }
 
+interface BpmFaderProps {
+  /** BPM alvo atual (30..300). */
+  value: number;
+  /** BPM original, para onde o duplo toque/clique volta. */
+  originalBpm: number;
+  onChange: (bpm: number) => void;
+}
+
+/**
+ * Fader horizontal de BPM no mesmo estilo realista do fader de volume,
+ * girado 90°: cap largo grafite com ranhuras verticais, linha central
+ * branca vertical, slot preto grosso e escala com tracinhos. Arrastar
+ * com toque/mouse (pointer events), setas/PageUp/PageDown/Home/End e
+ * duplo toque/clique para voltar ao BPM original.
+ */
+function BpmFader({ value, originalBpm, onChange }: BpmFaderProps) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const dragging = useRef(false);
+  const position = (clampBpm(value) - 30) / 270;
+  // Metade da largura do cap em cada orientação (retrato 84px, celular
+  // deitado 88px, iPad/desktop deitado 96px), casando com o CSS e com
+  // o fader de volume.
+  const [capHalf, setCapHalf] = useState(faderCapHalf);
+  useEffect(() => {
+    const update = () => setCapHalf(faderCapHalf());
+    window.addEventListener("resize", update);
+    window.addEventListener("orientationchange", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("orientationchange", update);
+    };
+  }, []);
+
+  const updateFromPointer = (clientX: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= capHalf * 2) return;
+    onChange(
+      clampBpm(30 + ((clientX - rect.left - capHalf) / (rect.width - capHalf * 2)) * 270)
+    );
+  };
+
+  return (
+    <div
+      className="bpm-fader-wrap"
+      style={{ "--cap-half": `${capHalf}px` } as CSSProperties}
+    >
+      <div
+        ref={trackRef}
+        className="bpm-fader"
+        role="slider"
+        tabIndex={0}
+        aria-label="BPM alvo, de 30 a 300. Duplo toque ou clique volta ao BPM original."
+        aria-orientation="horizontal"
+        aria-valuemin={30}
+        aria-valuemax={300}
+        aria-valuenow={clampBpm(value)}
+        aria-valuetext={`${clampBpm(value)} BPM`}
+        title="Arraste para ajustar o BPM. Duplo toque/clique volta ao BPM original."
+        onPointerDown={(e) => {
+          dragging.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          updateFromPointer(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (dragging.current) updateFromPointer(e.clientX);
+        }}
+        onPointerUp={() => {
+          dragging.current = false;
+        }}
+        onPointerCancel={() => {
+          dragging.current = false;
+        }}
+        onDoubleClick={() => onChange(clampBpm(originalBpm))}
+        onKeyDown={(e) => {
+          const step = e.key === "PageUp" || e.key === "PageDown" ? 10 : 1;
+          if (e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "PageUp") {
+            e.preventDefault();
+            onChange(clampBpm(value + step));
+          } else if (
+            e.key === "ArrowLeft" ||
+            e.key === "ArrowDown" ||
+            e.key === "PageDown"
+          ) {
+            e.preventDefault();
+            onChange(clampBpm(value - step));
+          } else if (e.key === "Home") {
+            e.preventDefault();
+            onChange(30);
+          } else if (e.key === "End") {
+            e.preventDefault();
+            onChange(300);
+          }
+        }}
+      >
+        <div
+          className="bpm-fader-thumb"
+          style={{
+            left: `calc(${capHalf}px + ${position} * (100% - ${capHalf * 2}px))`,
+          }}
+          aria-hidden="true"
+        />
+      </div>
+      <div className="bpm-fader-scale" aria-hidden="true">
+        {[30, 75, 120, 165, 210, 255, 300].map((bpm) => (
+          <span
+            key={bpm}
+            className="bpm-fader-mark"
+            style={{
+              left: `calc(${capHalf}px + ${(bpm - 30) / 270} * (100% - ${capHalf * 2}px))`,
+            }}
+          >
+            {bpm}
+          </span>
+        ))}
+      </div>
+      <small className="muted bpm-fader-hint">
+        Arraste o fader · duplo toque volta ao original ({clampBpm(originalBpm)} BPM)
+      </small>
+    </div>
+  );
+}
+
 interface PanProps {
   value: number;
   onChange: (pan: number) => void;
@@ -2706,18 +2830,10 @@ export default function App() {
                 <div className="bpm-value" aria-live="polite">
                   {targetBpm}
                 </div>
-                <label className="sr-only" htmlFor="bpm-target-slider">
-                  BPM alvo, de 30 a 300
-                </label>
-                <input
-                  id="bpm-target-slider"
-                  type="range"
-                  min="30"
-                  max="300"
-                  step="1"
+                <BpmFader
                   value={targetBpm}
-                  onChange={(e) => setTargetBpm(clampBpm(Number(e.target.value)))}
-                  aria-valuetext={`${targetBpm} BPM`}
+                  originalBpm={originalBpm}
+                  onChange={(bpm) => setTargetBpm(clampBpm(bpm))}
                 />
                 <div className="bpm-buttons">
                   <button className="btn btn-ghost btn-small" onClick={() => setTargetBpm((bpm) => clampBpm(bpm - 5))} aria-label="Diminuir BPM alvo em 5">−5</button>

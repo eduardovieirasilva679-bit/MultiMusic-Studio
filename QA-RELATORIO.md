@@ -112,7 +112,7 @@ Breakpoints em `src/styles.css`:
 - **Limitação honesta:** é heurística de energia/atividade, não compreensão musical. Pode errar fronteiras e nomes, principalmente em músicas uniformes, com dinâmica gradual, intro longa ou arranjo atípico. A UI e o status dizem que são sugestões para conferir; marcadores seguem editáveis, removíveis e clicáveis.
 
 ### BPM, compasso e metrônomo
-- Card “TEMPO / BPM”: BPM original (30–300, padrão 120), BPM alvo com slider, botões −5/−1/+1/+5/÷2/×2, tap tempo (“TOCAR NO RITMO”), voltar ao original, grade de compasso 1/4 até 16/4 e subdivisões 1–4 por tempo.
+- Card “TEMPO / BPM”: BPM original (30–300, padrão 120), BPM alvo com fader horizontal realista, botões −5/−1/+1/+5/÷2/×2, tap tempo (“TOCAR NO RITMO”), voltar ao original, grade de compasso 1/4 até 16/4 e subdivisões 1–4 por tempo.
 - A velocidade de reprodução muda de verdade (`playbackRate = BPM alvo / BPM original`, limitada a 0,5×–2×, com o BPM efetivo mostrado). Posição visual, linha do tempo, marcadores, seek, pausa/retomada, repetição A/B finita/infinita/parar no B e duração total estimada consideram a taxa (tempos da música continuam em segundos do arquivo; o relógio real é dividido pela taxa).
 - **Limitação honesta:** mudar a velocidade altera o tom junto (efeito “fita”). Manter o tom (time-stretch) fica como evolução futura.
 - Clique sincronizado opcional durante a reprodução, com acento no tempo 1, cliques fracos nas subdivisões, volume próprio e deslocamento do primeiro tempo em segundos; agendamento com lookahead a partir da posição musical, incluindo as voltas do A/B, sem duplicar ao pausar/buscar/reiniciar. Compasso/tempo atual aparece no card, na linha do tempo e na barra inferior.
@@ -121,7 +121,7 @@ Breakpoints em `src/styles.css`:
 
 ### Roteiro manual das novas funções (celular e iPad)
 1. **Detecção**: importe uma música real completa (várias faixas), toque em DETECTAR SEÇÕES → confira quantas seções foram sugeridas, se as fronteiras caem perto das viradas reais e renomeie/exclua o que estiver errado. Repita com uma música bem uniforme → não deve inventar dezenas de seções. Com marcadores existentes, confirme que ele pede confirmação antes de substituir.
-2. **BPM**: com BPM original 120, alvo 90 → música mais lenta e tom mais grave; alvo 150 → mais rápida e tom mais agudo; confira posição/linha do tempo e marcadores coerentes. Teste slider, −5/−1/+1/+5, ÷2, ×2, tap tempo tocando no ritmo e “voltar ao original”.
+2. **BPM**: com BPM original 120, alvo 90 → música mais lenta e tom mais grave; alvo 150 → mais rápida e tom mais agudo; confira posição/linha do tempo e marcadores coerentes. Teste o fader de BPM, −5/−1/+1/+5, ÷2, ×2, tap tempo tocando no ritmo e “voltar ao original”.
 3. **Compassos e subdivisões**: selecione 3/4, 5/4 e 6/4 na grade; ligue o clique sincronizado e confira acento no tempo 1 e contagem de compasso/tempo. Alterne subdivisões 1, 2, 3 e 4.
 4. **Clique + A/B + velocidade**: A/B finito e infinito com BPM alterado e clique ligado → cliques acompanham as voltas sem duplicar; pausar, buscar posição e retomar não duplicam cliques; “parar no B” para no ponto certo também com velocidade alterada.
 5. **Metrônomo sozinho**: iniciar/parar, número do tempo e contagem de compassos em 4/4 e 5/4, mudar BPM/compasso com ele tocando.
@@ -164,7 +164,7 @@ nova lógica pura em `src/lib/fader.ts`).
     playhead, marcadores e região A/B desenhados, seek arrastar-e-soltar,
     detecção automática de seções, criação/edição/exclusão de marcadores e
     toda a repetição A/B, compactos.
-  - **TEMPO/BPM**: BPM alvo grande com slider e botões, tap tempo, BPM
+  - **TEMPO/BPM**: BPM alvo grande com fader realista e botões, tap tempo, BPM
     original, compasso 1/4–16/4 em grade ao tocar, subdivisões, clique
     sincronizado (volume/deslocamento) e metrônomo independente — em grade
     de 2 colunas em telas largas.
@@ -385,3 +385,39 @@ sentidos (paisagem grande sem cortar conteúdo, arrastar funcionando,
 canais rolando na horizontal e master fixo) e trocar os 4 temas (cap
 grafite legível em todos). Sem validação visual em aparelho real neste
 ambiente — só CSS/estrutura, tipos, testes e build.
+
+## Fader de BPM com o mesmo visual de mesa (2026-12-24)
+
+O usuário aprovou o fader de volume realista e pediu o mesmo no BPM.
+O slider horizontal da aba TEMPO/BPM virou componente próprio
+(`BpmFader`, sem input range), com o cap de mesa girado 90°:
+
+- Cap largo grafite/preto (84×46px no retrato; 88×50px no celular
+  deitado e 96×54px no iPad/desktop deitado), degradê metálico,
+  ranhuras VERTICAIS fortes dos dois lados, linha central branca
+  VERTICAL de 3px, cintura côncava nas laterais superior/inferior e
+  sombra projetada — o mesmo cap do volume, deitado.
+- Slot horizontal PRETO grosso (9px), pontas arredondadas e
+  rebaixado, sem preenchimento colorido do tema.
+- Escala com tracinhos menores a cada 7px e maiores a cada 35px
+  acima e abaixo do slot, números 30/75/120/165/210/255/300
+  alinhados ao centro do cap. Faixa e mapeamento intactos:
+  30–300 BPM linear, passo de 1, velocidade/clique/persistência
+  sem mudança.
+- Acessibilidade no padrão do fader de volume: `role=slider`,
+  `aria-valuemin/max/now/text` (“X BPM”), setas ±1,
+  PageUp/PageDown ±10, Home/End (30/300), pointer events com
+  captura, foco visível e duplo toque/clique voltando ao BPM
+  original (avisado na tela e no aria-label).
+- Layout compacto mantido: botões −5/−1/+1/+5/÷2/×2, tap tempo e
+  compasso continuam no lugar, sem rolagem horizontal; em paisagem
+  cap e trilho crescem como no mixer. Fader de volume e pan não
+  foram alterados.
+
+Roteiro manual: arrastar o fader de BPM mudando o valor e a
+velocidade das faixas durante o play, duplo toque voltando ao
+original, teclado (setas/PageUp/PageDown/Home/End), girar
+celular/iPad na aba TEMPO/BPM conferindo cap maior deitado sem
+cortar botões, e trocar os 4 temas (cap grafite legível em todos).
+Sem validação visual em aparelho real neste ambiente — só
+CSS/estrutura, tipos, testes e build.
