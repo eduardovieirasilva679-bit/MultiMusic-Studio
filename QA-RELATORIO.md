@@ -1,0 +1,98 @@
+# QA — MultiMusic Studio (varredura QA sênior + UX)
+
+Data: 24/12/2026 · Escopo: código extraído do zip enviado pelo usuário, corrigido localmente (sem push). Arquitetura e visual mantidos (React 18 + react-scripts 5, tema dark + verde `#22c9a5`, tela única `src/App.tsx`).
+
+## Estado de base (antes das correções)
+
+- `npm install`: OK (com avisos de depreciação típicos do react-scripts 5).
+- `npm run build` do código original: **passava**.
+- `npx tsc --noEmit` do código original: **falhava** — TypeScript 4.4.4 antigo demais para os `@types` atuais e `tsconfig.json` sem `skipLibCheck`/opções padrão do CRA (erros de parse dentro de `node_modules/@types`).
+- Não havia testes, `.gitignore`, README nem favicon/manifest reais.
+
+## Erros encontrados e corrigidos
+
+### Críticos / altos
+
+1. **Sem PAUSE** — só PLAY/STOP, e STOP zerava a posição. → Botões TOCAR / PAUSAR / RETOMAR (da posição atual) / PARAR na barra fixa inferior.
+2. **Arquivo WAV inválido só falhava no play e derrubava tudo.** → Decodificação e validação já na importação, por arquivo; inválidos são recusados com motivo e os válidos entram normalmente. Duração e waveform reais já vêm da importação.
+3. **Repetição finita cortava a continuação**: o stop por `elapsed >= longest` encerrava antes do trecho depois do B. → Duração total real calculada (faixa mais longa + repetições × trecho, por faixa) em `src/lib/audioMath.ts`, com teste unitário cobrindo exatamente esse caso.
+4. **Meters falsos** (`Math.random()`) e **waveform decorativa**. → Meters reais via `AnalyserNode` por faixa e no master (RMS, atualização ~10fps em vez de re-render a 60fps); waveform com picos reais do `AudioBuffer`.
+5. **Salvar projeto dizia “salvo” mas guardava só o nome**; `JSON.parse` do `localStorage` sem `try/catch` (dado corrompido quebrava a tela); nome vazio era salvo; não dava para excluir; duplicar só renomeava. → Textos honestos (“SALVAR NOME”, aviso de que os WAVs não são salvos), leitura/escrita seguras com validação do formato, nome obrigatório, excluir nome de projeto, duplicar gera nome único e salva, tela de configurações apaga todos os nomes.
+6. **Novo projeto apagava tudo sem confirmação** e não resetava vários estados (repetição, master, relatório de importação, input de arquivo...). → Confirmação quando há trabalho na sessão e reset completo.
+7. **Remover faixa parava todo o áudio sem aviso** e sem recalcular duração. → Confirmação nomeando a faixa; se estava tocando, pausa na posição atual (avisado); duração recalculada (é derivada das faixas) e posição limitada à nova duração.
+
+### Médios
+
+8. **Importação silenciosa**: não-WAV e excedentes do limite de 12 eram ignorados sem explicação; progresso era falso (delay fixo); input não era limpo em retornos antecipados (re-selecionar o mesmo arquivo não disparava); ids podiam colidir (`Date.now() + random`). → Relatório de recusados com motivo por arquivo (formato, vazio, limite, falha de decodificação), progresso real por arquivo, `finally` limpando o input, ids com `crypto.randomUUID()` (fallback forte), nomes de faixa duplicados ganham sufixo `(2)`.
+9. **Repetição A/B inválida era ignorada em silêncio** (B ≤ A, B além da duração, faixa selecionada mais curta que B, nenhuma faixa marcada); limpar o campo numérico virava `NaN`. → Validação com mensagens claras em pt-BR na própria tela (erros bloqueiam o play, avisos nomeiam as faixas curtas demais), inputs aceitam vírgula decimal (`1,5`) e vazio vira mensagem, não `NaN`. Opção “0 repetições” adicionada; duração total estimada com repetições é mostrada.
+10. **Seek disparava `playAudio` a cada `onChange`** (rajada de restarts ao arrastar). → Arrastar só mostra a posição; o seek é confirmado ao soltar o dedo/mouse, ao soltar a tecla ou ao sair do campo.
+11. **Mute/solo/repetir durante o play não tinham efeito** nas fontes já criadas; volume/pan da continuação do loop não acompanhava ajustes. → Todas as faixas têm fonte criada e mute/solo/volume/pan são aplicados ao vivo no gain/pan; a continuação depois do B usa o **mesmo** gain/pan da faixa. Mudar a configuração de repetição durante o play reinicia da posição atual com aviso (configuração inválida mantém a reprodução atual e avisa).
+12. **Play/marcador além da duração** de uma faixa. → Fontes só iniciam se a posição está dentro da faixa; marcador/seek além do fim gera mensagem clara; seek até o fim encerra de forma previsível.
+13. **Status longe da ação e sempre verde** (erro igual a sucesso). → Barra fixa inferior com status visível em qualquer rolagem, cores distintas (sucesso verde, erro vermelho, info azul), `role="status"`/`role="alert"` + `aria-live`, botão de fechar.
+14. **Botão “CENTRALIZAR” do master resetava o volume** para 100%. → Renomeado para “VOLUME 100%”.
+15. **Tela de abertura de 3s sem como pular.** → 2,5s + botão “PULAR ABERTURA” (com foco inicial) e respeito a `prefers-reduced-motion`.
+16. **Telas placeholder pareciam funcionais** (gravação com botão “PREPARAR GRAVAÇÃO”, Pro como se existisse). → Selos “EM DESENVOLVIMENTO”, botões desabilitados explicando a indisponibilidade, descrições honestas já no menu.
+17. **Marcadores** duplicados/vazios/fora da duração e **nome de faixa vazio**. → Duplicado (mesmo nome a <0,5s) é recusado com aviso; nome vazio reverte com aviso; marcador fora da duração é recusado; marcadores ordenados por tempo.
+
+### Baixos / configuração / acessibilidade
+
+18. `public/index.html`: `lang="en"`, título “React App”, referências a `manifest.json`/`favicon.ico` inexistentes (404), noscript em inglês. → `pt-BR`, título/descrição do MultiMusic Studio, favicon SVG real (`public/favicon.svg`), sem referências quebradas, `theme-color` do tema dark.
+19. `src/styles.css` não era importado; CSS global inline num `<style>` no App. → Importado em `src/index.tsx`, global movido para lá, incluindo foco visível (`:focus-visible`), botões desabilitados com aparência clara, alvos de toque ≥44px, sliders com área de toque de 44px, inputs com 16px (sem zoom automático do iOS), `prefers-reduced-motion`.
+20. `.eslintrc.json` referenciava parser fora das devDependencies; `package.json` genérico de template com `loader-utils` desnecessário. → `.eslintrc.json` removido, `eslintConfig: react-app` no `package.json`, nome/descrição do projeto, `loader-utils` removido, TypeScript 4.4.4 → 4.9.5 (compatível com react-scripts 5), `@types/node`/`@types/jest` fixados em versões compatíveis (os transitivos atuais quebram o parse do TS), `homepage: "."` para funcionar em subpasta/GitHub Pages, script `typecheck`.
+21. `tsconfig.json` mínimo/incompleto. → Configuração padrão do CRA (com `skipLibCheck`, `strict` mantido). O build não precisou alterá-lo.
+22. Acessibilidade: labels sem `htmlFor`/`id`, botões só com símbolo sem `aria-label`, checkboxes pequenos. → Labels associados em todos os campos, `aria-label` nos botões de símbolo/ação, checkboxes de 24px com rótulo clicável de 44px, `aria-valuetext` na linha do tempo, `role="progressbar"` na importação.
+23. Compartilhar sem `navigator.share` só dizia “indisponível”. → Fallback copia o texto para a área de transferência.
+
+## Responsivo (celular, iPad e computador)
+
+Breakpoints em `src/styles.css`:
+
+| Faixa de tela | Largura | Grade de faixas | Menu inicial |
+|---|---|---|---|
+| Celular | até 640px (ex.: 360–430px) | 1 coluna | 1 coluna |
+| iPad/tablet | 641–1180px (retrato e paisagem) | 2 colunas | 2 colunas |
+| Desktop | acima de 1180px | 3 colunas | 3 colunas |
+
+- Container central com `max-width: 1240px` (sem cards gigantes esticados no desktop) e `overflow-x: hidden` + `min-width: 0` nos cards: sem rolagem horizontal em nenhuma faixa.
+- Barra de transporte + status **fixa embaixo** em todas as telas (tocar/pausar/parar e tempo sempre visíveis, sem rolar), com `padding-bottom` compensando no conteúdo e `env(safe-area-inset-bottom)` para aparelhos com notch/barra gestual.
+- Alvos de toque ≥44px (botões, checkboxes com rótulo, sliders), inputs/selects com fonte de 16px (iOS não dá zoom ao focar), textos legíveis sem zoom.
+- A grade antiga piorava em landscape (forçava 1 coluna); agora landscape de iPad (ex.: 1180px) usa 2 colunas e desktop largo usa 3.
+
+**Como testar cada faixa de tela:** no navegador do computador, abra as ferramentas de desenvolvedor (F12) → modo responsivo/dispositivo e confira as larguras **390px** (celular), **768px** e **1024px** (iPad retrato/paisagem) e **1440px** (desktop): grade muda de colunas, não aparece rolagem horizontal, a barra inferior não cobre o último card e os botões continuam grandes para o dedo. No aparelho real, teste também girar o iPad/celular durante a reprodução.
+
+> Honestidade da validação visual: neste ambiente não há navegador disponível para captura de tela, então a responsividade foi validada por CSS/breakpoints e leitura do layout — **não** por screenshots. Vale conferir nos aparelhos reais do usuário.
+
+## Verificação executada
+
+- `npx tsc --noEmit` → **passa** (antes falhava).
+- `CI=true npm test` → **8 testes passam** (`src/lib/audioMath.test.ts`: parse de segundos com vírgula/vazio, formatação de tempo, validação A/B, duração total e posição visual com repetições finitas — incluindo o corte da continuação — e picos de waveform). Não há testes de interface/áudio automatizados; o comportamento real de áudio depende do navegador/aparelho e precisa do teste manual abaixo.
+- `CI=true npm run build` → **passa sem warnings** (56,3 kB JS + 1,3 kB CSS após gzip). Build assume hospedagem em `./` (caminhos relativos).
+- `node_modules/` e `build/` estão no `.gitignore` e **não** fazem parte do que deve ir ao GitHub. `package-lock.json` deve ir (trava as versões).
+
+## Limitações conhecidas restantes
+
+- Salvar projeto guarda **só o nome**, neste dispositivo/navegador. Faixas, mixagem, marcadores e repetição não persistem.
+- Gravação de faixas e versão Pro **não implementadas** (telas avisam isso).
+- Somente WAV; faixas decodificadas inteiras na memória (12 WAVs longos podem pesar em celular fraco).
+- Pausar/retomar ou buscar posição dentro da repetição A/B reinicia a contagem de repetições a partir dali.
+- Mudar a repetição durante o play reinicia da posição atual (com aviso) — fontes Web Audio já agendadas não mudam de loop de forma confiável.
+- Trocar de app/aba no celular pode pausar o áudio (sistema/navegador).
+- Sem testes automatizados de UI/áudio; validação visual responsiva foi por CSS, sem screenshots.
+
+## Roteiro de teste manual
+
+1. **Importar**: selecione 2–3 WAVs válidos → entram com duração e waveform; selecione junto um `.mp3`, um `.wav` corrompido (renomeie um `.txt` para `.wav`) e um arquivo vazio → só os válidos entram e o relatório explica cada recusa. Selecione o mesmo arquivo de novo → importa outra vez (nome ganha `(2)`). Tente passar de 12 faixas → excedentes são relatados.
+2. **Play/pause/seek**: TOCAR → PAUSAR no meio → RETOMAR continua do mesmo ponto; PARAR zera. Arraste a linha do tempo tocando → a música só muda ao soltar. Busque até o fim → encerra com aviso.
+3. **Mute/solo/volume/pan ao vivo**: durante o play, alterne MUDO e SOLO, mexa volume/pan e master → efeito imediato, meters acompanham o som real (silêncio = meter parado).
+4. **Repetição A/B finita**: A=5, B=10, 2 repetições, “continuar depois do B” → trecho toca 3 vezes no total e a música segue do B até o fim (não corta). Repita com “parar no B” → para no B ao fim das repetições. Teste B ≤ A, B além da duração, campo vazio e `1,5` → mensagens claras, sem travar.
+5. **Repetição infinita e selecionadas**: infinito → repete até PAUSAR/PARAR. “Somente selecionadas” com uma faixa marcada → só ela repete; sem nenhuma marcada → erro explicado. Mude A/B durante o play → reinicia da posição com aviso.
+6. **Marcadores**: crie marcadores em posições diferentes, toque a partir de um, tente duplicar o mesmo nome na mesma posição, apague o nome de um marcador (reverte com aviso), exclua um.
+7. **Projetos**: salve com nome vazio (erro), salve um nome, duplique duas vezes (nomes únicos), abra em “Projetos salvos” (aviso de importar WAVs), exclua um nome, apague todos em Configurações. NOVO com faixas carregadas pede confirmação e zera tudo.
+8. **Responsivo**: larguras 390 / 768 / 1024 / 1440px (ver seção acima), girar o aparelho, conferir barra inferior e tamanho dos botões/sliders com o dedo.
+
+## Rotação (celular e iPad deitados)
+
+- A grade de faixas e o menu mudam de colunas pela largura ao rotacionar: celular em retrato 1 coluna, celular deitado 2 colunas, iPad em retrato 2 colunas, iPad deitado 2 ou 3 colunas conforme o modelo, desktop 3 colunas.
+- Em paisagem com pouca altura (celular deitado), a barra fixa de transporte/status fica compacta, mantendo alvos de toque de pelo menos 44px, para não cobrir um terço da tela.
+- As margens laterais respeitam a área segura (notch) nos dois sentidos da rotação, e a altura da página usa `100dvh` para acompanhar as barras do navegador ao girar o aparelho.
+- Teste manual sugerido: abrir o multitrack com faixas importadas, girar o celular e o iPad nos dois sentidos durante a reprodução e conferir que transporte, linha do tempo e sliders continuam visíveis e utilizáveis, sem rolagem horizontal.

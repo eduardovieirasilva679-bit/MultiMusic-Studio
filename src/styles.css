@@ -1,0 +1,301 @@
+/* MultiMusic Studio — estilos globais e layout responsivo.
+   Breakpoints:
+   - celular: até 640px (grade de faixas em 1 coluna)
+   - iPad/tablet: 641px a 1180px (2 colunas, retrato e paisagem)
+   - desktop: acima de 1180px (3 colunas, container com largura máxima) */
+
+:root {
+  --green: #22c9a5;
+  --bg: #10151d;
+  --panel: #1d2733;
+  --border: #344454;
+  --muted: #a9bac5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  overflow-x: hidden;
+}
+
+body {
+  font-family: Arial, Helvetica, sans-serif;
+  color: #fff;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Container central: nada de cards gigantes esticados no desktop. */
+.app-shell {
+  max-width: 1240px;
+  margin: 0 auto;
+  /* laterais respeitam o notch ao rotacionar o celular/iPad */
+  padding: 15px max(15px, env(safe-area-inset-right, 0px)) 190px
+    max(15px, env(safe-area-inset-left, 0px));
+  min-height: 100vh;
+  min-height: 100dvh; /* acompanha a altura real ao rotacionar/mostrar barras do navegador */
+}
+
+@media (min-width: 641px) {
+  .app-shell {
+    padding-left: 22px;
+    padding-right: 22px;
+  }
+}
+
+/* Botões: alvo de toque mínimo de 44px em qualquer tela. */
+button {
+  min-height: 44px;
+  font-family: inherit;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: grayscale(0.4);
+}
+
+/* Foco visível para navegação por teclado. */
+:focus-visible {
+  outline: 3px solid var(--green);
+  outline-offset: 2px;
+}
+
+/* Inputs: 16px evita o zoom automático do iOS ao focar no mobile/iPad. */
+input,
+select,
+textarea {
+  font-size: 16px;
+  font-family: inherit;
+}
+
+input[type="range"] {
+  accent-color: var(--green);
+  width: 100%;
+  min-height: 44px; /* área de toque confortável para o dedo */
+  margin: 0;
+  cursor: pointer;
+}
+
+input[type="range"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+input[type="checkbox"] {
+  accent-color: var(--green);
+  width: 24px;
+  height: 24px;
+  flex: none;
+  cursor: pointer;
+}
+
+/* Rótulo clicável grande ao redor de checkboxes. */
+.check-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 8px 4px 2px;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Grade de faixas responsiva. */
+.track-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 641px) and (max-width: 1180px) {
+  .track-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1181px) {
+  .track-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Cards do menu inicial. */
+.menu-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 641px) {
+  .menu-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1181px) {
+  .menu-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Linha de marcador: nome + ir + excluir, sem estourar no celular. */
+.marker-row {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin-top: 9px;
+  flex-wrap: wrap;
+}
+
+.marker-row input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+/* Barra fixa inferior: status (sempre visível) + transporte no multitrack.
+   Fica acessível sem rolar, no celular, no iPad e no desktop. */
+.bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 50;
+  background: rgba(13, 18, 25, 0.97);
+  border-top: 1px solid var(--border);
+  padding: 8px max(12px, env(safe-area-inset-right, 0px))
+    calc(8px + env(safe-area-inset-bottom, 0px))
+    max(12px, env(safe-area-inset-left, 0px));
+}
+
+.bottom-bar-inner {
+  max-width: 1240px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.transport-row {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.transport-row button {
+  flex: 1;
+  min-height: 52px;
+  font-size: 16px;
+}
+
+.transport-time {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  color: var(--green);
+  min-width: 108px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 430px) {
+  .transport-time {
+    min-width: 88px;
+    font-size: 14px;
+  }
+}
+
+/* Status com cores distintas por tipo (erro != sucesso). */
+.status-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  font-size: 14px;
+  line-height: 1.45;
+  border: 1px solid;
+  overflow-wrap: anywhere;
+}
+
+.status-success {
+  background: #12352c;
+  border-color: #286b5c;
+  color: #b8f5e3;
+}
+
+.status-error {
+  background: #3d1a1a;
+  border-color: #a83f3f;
+  color: #ffd7d7;
+}
+
+.status-info {
+  background: #1a2b3d;
+  border-color: #3f6ea8;
+  color: #d7e9ff;
+}
+
+/* Animação da tela de abertura. */
+.wave-bars {
+  animation: pulse 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes pulse {
+  from {
+    opacity: 0.5;
+    transform: scaleY(0.75);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wave-bars {
+    animation: none;
+  }
+  button:active:not(:disabled) {
+    transform: none;
+  }
+  * {
+    transition: none !important;
+  }
+}
+
+/* Rotação: celular/iPad em paisagem têm pouca altura. A grade já muda de
+   colunas pela largura (celular deitado cai na faixa de 2 colunas, iPad
+   deitado em 2 ou 3); aqui a barra fixa fica compacta para não ocupar
+   um terço da tela deitada, sem perder o alvo de toque de 44px. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-shell {
+    padding-top: 10px;
+    padding-bottom: 132px;
+  }
+  .bottom-bar {
+    padding-top: 6px;
+    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+  .bottom-bar-inner {
+    gap: 6px;
+  }
+  .transport-row button {
+    min-height: 44px;
+    font-size: 15px;
+  }
+  .status-box {
+    padding: 7px 10px;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+  input[type="range"] {
+    min-height: 40px;
+  }
+}
