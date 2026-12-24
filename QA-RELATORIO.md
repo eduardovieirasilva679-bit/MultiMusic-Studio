@@ -496,3 +496,29 @@ events). Roteiro: conferir o master menor/estreito e organizado em
 pé e deitado (celular e iPad), arrastar o fader do master durante o
 play, duplo toque para 100% e girar com faixas importadas conferindo
 que nada corta.
+
+## Paisagem curta organizada (correção do print do usuário)
+
+Causa: deitado, scribble + L/R STEREO + espaçador + caixa “100%” +
+valor comiam a altura da faixa do master; a área do fader encolhia
+abaixo do curso do cap e os 6 rótulos absolutos da escala
+(0/−5/−10/−15/−20/−40) se amontoavam sobre a caixa de % e o valor.
+
+Correção por orçamento de altura em paisagem ≤500px (degrau ≤380px):
+master sem redundâncias deitado (sem “L / R STEREO”, sem espaçador,
+sem caixa “100%” duplicada — o valor embaixo já mostra % e dB),
+escala deitada só com 0/−10/−40, blocos fixos com `flex: none` e
+área do fader flexível com mínimo real (96px; 84px no degrau baixo).
+
+Orçamento calculado:
+- Viewport 412px: cabeçalho 36 + abas 32 + transporte 44 = 112;
+  painel ~300, faixa ~292. Canal fixo ~116 → fader ~176px.
+  Master fixo ~58 → fader ~234px, cap de 52px com folga.
+- Viewport 360px: cabeçalho 32 + abas 28 + transporte 37 = 97;
+  painel ~263, faixa ~255. Canal fixo ~108 → fader ~147px.
+  Master fixo ~58 → fader ~197px, cap de 52px sem sobrepor o valor.
+
+Retrato e iPad sem regressão. Roteiro: girar o celular no mixer
+vazio e com faixas importadas — master organizado, escala legível,
+cap sem colar no valor; conferir LINHA DO TEMPO, TEMPO/BPM e
+PROJETO deitado.

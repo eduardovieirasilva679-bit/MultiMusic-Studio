@@ -3114,3 +3114,87 @@ input[type="checkbox"] {
     --master-cap-long: 48px;
   }
 }
+
+/* ---------- Paisagem curta organizada (correção do print) ----------
+   Orçamento de altura (viewport -> painel do mixer):
+   412px: cabecalho 36 + abas 32 + transporte 44 = 112; painel 300,
+     faixa ~292. Canal: padding/gaps 16 + scribble 28 + pan 28 +
+     botoes 30 + valor 14 = 116; sobram ~176 para o fader.
+   360px: cabecalho 32 + abas 28 + transporte 37 = 97; painel 263,
+     faixa ~255. Canal fixo ~108; sobram ~147 para o fader.
+   Master deitado sem redundancias (sem L/R, sem espacador, sem caixa
+   100% duplicada): fixo ~58; fader fica com ~234 (412px) / ~197
+   (360px), cap de 52px viajando com folga e sem sobrepor o valor.
+   Escala deitada so com 0 / -10 / -40 para nao amontoar. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .channel-strip > * {
+    flex: none;
+  }
+  .channel-strip > .channel-fader-row {
+    flex: 1 1 auto;
+    min-height: 96px;
+  }
+  .channel-master .channel-meta,
+  .channel-master .master-spacer,
+  .channel-master .channel-buttons {
+    display: none;
+  }
+  .fader-scale-mark:nth-child(2),
+  .fader-scale-mark:nth-child(4),
+  .fader-scale-mark:nth-child(5) {
+    display: none;
+  }
+  .scribble {
+    min-height: 28px;
+  }
+  .pan {
+    height: 28px;
+  }
+  .toggle-btn {
+    min-height: 30px;
+  }
+  .channel-value {
+    line-height: 1.25;
+    padding-top: 1px;
+  }
+  .empty-mixer {
+    justify-content: center;
+  }
+  .empty-mixer-bars {
+    height: 24px;
+  }
+  .empty-mixer h2 {
+    font-size: 20px;
+    margin: 0;
+  }
+  .empty-mixer p {
+    margin: 0;
+    max-width: 520px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 380px) {
+  .channel-strip > .channel-fader-row {
+    min-height: 84px;
+  }
+  .scribble {
+    min-height: 26px;
+  }
+  .pan {
+    height: 26px;
+  }
+  .toggle-btn {
+    min-height: 28px;
+  }
+  .empty-mixer h2 {
+    font-size: 18px;
+  }
+  .empty-mixer p {
+    font-size: 12px;
+    line-height: 1.3;
+  }
+  .empty-mixer .btn-large {
+    min-height: 36px;
+    padding: 6px 16px;
+  }
+}
