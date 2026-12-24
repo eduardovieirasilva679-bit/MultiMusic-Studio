@@ -253,7 +253,7 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
   barras de equalizador animadas em CSS e “TOQUE PARA ENTRAR”. O som de
   abertura é um arpejo curto sintetizado via WebAudio (~1 s), disparado
   pelo toque de entrar — sem autoplay, como os navegadores exigem — e há
-  botão discreto “Entrar sem som”. Teclado: Enter/Espaço no botão de
+  botão discreto “Clique para entrar”. Teclado: Enter/Espaço no botão de
   entrar (foco inicial nele), aria-labels nos dois caminhos. Entrar é um
   toque só e não depende do som funcionar.
 - **Menu principal**: quatro cards grandes com ícones SVG próprios (sem
@@ -308,7 +308,7 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
 
 1. **Abrir o app** → capa da introdução no tema salvo, equalizador
    animado; tocar em qualquer lugar da capa → som curto de abertura e
-   menu principal. Recarregar e usar “Entrar sem som” → menu direto, sem
+   menu principal. Recarregar e usar “Clique para entrar” → menu direto, sem
    som. No computador, Enter/Espaço com o foco na capa também entra.
 2. **Menu**: tocar em cada opção — Novo projeto (mesa limpa no MIXER),
    Projetos salvos, Criar faixa e Conhecer MultiMusic Pro — e voltar com

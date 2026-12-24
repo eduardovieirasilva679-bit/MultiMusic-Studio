@@ -1926,7 +1926,7 @@ export default function App() {
             onClick={() => enterApp(false)}
             aria-label="Entrar no MultiMusic Studio sem som"
           >
-            Entrar sem som
+            Clique para entrar
           </button>
         </section>
       )}
