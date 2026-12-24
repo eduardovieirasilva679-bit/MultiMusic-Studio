@@ -48,7 +48,7 @@ body {
   --led-peak: #e5484d;
   /* Cap de fader de mesa: MESMAS dimensoes no volume/master (em pe) e
      no BPM (deitado, largura/altura trocadas). Paisagem so muda aqui. */
-  --cap-short: 46px;
+  --cap-short: 38px;
   --cap-long: 84px;
   height: 100vh;
   height: 100dvh;
@@ -782,28 +782,28 @@ input[type="checkbox"] {
         rgba(255, 255, 255, 0.55) 0 2px,
         transparent 2px 35px
       )
-      left calc(50% - 25px) top var(--cap-half) / 17px
+      left calc(50% - 18px) top var(--cap-half) / 14px
       calc(100% - var(--cap-half) * 2) no-repeat,
     repeating-linear-gradient(
         180deg,
         rgba(255, 255, 255, 0.55) 0 2px,
         transparent 2px 35px
       )
-      left calc(50% + 8px) top var(--cap-half) / 17px
+      left calc(50% + 4px) top var(--cap-half) / 14px
       calc(100% - var(--cap-half) * 2) no-repeat,
     repeating-linear-gradient(
         180deg,
         rgba(255, 255, 255, 0.34) 0 1px,
         transparent 1px 7px
       )
-      left calc(50% - 21px) top var(--cap-half) / 13px
+      left calc(50% - 14px) top var(--cap-half) / 10px
       calc(100% - var(--cap-half) * 2) no-repeat,
     repeating-linear-gradient(
         180deg,
         rgba(255, 255, 255, 0.34) 0 1px,
         transparent 1px 7px
       )
-      left calc(50% + 8px) top var(--cap-half) / 13px
+      left calc(50% + 4px) top var(--cap-half) / 10px
       calc(100% - var(--cap-half) * 2) no-repeat,
     var(--input-bg);
   touch-action: none;
@@ -825,7 +825,7 @@ input[type="checkbox"] {
   left: 50%;
   top: 4px;
   bottom: 4px;
-  width: 9px;
+  width: 7px;
   transform: translateX(-50%);
   border-radius: 5px;
   background: linear-gradient(
@@ -900,7 +900,7 @@ input[type="checkbox"] {
 .fader-thumb::before {
   content: "";
   position: absolute;
-  inset: 5px 4px;
+  inset: 5px 3px;
   background: repeating-linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.42) 0 1px,
@@ -1190,28 +1190,28 @@ input[type="checkbox"] {
         rgba(255, 255, 255, 0.55) 0 2px,
         transparent 2px 35px
       )
-      left var(--cap-half) top 5px / calc(100% - var(--cap-half) * 2) 17px
+      left var(--cap-half) top 7px / calc(100% - var(--cap-half) * 2) 12px
       no-repeat,
     repeating-linear-gradient(
         90deg,
         rgba(255, 255, 255, 0.55) 0 2px,
         transparent 2px 35px
       )
-      left var(--cap-half) bottom 5px / calc(100% - var(--cap-half) * 2) 17px
+      left var(--cap-half) bottom 7px / calc(100% - var(--cap-half) * 2) 12px
       no-repeat,
     repeating-linear-gradient(
         90deg,
         rgba(255, 255, 255, 0.34) 0 1px,
         transparent 1px 7px
       )
-      left var(--cap-half) top 9px / calc(100% - var(--cap-half) * 2) 13px
+      left var(--cap-half) top 10px / calc(100% - var(--cap-half) * 2) 8px
       no-repeat,
     repeating-linear-gradient(
         90deg,
         rgba(255, 255, 255, 0.34) 0 1px,
         transparent 1px 7px
       )
-      left var(--cap-half) bottom 9px / calc(100% - var(--cap-half) * 2) 13px
+      left var(--cap-half) bottom 10px / calc(100% - var(--cap-half) * 2) 8px
       no-repeat,
     var(--input-bg);
   touch-action: none;
@@ -1233,7 +1233,7 @@ input[type="checkbox"] {
   top: 50%;
   left: 4px;
   right: 4px;
-  height: 9px;
+  height: 7px;
   transform: translateY(-50%);
   border-radius: 5px;
   background: linear-gradient(
@@ -1308,7 +1308,7 @@ input[type="checkbox"] {
 .bpm-fader-thumb::before {
   content: "";
   position: absolute;
-  inset: 4px 5px;
+  inset: 3px 5px;
   background: repeating-linear-gradient(
     90deg,
     rgba(255, 255, 255, 0.42) 0 1px,
@@ -2579,7 +2579,7 @@ input[type="checkbox"] {
     min-width: 70px;
   }
   .app-shell {
-    --cap-short: 50px;
+    --cap-short: 34px;
     --cap-long: 88px;
   }
   .bpm-fader {
@@ -2693,7 +2693,7 @@ input[type="checkbox"] {
     min-width: 78px;
   }
   .app-shell {
-    --cap-short: 54px;
+    --cap-short: 46px;
     --cap-long: 96px;
   }
   .bpm-fader {
@@ -2726,7 +2726,7 @@ input[type="checkbox"] {
    curta; iPad deitado (min-height:501px) mantém o tamanho grande. */
 @media (orientation: landscape) and (max-height: 500px) {
   .app-shell {
-    --cap-short: 40px;
+    --cap-short: 34px;
     --cap-long: 62px;
   }
   .app-header {
@@ -2916,7 +2916,7 @@ input[type="checkbox"] {
    mais um degrau para o fader continuar inteiro e tocável. */
 @media (orientation: landscape) and (max-height: 380px) {
   .app-shell {
-    --cap-short: 36px;
+    --cap-short: 30px;
     --cap-long: 54px;
   }
   .app-header {
@@ -2975,7 +2975,7 @@ input[type="checkbox"] {
   --master-width: 94px;
 }
 .app-shell {
-  --master-cap-short: 36px;
+  --master-cap-short: 30px;
   --master-cap-long: 72px;
 }
 .channel-master {
@@ -3021,33 +3021,33 @@ input[type="checkbox"] {
         rgba(255, 255, 255, 0.55) 0 2px,
         transparent 2px 35px
       )
-      left calc(50% - 19px) top var(--cap-half) / 12px
+      left calc(50% - 13px) top var(--cap-half) / 10px
       calc(100% - var(--cap-half) * 2) no-repeat,
     repeating-linear-gradient(
         180deg,
         rgba(255, 255, 255, 0.55) 0 2px,
         transparent 2px 35px
       )
-      left calc(50% + 7px) top var(--cap-half) / 12px
+      left calc(50% + 3px) top var(--cap-half) / 10px
       calc(100% - var(--cap-half) * 2) no-repeat,
     repeating-linear-gradient(
         180deg,
         rgba(255, 255, 255, 0.34) 0 1px,
         transparent 1px 7px
       )
-      left calc(50% - 16px) top var(--cap-half) / 9px
+      left calc(50% - 10px) top var(--cap-half) / 7px
       calc(100% - var(--cap-half) * 2) no-repeat,
     repeating-linear-gradient(
         180deg,
         rgba(255, 255, 255, 0.34) 0 1px,
         transparent 1px 7px
       )
-      left calc(50% + 7px) top var(--cap-half) / 9px
+      left calc(50% + 3px) top var(--cap-half) / 7px
       calc(100% - var(--cap-half) * 2) no-repeat,
     var(--input-bg);
 }
 .fader-wrap-master .fader::before {
-  width: 7px;
+  width: 6px;
 }
 .fader-wrap-master .fader-thumb {
   width: var(--master-cap-short);
@@ -3067,13 +3067,13 @@ input[type="checkbox"] {
 }
 
 /* iPad/desktop deitado: master 128px contra 162px dos canais,
-   cap 42x80 contra 54x96. */
+   cap 36x80 contra 46x96. */
 @media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
   .channel-bank {
     --master-width: 128px;
   }
   .app-shell {
-    --master-cap-short: 42px;
+    --master-cap-short: 36px;
     --master-cap-long: 80px;
   }
   .scribble-master-name {
@@ -3081,14 +3081,14 @@ input[type="checkbox"] {
   }
 }
 
-/* Celular deitado: master 98px contra 124px dos canais, cap 32x52
-   contra 40x62 — inteiro visível na altura curta, sem corte. */
+/* Celular deitado: master 98px contra 124px dos canais, cap 27x52
+   contra 34x62 — inteiro visível na altura curta, sem corte. */
 @media (orientation: landscape) and (max-height: 500px) {
   .channel-bank {
     --master-width: 98px;
   }
   .app-shell {
-    --master-cap-short: 32px;
+    --master-cap-short: 27px;
     --master-cap-long: 52px;
   }
   .channel-master {
@@ -3103,14 +3103,14 @@ input[type="checkbox"] {
   }
 }
 
-/* Celular deitado bem baixo: master 92px contra 116px, cap 30x48
-   contra 36x54, ainda tocável e inteiro visível. */
+/* Celular deitado bem baixo: master 92px contra 116px, cap 25x48
+   contra 30x54, ainda tocável e inteiro visível. */
 @media (orientation: landscape) and (max-height: 380px) {
   .channel-bank {
     --master-width: 92px;
   }
   .app-shell {
-    --master-cap-short: 30px;
+    --master-cap-short: 25px;
     --master-cap-long: 48px;
   }
 }

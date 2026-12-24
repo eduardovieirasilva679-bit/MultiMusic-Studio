@@ -522,3 +522,27 @@ Retrato e iPad sem regressão. Roteiro: girar o celular no mixer
 vazio e com faixas importadas — master organizado, escala legível,
 cap sem colar no valor; conferir LINHA DO TEMPO, TEMPO/BPM e
 PROJETO deitado.
+
+## Faders mais estreitos (ajuste fino a pedido do usuário)
+
+Caps de volume visivelmente mais estreitos, alturas e curso
+(capHalf) inalterados, desenho realista mantido (grafite, ranhuras,
+linha branca central, cintura, sombra), slot preto proporcionalmente
+mais fino (canais/BPM 9px → 7px; master 7px → 6px) e tracinhos da
+escala reposicionados para perto do slot. Zona de arrastar do fader
+não encolheu (só o cap estreitou).
+
+Larguras finais do cap (largura × altura):
+- Retrato: canais/BPM 38×84px (antes 46×84); master 30×72px
+  (antes 36×72). BPM é o mesmo cap deitado: 84×38px.
+- Celular deitado (≤500px): canais/BPM 34×62px (antes 40×62);
+  master 27×52px (antes 32×52).
+- Celular deitado bem baixo (≤380px): canais/BPM 30×54px
+  (antes 36×54); master 25×48px (antes 30×48).
+- iPad/desktop deitado: canais/BPM 46×96px (antes 54×96);
+  master 36×80px (antes 42×80).
+
+Sem regressão esperada em paisagem organizada, retrato, master
+menor que os canais e acessibilidade (slider/aria/teclado/duplo
+toque). Roteiro: conferir caps mais estreitos e ainda tocáveis em
+pé e deitado, arrastar canais/master/BPM e duplo toque.
