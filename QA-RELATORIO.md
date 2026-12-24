@@ -339,3 +339,43 @@ Conhecer MultiMusic Pro; depois a mesa compacta atual, intacta.
 6. **Rotação**: girar celular e iPad na intro, no menu e em cada tela
    (salvos/criar/pro/configurações) → sem conteúdo cortado, botões tocáveis, nada de
    rolagem horizontal.
+
+## Fader de volume com visual de mesa real (2026-12-24)
+
+A pedido do usuário, a partir de uma imagem de referência de faders
+realistas, o visual do fader de volume (canais e master) foi redesenhado
+sem mudar lógica de volume/pan/áudio nem testes:
+
+- Cap alto e retangular (40×60px; 44×54px no celular deitado e
+  48×60px no iPad/desktop deitado)
+  em grafite/preto com degradê metálico, ranhuras horizontais acima e
+  abaixo, linha central clara marcando a posição, chanfro lateral e
+  sombra. Saiu a pílula prateada com linha azul.
+- Trilho como slot fino, escuro e rebaixado, sem o preenchimento azul
+  grosso (restou só um filete discreto na cor do tema dentro do slot).
+- Escala com tracinhos dos dois lados do slot e os rótulos atuais
+  (0/−5/−10/−20/−40 dB) mantidos e alinhados ao curso do centro do cap;
+  nenhum ganho acima de 0 dB foi inventado e o mapeamento volume/dB não
+  mudou. O curso do centro do cap passou a respeitar a altura maior do
+  cap (30px de margem em cima/embaixo) para ele não sair da área em
+  nenhuma orientação.
+- Acessibilidade intacta: `role=slider`, aria, setas/Home/End, duplo
+  toque volta a 0 dB, arrastar com pointer events. O pan horizontal não
+  foi alterado.
+
+Paisagem grande (pedido complementar do usuário): ao girar o celular/
+iPad, os elementos ficam grandes aproveitando a tela, sem encolher —
+canais mais largos (128px no celular deitado, 146px no iPad/desktop
+deitado), fader mais alto com cap maior, botões MUTE/SOLO/RPT e pan
+maiores e fontes de nomes/valores maiores, master também grande. Para
+caber, cabeçalho, abas e transporte ficam finos em paisagem (sem sumir
+com funções essenciais) e o mixer ocupa quase toda a altura; a rolagem
+horizontal dos canais continua quando não couberem todos. Retrato segue
+compacto como antes.
+
+Roteiro manual: conferir cap/escala nos canais e no master, arrastar com
+o dedo durante o play, duplo toque (0 dB), girar celular/iPad nos dois
+sentidos (paisagem grande sem cortar conteúdo, arrastar funcionando,
+canais rolando na horizontal e master fixo) e trocar os 4 temas (cap
+grafite legível em todos). Sem validação visual em aparelho real neste
+ambiente — só CSS/estrutura, tipos, testes e build.

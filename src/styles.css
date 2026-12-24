@@ -713,7 +713,8 @@ input[type="checkbox"] {
   box-shadow: 0 0 6px var(--led-peak);
 }
 
-/* Fader vertical */
+/* Fader vertical estilo mesa real: slot fino escuro, cap alto grafite
+   com ranhuras e linha central clara, escala com tracinhos dos dois lados. */
 .fader-wrap {
   flex: 1;
   display: flex;
@@ -729,11 +730,23 @@ input[type="checkbox"] {
 
 .fader-scale-mark {
   position: absolute;
-  right: 0;
+  right: 7px;
   transform: translateY(50%);
   font-size: 9px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* Tracinho alinhado a cada rótulo da escala, apontando para o slot. */
+.fader-scale-mark::after {
+  content: "";
+  position: absolute;
+  left: calc(100% + 2px);
+  top: 50%;
+  width: 5px;
+  height: 1px;
+  background: var(--muted);
+  opacity: 0.75;
 }
 
 .fader {
@@ -741,60 +754,142 @@ input[type="checkbox"] {
   flex: 1;
   min-width: 40px;
   border-radius: 8px;
-  background: var(--input-bg);
+  /* Tracinhos menores dos dois lados do slot, como na escala impressa
+     de uma mesa; o fundo do canal continua na cor do tema. */
+  background:
+    repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.28) 0 1px,
+        transparent 1px 9px
+      )
+      left calc(50% - 17px) top 30px / 8px calc(100% - 60px) no-repeat,
+    repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.28) 0 1px,
+        transparent 1px 9px
+      )
+      left calc(50% + 9px) top 30px / 8px calc(100% - 60px) no-repeat,
+    var(--input-bg);
   touch-action: none;
   cursor: ns-resize;
   user-select: none;
   -webkit-user-select: none;
 }
 
+.fader:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Slot fino, escuro e rebaixado por onde o cap desliza. */
 .fader::before {
   content: "";
   position: absolute;
   left: 50%;
-  top: 8px;
-  bottom: 8px;
-  width: 6px;
+  top: 6px;
+  bottom: 6px;
+  width: 5px;
   transform: translateX(-50%);
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.14);
+  background: linear-gradient(90deg, #2a2d30, #050607 45%, #000 55%, #1d1f22);
+  box-shadow:
+    inset 0 1px 3px rgba(0, 0, 0, 0.95),
+    0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
+/* Só um filete discreto na cor do tema dentro do slot, sem preenchimento. */
 .fader-fill {
   position: absolute;
   left: 50%;
-  bottom: 8px;
-  width: 6px;
-  max-height: calc(100% - 16px);
+  bottom: 30px;
+  width: 2px;
+  max-height: calc(100% - 60px);
   transform: translateX(-50%);
-  border-radius: 3px;
-  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0.55;
   pointer-events: none;
 }
 
+/* Cap alto e retangular, grafite com degradê metálico e chanfro lateral. */
 .fader-thumb {
   position: absolute;
   left: 50%;
-  width: 36px;
-  height: 24px;
+  width: 40px;
+  height: 60px;
   transform: translate(-50%, 50%);
-  border-radius: 5px;
-  background: linear-gradient(180deg, #f4f6f8, #aeb8c2 55%, #7d8894);
-  border: 1px solid rgba(0, 0, 0, 0.55);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  border-radius: 4px;
+  border: 1px solid rgba(0, 0, 0, 0.85);
+  background:
+    linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.28),
+      rgba(255, 255, 255, 0.04) 22%,
+      rgba(0, 0, 0, 0.18) 78%,
+      rgba(0, 0, 0, 0.62)
+    ),
+    linear-gradient(
+      180deg,
+      #767c82 0%,
+      #3a3e42 14%,
+      #17191b 34%,
+      #43484d 47%,
+      #101214 53%,
+      #2b2f33 68%,
+      #0a0b0c 88%,
+      #33373b 100%
+    );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.8),
+    inset 2px 0 3px rgba(255, 255, 255, 0.12),
+    inset -3px 0 4px rgba(0, 0, 0, 0.55),
+    3px 4px 7px rgba(0, 0, 0, 0.6);
   pointer-events: none;
 }
 
+/* Ranhuras horizontais acima e abaixo da linha central. */
+.fader-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 4px 3px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.22) 0 1px,
+    rgba(0, 0, 0, 0.7) 1px 3px,
+    transparent 3px 6px
+  );
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000 0 40%,
+    transparent 40% 60%,
+    #000 60% 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    #000 0 40%,
+    transparent 40% 60%,
+    #000 60% 100%
+  );
+}
+
+/* Linha central clara que marca a posição, como no cap de uma mesa. */
 .fader-thumb::after {
   content: "";
   position: absolute;
-  left: 3px;
-  right: 3px;
+  left: 2px;
+  right: 2px;
   top: 50%;
   height: 3px;
   transform: translateY(-50%);
-  background: var(--accent-2);
-  border-radius: 2px;
+  background: linear-gradient(180deg, #ffffff, #d7dde2);
+  border-radius: 1px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+}
+
+.fader:active .fader-thumb {
+  filter: brightness(1.18);
 }
 
 /* Pan */
@@ -2107,5 +2202,233 @@ input[type="checkbox"] {
   .theme-swatch-chip {
     width: 34px;
     height: 34px;
+  }
+}
+
+/* ---------- Paisagem GRANDE: girar aproveita a tela ----------
+   Cabeçalho, abas e transporte ficam finos e o mixer ocupa quase toda
+   a altura, com canais largos, cap maior, botões/pan grandes e fontes
+   maiores. A rolagem horizontal dos canais continua quando não couberem. */
+
+/* Celular deitado (paisagem com pouca altura) */
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-header {
+    padding: 3px 8px;
+    gap: 8px;
+  }
+  .brand-mark {
+    padding: 3px 5px;
+    font-size: 11px;
+  }
+  .header-project {
+    font-size: 14px;
+  }
+  .header-menu,
+  .header-settings,
+  .header-import {
+    min-height: 38px;
+    padding-top: 5px;
+    padding-bottom: 5px;
+  }
+  .header-settings {
+    min-width: 38px;
+  }
+  .header-settings .menu-icon {
+    width: 20px;
+    height: 20px;
+  }
+  .tab {
+    min-height: 36px;
+    font-size: 12px;
+    padding: 3px 2px;
+  }
+  .panel-mixer {
+    padding: 5px;
+    gap: 5px;
+  }
+  .channel-bank {
+    gap: 8px;
+    padding-bottom: 2px;
+  }
+  .channel-strip {
+    width: 128px;
+    gap: 5px;
+    padding: 7px;
+    border-radius: 14px;
+  }
+  .scribble {
+    min-height: 46px;
+  }
+  .channel-number {
+    font-size: 16px;
+  }
+  .scribble-name {
+    font-size: 16px;
+  }
+  .scribble-master-name {
+    font-size: 15px;
+  }
+  .channel-remove {
+    width: 34px;
+    min-height: 42px;
+    font-size: 15px;
+  }
+  .channel-meta {
+    display: none;
+  }
+  .pan {
+    height: 48px;
+  }
+  .pan-thumb {
+    width: 30px;
+    height: 38px;
+  }
+  .pan-labels {
+    display: none;
+  }
+  .master-spacer {
+    height: 48px;
+  }
+  .toggle-btn {
+    min-height: 48px;
+    font-size: 12px;
+  }
+  .channel-fader-row {
+    min-height: 110px;
+    gap: 6px;
+  }
+  .led-meter {
+    width: 14px;
+  }
+  .fader-scale {
+    width: 22px;
+  }
+  .fader-scale-mark {
+    font-size: 10px;
+  }
+  .fader {
+    min-width: 48px;
+  }
+  .fader-thumb {
+    width: 44px;
+    height: 54px;
+  }
+  .channel-value {
+    font-size: 13px;
+  }
+  .transport {
+    gap: 6px;
+    padding-top: 4px;
+    padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+  }
+  .transport-main,
+  .transport-stop {
+    flex: 0 0 66px;
+    min-height: 44px;
+    font-size: 17px;
+  }
+  .transport-label {
+    display: none;
+  }
+  .transport-time {
+    flex: 1;
+    font-size: 16px;
+  }
+  .transport-chip {
+    min-height: 40px;
+    font-size: 13px;
+    padding: 6px 12px;
+  }
+  .transport-master {
+    display: none;
+  }
+  .status-toast {
+    bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* iPad/desktop deitado: canais bem largos e controles grandes */
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .app-header {
+    padding: 5px 12px;
+  }
+  .tab {
+    min-height: 42px;
+    font-size: 14px;
+  }
+  .panel-mixer {
+    padding: 10px;
+    gap: 10px;
+  }
+  .channel-bank {
+    gap: 10px;
+  }
+  .channel-strip {
+    width: 146px;
+    gap: 7px;
+    padding: 9px;
+    border-radius: 16px;
+  }
+  .scribble {
+    min-height: 54px;
+  }
+  .channel-number {
+    font-size: 17px;
+  }
+  .scribble-name {
+    font-size: 17px;
+  }
+  .scribble-master-name {
+    font-size: 16px;
+  }
+  .channel-meta {
+    font-size: 12px;
+  }
+  .pan {
+    height: 54px;
+  }
+  .pan-thumb {
+    width: 32px;
+    height: 42px;
+  }
+  .pan-labels {
+    font-size: 11px;
+  }
+  .master-spacer {
+    height: 70px;
+  }
+  .toggle-btn {
+    min-height: 52px;
+    font-size: 13px;
+  }
+  .channel-fader-row {
+    gap: 7px;
+  }
+  .led-meter {
+    width: 16px;
+  }
+  .fader-scale {
+    width: 24px;
+  }
+  .fader-scale-mark {
+    font-size: 11px;
+  }
+  .fader {
+    min-width: 54px;
+  }
+  .fader-thumb {
+    width: 48px;
+    height: 60px;
+  }
+  .channel-value {
+    font-size: 14px;
+  }
+  .transport {
+    padding-top: 6px;
+    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+  .transport-main,
+  .transport-stop {
+    min-height: 48px;
   }
 }

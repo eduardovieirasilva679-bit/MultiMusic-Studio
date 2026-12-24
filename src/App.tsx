@@ -215,13 +215,19 @@ function VerticalFader({ value, onChange, label }: FaderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragging = useRef(false);
   const position = volumeToFader(value);
+  // Metade da altura do cap realista (60px; menor em paisagem curta):
+  // o centro do cap viaja entre 30px do topo e 30px da base, sem sair
+  // da área do fader em nenhuma orientação.
+  const capHalf = 30;
 
   const updateFromPointer = (clientY: number) => {
     const el = trackRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    if (rect.height <= 24) return;
-    onChange(faderToVolume(1 - (clientY - rect.top - 12) / (rect.height - 24)));
+    if (rect.height <= capHalf * 2) return;
+    onChange(
+      faderToVolume(1 - (clientY - rect.top - capHalf) / (rect.height - capHalf * 2))
+    );
   };
 
   return (
@@ -231,7 +237,7 @@ function VerticalFader({ value, onChange, label }: FaderProps) {
           <span
             key={db}
             className="fader-scale-mark"
-            style={{ bottom: `calc(12px + ${dbToFaderPosition(db)} * (100% - 24px))` }}
+            style={{ bottom: `calc(${capHalf}px + ${dbToFaderPosition(db)} * (100% - ${capHalf * 2}px))` }}
           >
             {db === 0 ? "0" : db}
           </span>
@@ -286,8 +292,8 @@ function VerticalFader({ value, onChange, label }: FaderProps) {
           }
         }}
       >
-        <div className="fader-fill" style={{ height: `calc(${position} * (100% - 16px))` }} />
-        <div className="fader-thumb" style={{ bottom: `calc(12px + ${position} * (100% - 24px))` }} />
+        <div className="fader-fill" style={{ height: `calc(${position} * (100% - ${capHalf * 2}px))` }} />
+        <div className="fader-thumb" style={{ bottom: `calc(${capHalf}px + ${position} * (100% - ${capHalf * 2}px))` }} />
       </div>
     </div>
   );
