@@ -99,7 +99,7 @@ function* stretchFrames(
 
   // Trecho de correlação: parte da sobreposição basta para alinhar a fase
   // e mantém o custo baixo mesmo em faixas longas.
-  const corrLength = Math.min(overlap, 128);
+  const corrLength = Math.min(overlap, 64);
   // Energia da entrada por soma prefixada: a busca avalia só o produto
   // escalar, sem recalcular energias a cada candidato (faixas longas).
   const monoEnergy = new Float64Array(inputLength + 1);
@@ -145,9 +145,9 @@ function* stretchFrames(
           // Busca em estágios: grossa, média e fina. Alinha a fase com
           // uma fração do custo de varrer amostra a amostra.
           const stages: { range: number; step: number }[] = [
-            { range: tolerance, step: 24 },
-            { range: 24, step: 6 },
-            { range: 6, step: 1 },
+            { range: tolerance, step: 32 },
+            { range: 32, step: 8 },
+            { range: 8, step: 2 },
           ];
           let center = 0;
           for (const stage of stages) {
@@ -188,7 +188,7 @@ function* stretchFrames(
       windowSum[outPos + i] += window[i];
     }
 
-    if (frame % 160 === 0) {
+    if (frame % 96 === 0) {
       yield Math.min(1, frame / totalFrames);
     }
   }

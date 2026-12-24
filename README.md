@@ -62,3 +62,5 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 - `src/lib/fader.ts` — conversões puras do fader/pan de mesa (volume↔posição com curva, escala em dB, rótulos L/C/R, ímã do centro do pan), com testes em `fader.test.ts`.
 - `src/styles.css` — shell compacto sem rolagem de página, temas de mesa via variáveis CSS (`data-theme`), channel strips/faders/LEDs e breakpoints de rotação.
 - `QA-RELATORIO.md` — relatório da varredura de QA/UX e roteiro de testes manuais.
+
+Ao mudar o BPM ou o tom com o quadrado marcado, o ajuste é gerado uma única vez depois que você para de mexer, com progresso na aba TEMPO/TOM; o som novo entra sozinho quando termina, mesmo durante o play.

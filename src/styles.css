@@ -464,6 +464,11 @@ input[type="checkbox"] {
   line-height: 1.5;
 }
 
+.alert-success {
+  background: rgba(46, 204, 113, 0.14);
+  border-color: #2ecc71;
+}
+
 .alert-error {
   background: rgba(229, 72, 77, 0.14);
   border-color: var(--danger);
