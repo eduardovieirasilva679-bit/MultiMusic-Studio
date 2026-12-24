@@ -2965,3 +2965,152 @@ input[type="checkbox"] {
     min-height: 30px;
   }
 }
+
+/* ---------- MASTER menor e mais estreito que os canais ----------
+   A pedido do usuário: faixa e cap do master um pouco menores que os
+   dos canais, organizados em retrato e paisagem. O desenho realista
+   (cap grafite com ranhuras, linha branca, slot preto, escala) é o
+   mesmo, só proporcionalmente menor. Canais e BPM não mudam. */
+.channel-bank {
+  --master-width: 94px;
+}
+.app-shell {
+  --master-cap-short: 36px;
+  --master-cap-long: 72px;
+}
+.channel-master {
+  width: var(--master-width);
+  padding: 5px;
+  gap: 4px;
+}
+.channel-master .scribble {
+  gap: 2px;
+  padding: 3px 2px;
+}
+.channel-master .channel-number {
+  min-width: 12px;
+  font-size: 12px;
+}
+.scribble-master-name {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.channel-master .channel-meta {
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+.channel-master .channel-value {
+  white-space: nowrap;
+}
+.channel-master .led-meter {
+  width: 8px;
+}
+.channel-master .channel-fader-row {
+  gap: 3px;
+}
+.fader-wrap-master .fader-scale {
+  width: 18px;
+}
+.fader-wrap-master .fader {
+  min-width: 0;
+  background:
+    repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.55) 0 2px,
+        transparent 2px 35px
+      )
+      left calc(50% - 19px) top var(--cap-half) / 12px
+      calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.55) 0 2px,
+        transparent 2px 35px
+      )
+      left calc(50% + 7px) top var(--cap-half) / 12px
+      calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.34) 0 1px,
+        transparent 1px 7px
+      )
+      left calc(50% - 16px) top var(--cap-half) / 9px
+      calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.34) 0 1px,
+        transparent 1px 7px
+      )
+      left calc(50% + 7px) top var(--cap-half) / 9px
+      calc(100% - var(--cap-half) * 2) no-repeat,
+    var(--input-bg);
+}
+.fader-wrap-master .fader::before {
+  width: 7px;
+}
+.fader-wrap-master .fader-thumb {
+  width: var(--master-cap-short);
+  height: var(--master-cap-long);
+}
+
+@media (min-width: 641px) {
+  .channel-bank {
+    --master-width: 100px;
+  }
+}
+
+@media (min-width: 1181px) {
+  .channel-bank {
+    --master-width: 106px;
+  }
+}
+
+/* iPad/desktop deitado: master 128px contra 162px dos canais,
+   cap 42x80 contra 54x96. */
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .channel-bank {
+    --master-width: 128px;
+  }
+  .app-shell {
+    --master-cap-short: 42px;
+    --master-cap-long: 80px;
+  }
+  .scribble-master-name {
+    font-size: 14px;
+  }
+}
+
+/* Celular deitado: master 98px contra 124px dos canais, cap 32x52
+   contra 40x62 — inteiro visível na altura curta, sem corte. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .channel-bank {
+    --master-width: 98px;
+  }
+  .app-shell {
+    --master-cap-short: 32px;
+    --master-cap-long: 52px;
+  }
+  .channel-master {
+    padding: 4px;
+    gap: 2px;
+  }
+  .scribble-master-name {
+    font-size: 11px;
+  }
+  .channel-master .channel-number {
+    font-size: 11px;
+  }
+}
+
+/* Celular deitado bem baixo: master 92px contra 116px, cap 30x48
+   contra 36x54, ainda tocável e inteiro visível. */
+@media (orientation: landscape) and (max-height: 380px) {
+  .channel-bank {
+    --master-width: 92px;
+  }
+  .app-shell {
+    --master-cap-short: 30px;
+    --master-cap-long: 48px;
+  }
+}

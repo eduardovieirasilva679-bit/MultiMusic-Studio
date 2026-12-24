@@ -465,3 +465,34 @@ girado.
   do master inteiros), importar faixas e girar (todos os faders
   visíveis, arrastar funcionando), conferir as outras abas deitado e
   girar o iPad nos dois sentidos.
+
+## Ajuste: MASTER menor e mais estreito
+
+A pedido do usuário (2026-12-24), o MASTER deixou de ter o mesmo
+tamanho dos canais e ficou um pouco menor e mais estreito, organizado
+em retrato e paisagem, mantendo o desenho realista aprovado (cap
+grafite com ranhuras, linha branca central, slot preto proporcional,
+escala com tracinhos) e o destaque/sticky à direita. Canais e fader
+de BPM não mudaram.
+
+Dimensões finais (master contra canais):
+- Retrato celular: faixa 94px contra 118px; cap 36×72 contra 46×84.
+- A partir de 641px: faixa 100px contra 126px; cap 36×72.
+- A partir de 1181px: faixa 106px contra 134px; cap 36×72.
+- Celular deitado (altura ≤500px): faixa 98px contra 124px;
+  cap 32×52 contra 40×62.
+- Celular deitado bem baixo (altura ≤380px): faixa 92px contra 116px;
+  cap 30×48 contra 36×54.
+- iPad/desktop deitado: faixa 128px contra 162px; cap 42×80 contra
+  54×96.
+
+O `VerticalFader` ganhou a variante `master`, com o cálculo do curso
+(capHalf) sincronizado no JS para o cap menor; escala, medidor,
+scribble “M MASTER”, “L / R STEREO”, botão 100% e valor alinhados sem
+corte nem sobreposição, inclusive na altura curta em que o master
+precisa continuar inteiro visível ao rotacionar. Acessibilidade
+intacta (role=slider, aria, teclado, duplo toque 0 dB, pointer
+events). Roteiro: conferir o master menor/estreito e organizado em
+pé e deitado (celular e iPad), arrastar o fader do master durante o
+play, duplo toque para 100% e girar com faixas importadas conferindo
+que nada corta.

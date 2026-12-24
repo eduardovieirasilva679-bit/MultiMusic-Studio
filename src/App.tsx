@@ -205,6 +205,8 @@ interface FaderProps {
   value: number;
   onChange: (volume: number) => void;
   label: string;
+  /** "master" usa cap um pouco menor e mais estreito que os canais. */
+  variant?: "channel" | "master";
 }
 
 /**
@@ -212,49 +214,53 @@ interface FaderProps {
  * (pointer events, sem range rotacionado que quebra no iOS), setas do
  * teclado, Home/End e duplo toque/clique para voltar a 0 dB.
  */
-/** Metade da altura do cap em cada orientação, casando com o CSS:
- *  retrato 84px, celular deitado 62px (54px se a altura for bem curta,
- *  para o fader caber inteiro sem corte) e iPad/desktop deitado 96px. */
-function faderCapHalf(): number {
-  if (typeof window === "undefined") return 42;
+/** Metade da altura do cap em cada orientação, casando com o CSS.
+ *  Canais/BPM: retrato 84px, celular deitado 62px (54px se a altura
+ *  for bem curta, para o fader caber inteiro sem corte) e
+ *  iPad/desktop deitado 96px. Master: cap menor e mais estreito —
+ *  retrato 72px, celular deitado 52px (48px bem baixo) e iPad
+ *  deitado 80px. */
+function faderCapHalf(variant: "channel" | "master" = "channel"): number {
+  const master = variant === "master";
+  if (typeof window === "undefined") return master ? 36 : 42;
   if (
     window.matchMedia(
       "(orientation: landscape) and (min-height: 501px) and (min-width: 700px)"
     ).matches
   ) {
-    return 48;
+    return master ? 40 : 48;
   }
   if (
     window.matchMedia("(orientation: landscape) and (max-height: 380px)")
       .matches
   ) {
-    return 27;
+    return master ? 24 : 27;
   }
   if (
     window.matchMedia("(orientation: landscape) and (max-height: 500px)")
       .matches
   ) {
-    return 31;
+    return master ? 26 : 31;
   }
-  return 42;
+  return master ? 36 : 42;
 }
 
-function VerticalFader({ value, onChange, label }: FaderProps) {
+function VerticalFader({ value, onChange, label, variant = "channel" }: FaderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragging = useRef(false);
   const position = volumeToFader(value);
   // O centro do cap alto viaja entre capHalf do topo e capHalf da base,
   // sem sair da área do fader nem cobrir botões/valor em nenhuma orientação.
-  const [capHalf, setCapHalf] = useState(faderCapHalf);
+  const [capHalf, setCapHalf] = useState(() => faderCapHalf(variant));
   useEffect(() => {
-    const update = () => setCapHalf(faderCapHalf());
+    const update = () => setCapHalf(faderCapHalf(variant));
     window.addEventListener("resize", update);
     window.addEventListener("orientationchange", update);
     return () => {
       window.removeEventListener("resize", update);
       window.removeEventListener("orientationchange", update);
     };
-  }, []);
+  }, [variant]);
 
   const updateFromPointer = (clientY: number) => {
     const el = trackRef.current;
@@ -268,7 +274,7 @@ function VerticalFader({ value, onChange, label }: FaderProps) {
 
   return (
     <div
-      className="fader-wrap"
+      className={`fader-wrap${variant === "master" ? " fader-wrap-master" : ""}`}
       style={{ "--cap-half": `${capHalf}px` } as CSSProperties}
     >
       <div className="fader-scale" aria-hidden="true">
@@ -1994,6 +2000,7 @@ export default function App() {
             value={volumeMaster}
             onChange={setVolumeMaster}
             label="Volume master"
+            variant="master"
           />
         </div>
         <div className="channel-value">
