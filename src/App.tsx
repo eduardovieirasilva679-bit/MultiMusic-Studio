@@ -812,6 +812,7 @@ export default function App() {
   const [metronomeBeat, setMetronomeBeat] = useState(1);
   const [metronomeBar, setMetronomeBar] = useState(1);
   const [tapHint, setTapHint] = useState("");
+  const [stretchError, setStretchError] = useState<string | null>(null);
 
   const audioContext = useRef<AudioContext | null>(null);
   const buffers = useRef<Map<string, AudioBuffer>>(new Map());
@@ -1486,18 +1487,14 @@ export default function App() {
         : null;
     if (loop && startAt >= loop.end) startAt = loop.start;
 
-    // Com alteração de BPM/tom ativa, só toca com os buffers já
-    // ajustados (tom preservado). Se ainda estão sendo gerados, guarda
-    // o pedido e toca assim que ficarem prontos — nunca cai no
-    // playbackRate antigo, que mudava o tom junto.
-    if (needsTransform && !isTransformReady()) {
-      pendingPlay.current = { startAt, reason };
-      showStatus(
-        "info",
-        "Ajustando o tempo e o tom das faixas… o play começa assim que ficar pronto."
-      );
-      return;
-    }
+    // Híbrido robusto: se os buffers ajustados (tom preservado) ainda
+    // não estão prontos, toca JÁ com playbackRate (andamento e tom
+    // mudam na hora, de forma audível) enquanto a geração roda em
+    // segundo plano; ao concluir, troca para o buffer ajustado na
+    // posição atual. Nunca fica "não muda nada" em silêncio, mesmo
+    // com muitas faixas longas ou se a geração falhar.
+    const transformReady = !needsTransform || isTransformReady();
+    const usingFallback = needsTransform && !transformReady;
 
     const context = getAudioContext();
     try {
@@ -1517,9 +1514,10 @@ export default function App() {
     tracks.forEach((track) => {
       const originalBuffer = buffers.current.get(track.id);
       if (!originalBuffer) return;
-      const buffer = needsTransform
-        ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
-        : originalBuffer;
+      const buffer =
+        needsTransform && transformReady
+          ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
+          : originalBuffer;
       const gain = context.createGain();
       const pan = context.createStereoPanner();
       const analyser = context.createAnalyser();
@@ -1542,15 +1540,18 @@ export default function App() {
       if (startAt < track.duration) {
         const source = context.createBufferSource();
         source.buffer = buffer;
-        // Sem playbackRate: o andamento já está no buffer ajustado,
-        // então o tom não muda junto. Posições musicais (segundos do
-        // arquivo) viram segundos do buffer dividindo pela taxa.
-        source.playbackRate.value = 1;
+        // Buffer ajustado: playbackRate 1 (tom preservado) e posições
+        // musicais divididas pela taxa. Fallback imediato: buffer
+        // original com playbackRate = taxa x fator de tom, posições
+        // musicais diretas — mudança audível na hora.
+        const pitchFactor = Math.pow(2, effectiveSemitones / 12);
+        source.playbackRate.value = usingFallback ? rate * pitchFactor : 1;
+        const posDivisor = usingFallback ? 1 : rate;
         source.connect(gain);
         if (canRepeat && loop) {
           source.loop = true;
-          source.loopStart = loop.start / rate;
-          source.loopEnd = loop.end / rate;
+          source.loopStart = loop.start / posDivisor;
+          source.loopEnd = loop.end / posDivisor;
           if (Number.isFinite(loop.additional)) {
             const endElapsed =
               loop.end - startAt +
@@ -1562,14 +1563,19 @@ export default function App() {
               // ao vivo valem também para o trecho depois do B.
               const continuation = context.createBufferSource();
               continuation.buffer = buffer;
-              continuation.playbackRate.value = 1;
+              continuation.playbackRate.value = usingFallback
+                ? rate * Math.pow(2, effectiveSemitones / 12)
+                : 1;
               continuation.connect(gain);
-              continuation.start(ctxStart + endElapsed / rate, loop.end / rate);
+              continuation.start(
+                ctxStart + endElapsed / rate,
+                loop.end / (usingFallback ? 1 : rate)
+              );
               sources.push(continuation);
             }
           }
         }
-        source.start(ctxStart, startAt / rate);
+        source.start(ctxStart, startAt / (usingFallback ? 1 : rate));
         sources.push(source);
       }
       sourcesByTrack.current.set(track.id, sources);
@@ -1583,7 +1589,7 @@ export default function App() {
       longest,
       configKey: repeatConfigKey(),
       rate,
-      transformKey,
+      transformKey: usingFallback ? `fallback:${transformKey}` : transformKey,
       originalBpm,
       beatsPerBar,
       subdivision,
@@ -1596,10 +1602,12 @@ export default function App() {
     setPaused(false);
     showStatus(
       "info",
-      reason ??
-        (startAt > 0
-          ? `Reproduzindo a partir de ${formatTime(startAt)}.`
-          : "Reproduzindo...")
+      usingFallback
+        ? "Aplicando já no som (andamento/tom novos) enquanto ajusto as faixas com qualidade…"
+        : reason ??
+          (startAt > 0
+            ? `Reproduzindo a partir de ${formatTime(startAt)}.`
+            : "Reproduzindo...")
     );
   };
 
@@ -1668,6 +1676,7 @@ export default function App() {
   useEffect(() => {
     if (!needsTransform || tracks.length === 0) {
       setStretching(null);
+      setStretchError(null);
       if (!needsTransform) {
         setAppliedTransform((prev) =>
           prev.key === transformKey
@@ -1697,9 +1706,22 @@ export default function App() {
     // a cada passo — gera uma única vez, para o valor final. Sem isso,
     // em faixas longas/muitas no celular a geração nunca terminava e o
     // som continuava o original.
+    setStretchError(null);
     setStretching({ done: 0, total: trackSnapshot.length, percent: 0, waiting: true });
+    // Mudou durante o play e ainda não está pronto: reinicia JÁ em
+    // fallback audível da posição atual, sem esperar a geração.
+    if (
+      playingRef.current &&
+      playback.current &&
+      playback.current.transformKey !== key &&
+      playback.current.transformKey !== `fallback:${key}`
+    ) {
+      const pos = currentVisualPosition();
+      void playAudioRef.current(pos);
+    }
     const timer = setTimeout(() => {
       void (async () => {
+       try {
         const context = getAudioContext();
         const missing = trackSnapshot.filter(
           (track) => stretchedBuffers.current.get(track.id)?.key !== key
@@ -1781,6 +1803,22 @@ export default function App() {
             "Faixas ajustadas e aplicadas: andamento e tom como você escolheu."
           );
         }
+       } catch (error) {
+        if (stretchGeneration.current !== generation) return;
+        setStretching(null);
+        const message =
+          error instanceof Error ? error.message : "erro desconhecido";
+        setStretchError(
+          `Não consegui gerar o ajuste com qualidade (${message}). ` +
+            "O som continua com a alteração aplicada de forma imediata " +
+            "(o tom acompanha o BPM até o ajuste ficar pronto). " +
+            "Tente com menos faixas ou feche outros aplicativos."
+        );
+        showStatus(
+          "error",
+          "Ajuste com qualidade falhou; mantive a alteração audível imediata. Veja o aviso em TEMPO/TOM."
+        );
+       }
       })();
     }, 800);
     return () => {
@@ -3192,6 +3230,32 @@ export default function App() {
             className="panel panel-scroll"
           >
             <div className="tempo-layout">
+              <div className="card" role="status" aria-label="Diagnóstico de tempo e tom">
+                <h2>DIAGNÓSTICO</h2>
+                <p className="muted">
+                  BPM: {originalBpm} → {targetBpm} (
+                  {playbackRate >= 1 ? "+" : ""}
+                  {Math.round((playbackRate - 1) * 100)}%, razão{" "}
+                  {playbackRate.toFixed(2).replace(".", ",")}×) · Quadrado BPM:{" "}
+                  {bpmChangeEnabled ? "MARCADO" : "desmarcado"} · Tom:{" "}
+                  {effectiveSemitones > 0 ? "+" : ""}
+                  {effectiveSemitones} semitom(ns) · Quadrado tom:{" "}
+                  {pitchChangeEnabled ? "MARCADO" : "desmarcado"} · Estado:{" "}
+                  {stretchError
+                    ? "ERRO no ajuste com qualidade (alteração imediata ativa)"
+                    : stretching
+                      ? `AJUSTANDO ${stretching.percent}% — som novo já aplicado de forma imediata`
+                      : needsTransform
+                        ? "APLICADO com qualidade"
+                        : "original, sem alteração"}{" "}
+                  · Faixas: {tracks.length}
+                </p>
+                {stretchError && (
+                  <div className="alert-box alert-error" role="alert">
+                    {stretchError}
+                  </div>
+                )}
+              </div>
               <div className="card bpm-card">
                 <ActivationSquare
                   checked={bpmChangeEnabled}

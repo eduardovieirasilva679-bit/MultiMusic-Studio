@@ -64,3 +64,11 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 - `QA-RELATORIO.md` — relatório da varredura de QA/UX e roteiro de testes manuais.
 
 Ao mudar o BPM ou o tom com o quadrado marcado, o ajuste é gerado uma única vez depois que você para de mexer, com progresso na aba TEMPO/TOM; o som novo entra sozinho quando termina, mesmo durante o play.
+
+### Tempo e tom (referência: Audacity)
+
+Como nos efeitos "Alterar andamento" e "Alterar tom" do Audacity, mudar o
+BPM preserva o tom e mudar o tom (semitons) preserva o andamento. A
+alteração entra no som imediatamente e o ajuste com qualidade é gerado em
+segundo plano com progresso visível; o diagnóstico em TEMPO/TOM mostra
+BPM de → para, percentual, semitons e o estado aplicado/ajustando/erro.

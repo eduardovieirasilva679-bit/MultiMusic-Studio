@@ -594,3 +594,22 @@ o visual de sempre.
 - Causa: cada toque em +5/−5 ou passo do fader cancelava e reiniciava a geração WSOLA de todas as faixas (debounce de só 300 ms); em faixas longas/muitas no celular ela não terminava e o som seguia o original, com o transporte já mostrando o BPM alvo como se valesse.
 - Correção: debounce de 800 ms (gera uma vez, no valor final), progresso visível com % na aba TEMPO/TOM, transporte mostrando “Ajustando… <BPM anterior>” até aplicar, selo “✓ Ajuste aplicado”, dica quando o valor é igual ao original, troca garantida durante o play ao concluir e WSOLA otimizado (correlação 64 amostras, busca em estágios mais grossa).
 - Verificação: faixa sintética de 60 s, play ligado, marcar o quadrado e subir 120→150 com toques rápidos em +5: estado aplicado chegou e a reprodução continuou na nova velocidade sem parar/reiniciar.
+
+## BPM/tom não mudava no celular — híbrido imediato + qualidade (2026-12-24)
+
+Causa provável no aparelho: com muitas faixas longas, a pré-geração WSOLA de
+todas as faixas demorava demais, podia falhar por memória sem aviso e o play
+ficava bloqueado/esperando — na prática, "não muda nada". Correção híbrida,
+tendo o Audacity como referência de comportamento (efeitos "Alterar
+andamento" e "Alterar tom", tipo SoundTouch/WSOLA, implementação própria,
+sem copiar código): ao marcar os quadrados e mudar os valores, a alteração
+entra no som NA HORA via playbackRate (andamento e tom audíveis), enquanto
+os buffers ajustados com qualidade (tom preservado no BPM, andamento
+preservado no tom) são gerados em segundo plano com progresso; ao concluir,
+troca na posição atual. Erro de geração vira aviso claro e mantém a
+alteração imediata — nunca silêncio. Diagnóstico visível em TEMPO/TOM:
+BPM de → para com percentual e razão, semitons, quadrados e estado
+(aplicado/ajustando/erro), como os parâmetros claros do Audacity.
+Teste pesado local: 6 faixas sintéticas de 3 min, play ligado, BPM
+120→170 e tom +5: aplicado com qualidade em ~14 s neste ambiente, com a
+mudança audível desde o primeiro instante pelo caminho imediato.
