@@ -298,36 +298,36 @@ interface FaderProps {
  * teclado, Home/End e duplo toque/clique para voltar a 0 dB.
  */
 /** Metade da altura do cap em cada orientação, casando com o CSS.
- *  Mixer (faders menores, abaixo da linha da música): canais
- *  retrato 46px, celular deitado 40px (36px bem baixo), iPad deitado
- *  56px; master retrato 40px, deitado 34px (30px bem baixo), iPad
- *  48px. BPM mantém o cap antigo: 84/62/54/96px. */
+ *  Mixer (faders bem menores, abaixo da linha da música): canais
+ *  retrato 38px, celular deitado 32px (30px bem baixo), iPad deitado
+ *  48px; master retrato 33px, deitado 27px (26px bem baixo), iPad
+ *  41px. BPM mantém o cap antigo: 84/62/54/96px. */
 function faderCapHalf(
   variant: "channel" | "master" | "bpm" = "channel"
 ): number {
   const master = variant === "master";
   const bpm = variant === "bpm";
-  if (typeof window === "undefined") return bpm ? 42 : master ? 20 : 23;
+  if (typeof window === "undefined") return bpm ? 42 : master ? 16.5 : 19;
   if (
     window.matchMedia(
       "(orientation: landscape) and (min-height: 501px) and (min-width: 700px)"
     ).matches
   ) {
-    return bpm ? 48 : master ? 24 : 28;
+    return bpm ? 48 : master ? 20.5 : 24;
   }
   if (
     window.matchMedia("(orientation: landscape) and (max-height: 380px)")
       .matches
   ) {
-    return bpm ? 27 : master ? 15 : 18;
+    return bpm ? 27 : master ? 13 : 15;
   }
   if (
     window.matchMedia("(orientation: landscape) and (max-height: 500px)")
       .matches
   ) {
-    return bpm ? 31 : master ? 17 : 20;
+    return bpm ? 31 : master ? 13.5 : 16;
   }
-  return bpm ? 42 : master ? 20 : 23;
+  return bpm ? 42 : master ? 16.5 : 19;
 }
 
 function VerticalFader({ value, onChange, label, variant = "channel" }: FaderProps) {
@@ -2819,7 +2819,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · faders menores
+                Versão 2026.12.25 · faders bem menores
               </p>
             </div>
           </div>

@@ -3504,11 +3504,11 @@ input[type="checkbox"] {
 /* ---------- Mixer: linha da música em cima, faders baixos embaixo ----------
    Print do usuário: vermelho (cima) = linha da música sempre visível;
    verde (baixo) = banco de canais com faders mais curtos.
-   Retrato 412x915: painel ~735px -> linha ~465px, canais ~260px.
-   Paisagem 915x412: painel ~283px -> linha ~122px, canais ~155px.
-   Paisagem 800x360: painel ~255px -> linha ~92px, canais ~157px.
-   (Usuário pediu master/faders ainda menores; a altura que sobrou
-   foi para a linha da música.) */
+   Retrato 412x915: painel ~735px -> linha ~525px, canais ~200px.
+   Paisagem 915x412: painel ~283px -> linha ~147px, canais ~130px.
+   Paisagem 800x360: painel ~255px -> linha ~112px, canais ~123px.
+   (Usuário pediu master/faders ainda menores de novo; a altura
+   que sobrou foi para a linha da música.) */
 .panel-mixer { gap: 6px; }
 .mixer-songline {
   flex: 1 1 0;
@@ -3583,8 +3583,8 @@ input[type="checkbox"] {
 .mixer-songline-empty p { margin: 0; max-width: 420px; line-height: 1.45; }
 .mixer-songline-empty .empty-mixer-bars { height: 52px; flex: none; }
 .channel-bank {
-  flex: 0 0 35%;
-  min-height: 248px;
+  flex: 0 0 27.5%;
+  min-height: 196px;
 }
 .mixer-bank-hint {
   flex: 1;
@@ -3600,25 +3600,26 @@ input[type="checkbox"] {
   line-height: 1.45;
 }
 /* Caps do mixer mais baixos (BPM mantém o tamanho antigo). */
-.channel-bank .fader-thumb { width: 34px; height: 46px; }
-.app-shell { --master-cap-short: 27px; --master-cap-long: 40px; }
-.channel-strip { gap: 3px; padding: 5px; }
-.scribble { min-height: 32px; }
-.channel-bank .pan { height: 30px; }
-.channel-bank .pan-thumb { height: 26px; }
+.channel-bank .fader-thumb { width: 30px; height: 38px; }
+.app-shell { --master-cap-short: 24px; --master-cap-long: 33px; }
+.channel-strip { gap: 2px; padding: 4px; }
+.scribble { min-height: 28px; }
+.channel-bank .pan { height: 24px; }
+.channel-bank .pan-thumb { height: 21px; }
 .channel-bank .pan-labels { display: none; }
-.channel-bank .master-spacer { height: 30px; }
-.channel-bank .toggle-btn { min-height: 34px; }
+.channel-bank .master-spacer { height: 24px; }
+.channel-bank .channel-meta { display: none; }
+.channel-bank .toggle-btn { min-height: 28px; }
 .channel-fader-row { min-height: 0; }
 
 @media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
-  .mixer-songline { flex: 0 0 190px; min-height: 0; }
+  .mixer-songline { flex: 0 0 230px; min-height: 0; }
   .channel-bank { flex: 1 1 0; min-height: 0; }
-  .channel-bank .fader-thumb { width: 40px; height: 56px; }
-  .app-shell { --master-cap-short: 32px; --master-cap-long: 48px; }
+  .channel-bank .fader-thumb { width: 36px; height: 48px; }
+  .app-shell { --master-cap-short: 29px; --master-cap-long: 41px; }
 }
 @media (orientation: landscape) and (max-height: 500px) {
-  .mixer-songline { flex: 0 0 122px; min-height: 0; padding: 6px 8px; gap: 3px; }
+  .mixer-songline { flex: 0 0 147px; min-height: 0; padding: 6px 8px; gap: 3px; }
   .mixer-songline-head { font-size: calc(11px * var(--font-scale)); }
   .mixer-songline-wave { min-height: 0; }
   .mixer-songline-empty { flex-direction: row; gap: 12px; text-align: left; }
@@ -3626,25 +3627,26 @@ input[type="checkbox"] {
   .mixer-songline-empty h2 { font-size: calc(17px * var(--font-scale)); white-space: nowrap; }
   .mixer-songline-empty p { font-size: calc(12px * var(--font-scale)); }
   .channel-bank { flex: 1 1 0; min-height: 0; }
-  .channel-strip > .channel-fader-row { min-height: 54px; }
-  .channel-bank .fader-thumb { width: 30px; height: 40px; }
-  .app-shell { --master-cap-short: 24px; --master-cap-long: 34px; }
-  .channel-bank .scribble { min-height: 22px; height: 22px; padding: 0 2px; }
+  .channel-strip > .channel-fader-row { min-height: 40px; }
+  .channel-bank .fader-thumb { width: 26px; height: 32px; }
+  .app-shell { --master-cap-short: 21px; --master-cap-long: 27px; }
+  .channel-bank .scribble { min-height: 20px; height: 20px; padding: 0 2px; }
   .channel-bank .channel-color-btn,
   .channel-bank .channel-remove { min-height: 0; height: 20px; }
   .channel-bank .channel-meta { display: none; }
   .channel-strip { gap: 2px; padding: 3px; }
-  .channel-bank .pan { height: 18px; min-height: 0; }
-  .channel-bank .pan-thumb { height: 16px; }
+  .channel-bank .pan { height: 16px; min-height: 0; }
+  .channel-bank .pan-thumb { height: 14px; }
   .channel-bank .pan-labels { display: none; }
-  .channel-bank .master-spacer { height: 18px; }
-  .channel-bank .toggle-btn { min-height: 20px; height: 20px; padding: 0 1px; }
+  .channel-bank .master-spacer { height: 16px; }
+  .channel-bank .toggle-btn { min-height: 18px; height: 18px; padding: 0 1px; }
+  .channel-bank .channel-value { font-size: calc(10px * var(--font-scale)); line-height: 1.1; }
 }
 @media (orientation: landscape) and (max-height: 380px) {
-  .mixer-songline { flex-basis: 92px; }
-  .channel-strip > .channel-fader-row { min-height: 46px; }
-  .channel-bank .fader-thumb { width: 28px; height: 36px; }
-  .app-shell { --master-cap-short: 22px; --master-cap-long: 30px; }
+  .mixer-songline { flex-basis: 112px; }
+  .channel-strip > .channel-fader-row { min-height: 36px; }
+  .channel-bank .fader-thumb { width: 25px; height: 30px; }
+  .app-shell { --master-cap-short: 20px; --master-cap-long: 26px; }
   .mixer-songline-empty p { display: none; }
 }
 /* Ajustes finos da foto: master menor que canais, escala sem amontoar
@@ -3658,5 +3660,5 @@ input[type="checkbox"] {
 .channel-bank .fader-scale-mark:nth-child(5) { display: none; }
 .mixer-songline-wave .waveform-bars { inset: 12% 8px; }
 @media (orientation: portrait) {
-  .channel-bank { flex-basis: 35%; min-height: 248px; }
+  .channel-bank { flex-basis: 27.5%; min-height: 196px; }
 }

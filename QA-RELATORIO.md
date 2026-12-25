@@ -655,3 +655,20 @@ Defeito visto e corrigido na foto: em paisagem o valor do canal ficava
 abaixo do banco; blocos secundários compactados (plaquinha 22px, pan
 18px sem rótulos, botões 20px) e valor inteiro dentro do banco nos
 três viewports. Curso do cap (capHalf) sincronizado no JS; BPM intacto.
+
+## Faders bem menores (2026.12.25)
+
+Usuário: “Tem como diminuir mais?”. Nova redução visível do banco de
+canais e dos caps, com a altura liberada para a linha da música.
+Antes/depois medidos em foto com 4 faixas: retrato 412×915 banco
+253→199px, cap canal 34×46→30×38, master 27×40→24×33, linha
+465→519px; paisagem 915×412 banco 155→130px, caps 30×40→26×32,
+master 24×34→21×27, linha 122→147px; paisagem 800×360 banco
+143→123px, caps 28×36→25×30, master 22×30→20×26, linha 92→112px;
+iPad deitado linha 190→230px, caps 40×56→36×48, master 32×48→29×41.
+Blocos secundários compactados (plaquinha/pan/botões menores, L/R
+oculto no retrato) e defeito corrigido na foto: valor do canal
+cortava 1–4px em paisagem; após compactar, valor inteiro dentro do
+banco nos três viewports (fundos 829/838, 355/359 e 303/307px).
+Curso do cap (capHalf) sincronizado no JS; fader de BPM intacto.
+Selo: “Versão 2026.12.25 · faders bem menores”.

@@ -90,12 +90,13 @@ não os arquivos WAV). O MASTER continua na cor do sistema.
 
 Na aba **MIXER**, a parte de cima mostra sempre a **linha da música**: forma de onda combinada real das faixas, playhead, marcadores/seções, região A/B e toque/arrasto para buscar a posição. Embaixo fica o banco de canais com faders mais baixos e o MASTER menor à direita. A aba **LINHA DO TEMPO** continua com as ferramentas completas de seções, marcadores e repetição A/B.
 
-## Faders menores no mixer (2026.12.25)
+## Faders bem menores no mixer (2026.12.25)
 
-A pedido do Eduardo, MASTER e faders ficaram ainda menores e a linha da
-música (em cima) ganhou a altura que sobrou. Medidas: retrato banco de
-canais ~253px com caps 34×46px (master 27×40px) e linha ~465px;
-paisagem 915×412 banco ~155px, caps 30×40px (master 24×34px), linha
-122px; paisagem 800×360 banco ~143px, caps 28×36px (master 22×30px),
-linha 92px; iPad deitado linha 190px, caps 40×56px (master 32×48px).
-O fader de BPM não mudou. Selo: “Versão 2026.12.25 · faders menores”.
+A pedido do Eduardo (“Tem como diminuir mais?”), MASTER e faders ficaram
+ainda menores e a linha da música (em cima) ganhou a altura que sobrou.
+Medidas: retrato 412×915 banco de canais 199px com caps 30×38px
+(master 24×33px) e linha 519px; paisagem 915×412 banco 130px, caps
+26×32px (master 21×27px), linha 147px; paisagem 800×360 banco 123px,
+caps 25×30px (master 20×26px), linha 112px; iPad deitado linha 230px,
+caps 36×48px (master 29×41px). O fader de BPM não mudou.
+Selo: “Versão 2026.12.25 · faders bem menores”.
