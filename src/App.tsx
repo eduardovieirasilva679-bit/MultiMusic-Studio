@@ -18,7 +18,11 @@ import {
   tapTempoBpm,
 } from "./lib/tempo";
 import { detectSections } from "./lib/sectionDetection";
-import { clampSemitones, transformChannelsAsync } from "./lib/timeStretch";
+import {
+  clampSemitones,
+  PREVIEW_TRANSFORM_OPTIONS,
+  transformChannelsAsync,
+} from "./lib/timeStretch";
 import {
   dbToFaderPosition,
   faderToVolume,
@@ -131,6 +135,8 @@ type Playback = {
   rate: number;
   /** Chave da transformação (andamento+tom) usada nesta reprodução. */
   transformKey: string;
+  /** false = tocando a prévia rápida desacoplada, qualidade ainda gerando. */
+  transformQuality: boolean;
   originalBpm: number;
   beatsPerBar: number;
   subdivision: number;
@@ -1003,6 +1009,7 @@ export default function App() {
     total: number;
     percent: number;
     waiting: boolean;
+    stage: "preview" | "quality";
   } | null>(null);
   // Transformação que está REALMENTE aplicada ao som (buffers prontos).
   // Enquanto a nova gera, o transporte continua mostrando esta.
@@ -1010,7 +1017,13 @@ export default function App() {
     key: string;
     bpm: number;
     semitones: number;
-  }>({ key: "1.0000|0", bpm: initialTempo.originalBpm, semitones: 0 });
+    quality: boolean;
+  }>({
+    key: "1.0000|0",
+    bpm: initialTempo.originalBpm,
+    semitones: 0,
+    quality: true,
+  });
   const [beatsPerBar, setBeatsPerBar] = useState(initialTempo.beatsPerBar);
   const [subdivision, setSubdivision] = useState(initialTempo.subdivision);
   const [clickEnabled, setClickEnabled] = useState(initialTempo.clickEnabled);
@@ -1029,7 +1042,7 @@ export default function App() {
   // Cache da transformação atual (andamento/tom), uma versão por faixa:
   // a anterior é descartada ao trocar, para não acumular memória.
   const stretchedBuffers = useRef<
-    Map<string, { key: string; buffer: AudioBuffer }>
+    Map<string, { key: string; buffer: AudioBuffer; quality: boolean }>
   >(new Map());
   const stretchGeneration = useRef(0);
   const pendingPlay = useRef<{ startAt: number; reason?: string } | null>(null);
@@ -2701,11 +2714,19 @@ export default function App() {
     }
   };
 
+  // Pronto para ouvir = prévia rápida desacoplada OU qualidade, nas duas
+  // o efeito já é só BPM ou só tom. Nunca existe caminho acoplado.
   const isTransformReady = (): boolean =>
     !needsTransform ||
     tracks.every(
       (track) => stretchedBuffers.current.get(track.id)?.key === transformKey
     );
+  const isTransformQualityReady = (): boolean =>
+    !needsTransform ||
+    tracks.every((track) => {
+      const entry = stretchedBuffers.current.get(track.id);
+      return entry?.key === transformKey && entry.quality;
+    });
 
   const playAudio = async (
     startOverride?: number,
@@ -2753,14 +2774,20 @@ export default function App() {
       ? program.totalElapsed
       : Math.max(0, longest - startAt);
 
-    // Híbrido robusto: se os buffers ajustados (tom preservado) ainda
-    // não estão prontos, toca JÁ com playbackRate (andamento e tom
-    // mudam na hora, de forma audível) enquanto a geração roda em
-    // segundo plano; ao concluir, troca para o buffer ajustado na
-    // posição atual. Nunca fica "não muda nada" em silêncio, mesmo
-    // com muitas faixas longas ou se a geração falhar.
+    // Sem caminho acoplado: playbackRate muda velocidade E tom juntos,
+    // então ele nunca é o que o usuário ouve. Se a prévia desacoplada
+    // ainda não ficou pronta, o play aguarda com feedback claro (e, se
+    // já estava tocando, o som anterior continua até a troca).
     const transformReady = !needsTransform || isTransformReady();
-    const usingFallback = needsTransform && !transformReady;
+    if (!transformReady) {
+      pendingPlay.current = { startAt, reason };
+      showStatus(
+        "info",
+        "Ajustando as faixas com BPM e tom independentes… o play começa assim que ficar pronto, sem mudar o que não deve mudar."
+      );
+      return;
+    }
+    const transformQuality = isTransformQualityReady();
 
     const context = getAudioContext();
     try {
@@ -2817,16 +2844,14 @@ export default function App() {
 
       const sources: AudioBufferSourceNode[] = [];
       if (startAt < track.duration) {
-        // Buffer ajustado: playbackRate 1 (tom preservado) e posições
-        // musicais divididas pela taxa. Fallback imediato: buffer
-        // original com playbackRate = taxa x fator de tom, posições
-        // musicais diretas — mudança audível na hora.
-        const pitchFactor = Math.pow(2, effectiveSemitones / 12);
-        const posDivisor = usingFallback ? 1 : rate;
+        // Buffer já transformado (prévia ou qualidade): playbackRate
+        // sempre 1 e posições musicais divididas pela taxa do BPM.
+        // O tom já vem no buffer; nada acopla velocidade e tom aqui.
+        const posDivisor = rate;
         const makeSource = () => {
           const source = context.createBufferSource();
           source.buffer = buffer;
-          source.playbackRate.value = usingFallback ? rate * pitchFactor : 1;
+          source.playbackRate.value = 1;
           source.connect(planGain);
           sources.push(source);
           return source;
@@ -2913,7 +2938,8 @@ export default function App() {
       longest,
       configKey: repeatConfigKey(),
       rate,
-      transformKey: usingFallback ? `fallback:${transformKey}` : transformKey,
+      transformKey,
+      transformQuality,
       originalBpm,
       beatsPerBar,
       subdivision,
@@ -2927,12 +2953,10 @@ export default function App() {
     setPaused(false);
     showStatus(
       "info",
-      usingFallback
-        ? "Aplicando já no som (andamento/tom novos) enquanto ajusto as faixas com qualidade…"
-        : reason ??
-          (startAt > 0
-            ? `Reproduzindo a partir de ${formatTime(startAt)}.`
-            : "Reproduzindo...")
+      reason ??
+        (startAt > 0
+          ? `Reproduzindo a partir de ${formatTime(startAt)}.`
+          : "Reproduzindo...")
     );
   };
 
@@ -3001,11 +3025,14 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repeatKeyNow, playing]);
 
-  /* Geração dos buffers ajustados (andamento sem mudar o tom e/ou tom
-     sem mudar o andamento), em segundo plano e em pedaços. Mudar o
-     valor de novo cancela a geração anterior: a última razão vence.
-     Ao concluir: se havia play aguardando, toca; se estava tocando com
-     a transformação anterior, continua da posição musical atual. */
+  /* Geração dos buffers ajustados em dois estágios, sempre desacoplados:
+     1) prévia rápida (OLA sem busca) — só BPM muda a velocidade, só tom
+        muda os acordes, desde o primeiro instante em que o efeito entra;
+     2) qualidade (WSOLA) em segundo plano, trocando na posição atual.
+     Enquanto a prévia não fica pronta, o som anterior continua (nunca um
+     playbackRate acoplado). Mudar o valor de novo cancela a geração
+     anterior: a última escolha vence. Desmarcar um quadrado gera a nova
+     combinação sem aquele efeito, mantendo o outro. */
   const playingRef = useRef(playing);
   playingRef.current = playing;
   const tracksRef = useRef(tracks);
@@ -3013,24 +3040,48 @@ export default function App() {
   // Só importação/remoção reinicia a geração; volume/pan/nome, não.
   const trackIdsKey = tracks.map((t) => t.id).join(",");
   useEffect(() => {
+    const restartIfPlaying = (reason: string) => {
+      if (playingRef.current && playback.current) {
+        const pos = currentVisualPosition();
+        void playAudioRef.current(pos, reason);
+      }
+    };
     if (!needsTransform || tracks.length === 0) {
       setStretching(null);
       setStretchError(null);
       if (!needsTransform) {
         setAppliedTransform((prev) =>
-          prev.key === transformKey
+          prev.key === transformKey && prev.quality
             ? prev
-            : { key: transformKey, bpm: currentEffectiveBpm, semitones: effectiveSemitones }
+            : {
+                key: transformKey,
+                bpm: currentEffectiveBpm,
+                semitones: effectiveSemitones,
+                quality: true,
+              }
         );
+        // Desmarcou os dois durante o play: volta ao original na hora.
+        if (
+          playingRef.current &&
+          playback.current &&
+          playback.current.transformKey !== transformKey
+        ) {
+          restartIfPlaying("Alterações de BPM e tom desligadas — som original.");
+        }
       }
       return;
     }
-    if (isTransformReady()) {
+    if (isTransformQualityReady()) {
       setStretching(null);
       setAppliedTransform((prev) =>
-        prev.key === transformKey
+        prev.key === transformKey && prev.quality
           ? prev
-          : { key: transformKey, bpm: currentEffectiveBpm, semitones: effectiveSemitones }
+          : {
+              key: transformKey,
+              bpm: currentEffectiveBpm,
+              semitones: effectiveSemitones,
+              quality: true,
+            }
       );
       return;
     }
@@ -3040,126 +3091,170 @@ export default function App() {
     const semitonesNow = effectiveSemitones;
     const bpmNow = currentEffectiveBpm;
     const trackSnapshot = tracksRef.current;
-    // Debounce: só gera quando o usuário parar de mexer (~800 ms).
-    // Arrastar o fader ou tocar +5 várias vezes NÃO reinicia a geração
-    // a cada passo — gera uma única vez, para o valor final. Sem isso,
-    // em faixas longas/muitas no celular a geração nunca terminava e o
-    // som continuava o original.
     setStretchError(null);
-    setStretching({ done: 0, total: trackSnapshot.length, percent: 0, waiting: true });
-    // Mudou durante o play e ainda não está pronto: reinicia JÁ em
-    // fallback audível da posição atual, sem esperar a geração.
-    if (
-      playingRef.current &&
-      playback.current &&
-      playback.current.transformKey !== key &&
-      playback.current.transformKey !== `fallback:${key}`
-    ) {
-      const pos = currentVisualPosition();
-      void playAudioRef.current(pos);
-    }
-    const timer = setTimeout(() => {
-      void (async () => {
-       try {
-        const context = getAudioContext();
-        const missing = trackSnapshot.filter(
-          (track) => stretchedBuffers.current.get(track.id)?.key !== key
+    setStretching({
+      done: 0,
+      total: trackSnapshot.length,
+      percent: 0,
+      waiting: true,
+      stage: "preview",
+    });
+
+    const generateStage = async (
+      stage: "preview" | "quality"
+    ): Promise<boolean> => {
+      const context = getAudioContext();
+      const missing = trackSnapshot.filter((track) => {
+        const entry = stretchedBuffers.current.get(track.id);
+        return stage === "preview"
+          ? entry?.key !== key
+          : entry?.key !== key || !entry.quality;
+      });
+      let done = trackSnapshot.length - missing.length;
+      setStretching({
+        done,
+        total: trackSnapshot.length,
+        percent: Math.round((done / trackSnapshot.length) * 100),
+        waiting: false,
+        stage,
+      });
+      for (const track of missing) {
+        if (stretchGeneration.current !== generation) return false;
+        const original = buffers.current.get(track.id);
+        if (!original) continue;
+        const channels = Array.from(
+          { length: original.numberOfChannels },
+          (_, ch) => original.getChannelData(ch)
         );
-        let done = trackSnapshot.length - missing.length;
+        const doneAtStart = done;
+        const transformed = await transformChannelsAsync(
+          channels,
+          { durationRatio: 1 / rate, semitones: semitonesNow },
+          {
+            options:
+              stage === "preview" ? PREVIEW_TRANSFORM_OPTIONS : undefined,
+            isCancelled: () => stretchGeneration.current !== generation,
+            onProgress: (fraction) => {
+              if (stretchGeneration.current !== generation) return;
+              setStretching({
+                done: doneAtStart,
+                total: trackSnapshot.length,
+                percent: Math.min(
+                  99,
+                  Math.round(
+                    ((doneAtStart + fraction) / trackSnapshot.length) * 100
+                  )
+                ),
+                waiting: false,
+                stage,
+              });
+            },
+          }
+        );
+        if (!transformed || stretchGeneration.current !== generation) {
+          return false;
+        }
+        const length = transformed[0]?.length ?? 0;
+        if (length === 0) continue;
+        const buffer = context.createBuffer(
+          transformed.length,
+          length,
+          original.sampleRate
+        );
+        transformed.forEach((data, ch) => buffer.copyToChannel(data, ch));
+        stretchedBuffers.current.set(track.id, {
+          key,
+          buffer,
+          quality: stage === "quality",
+        });
+        done += 1;
         setStretching({
           done,
           total: trackSnapshot.length,
           percent: Math.round((done / trackSnapshot.length) * 100),
           waiting: false,
+          stage,
         });
-        for (const track of missing) {
-          if (stretchGeneration.current !== generation) return;
-          const original = buffers.current.get(track.id);
-          if (!original) continue;
-          const channels = Array.from(
-            { length: original.numberOfChannels },
-            (_, ch) => original.getChannelData(ch)
-          );
-          const doneAtStart = done;
-          const transformed = await transformChannelsAsync(
-            channels,
-            { durationRatio: 1 / rate, semitones: semitonesNow },
-            {
-              isCancelled: () => stretchGeneration.current !== generation,
-              onProgress: (fraction) => {
-                if (stretchGeneration.current !== generation) return;
-                setStretching({
-                  done: doneAtStart,
-                  total: trackSnapshot.length,
-                  percent: Math.min(
-                    99,
-                    Math.round(((doneAtStart + fraction) / trackSnapshot.length) * 100)
-                  ),
-                  waiting: false,
-                });
-              },
+      }
+      return stretchGeneration.current === generation;
+    };
+
+    // Debounce curto: gera uma vez para o valor final, sem esperar tanto
+    // que pareça que nada mudou.
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          if (!isTransformReady()) {
+            if (!(await generateStage("preview"))) return;
+            setAppliedTransform({
+              key,
+              bpm: bpmNow,
+              semitones: semitonesNow,
+              quality: false,
+            });
+            const pending = pendingPlay.current;
+            pendingPlay.current = null;
+            if (pending) {
+              void playAudioRef.current(pending.startAt, pending.reason);
+            } else if (
+              playingRef.current &&
+              playback.current &&
+              playback.current.transformKey !== key
+            ) {
+              restartIfPlaying(
+                "BPM e tom independentes aplicados — refinando a qualidade em segundo plano."
+              );
             }
-          );
-          if (!transformed || stretchGeneration.current !== generation) return;
-          const length = transformed[0]?.length ?? 0;
-          if (length === 0) continue;
-          const buffer = context.createBuffer(
-            transformed.length,
-            length,
-            original.sampleRate
-          );
-          transformed.forEach((data, ch) => buffer.copyToChannel(data, ch));
-          stretchedBuffers.current.set(track.id, { key, buffer });
-          done += 1;
-          setStretching({
-            done,
-            total: trackSnapshot.length,
-            percent: Math.round((done / trackSnapshot.length) * 100),
-            waiting: false,
+          }
+          if (!(await generateStage("quality"))) return;
+          setStretching(null);
+          setAppliedTransform({
+            key,
+            bpm: bpmNow,
+            semitones: semitonesNow,
+            quality: true,
           });
-        }
-        if (stretchGeneration.current !== generation) return;
-        setStretching(null);
-        setAppliedTransform({ key, bpm: bpmNow, semitones: semitonesNow });
-        const pending = pendingPlay.current;
-        pendingPlay.current = null;
-        if (pending) {
-          void playAudioRef.current(pending.startAt, pending.reason);
-        } else if (
-          playingRef.current &&
-          playback.current &&
-          playback.current.transformKey !== key
-        ) {
-          // Troca garantida durante o play, da posição musical atual.
-          const pos = currentVisualPosition();
-          void playAudioRef.current(
-            pos,
-            `Andamento/tom ajustados e aplicados — continuando de ${formatTime(pos)}.`
+          const pending = pendingPlay.current;
+          pendingPlay.current = null;
+          if (pending) {
+            void playAudioRef.current(pending.startAt, pending.reason);
+          } else if (
+            playingRef.current &&
+            playback.current &&
+            (playback.current.transformKey !== key ||
+              !playback.current.transformQuality)
+          ) {
+            restartIfPlaying(
+              "Ajuste com qualidade aplicado: BPM só na velocidade, tom só nos acordes."
+            );
+          } else {
+            showStatus(
+              "success",
+              "Faixas ajustadas com qualidade: BPM só na velocidade, tom só nos acordes."
+            );
+          }
+        } catch (error) {
+          if (stretchGeneration.current !== generation) return;
+          setStretching(null);
+          const message =
+            error instanceof Error ? error.message : "erro desconhecido";
+          const previewReady = trackSnapshot.every(
+            (track) => stretchedBuffers.current.get(track.id)?.key === key
           );
-        } else {
+          setStretchError(
+            previewReady
+              ? `Não consegui refinar a qualidade (${message}). O som continua desacoplado na prévia rápida: BPM só na velocidade e tom só nos acordes.`
+              : `Não consegui gerar o ajuste (${message}). Mantive o som anterior, sem acoplar BPM e tom. Tente com menos faixas ou feche outros aplicativos.`
+          );
           showStatus(
-            "success",
-            "Faixas ajustadas e aplicadas: andamento e tom como você escolheu."
+            "error",
+            previewReady
+              ? "Qualidade falhou; mantive a prévia desacoplada. Veja o aviso em TEMPO/TOM."
+              : "Ajuste falhou; mantive o som anterior. Veja o aviso em TEMPO/TOM."
           );
         }
-       } catch (error) {
-        if (stretchGeneration.current !== generation) return;
-        setStretching(null);
-        const message =
-          error instanceof Error ? error.message : "erro desconhecido";
-        setStretchError(
-          `Não consegui gerar o ajuste com qualidade (${message}). ` +
-            "O som continua com a alteração aplicada de forma imediata " +
-            "(o tom acompanha o BPM até o ajuste ficar pronto). " +
-            "Tente com menos faixas ou feche outros aplicativos."
-        );
-        showStatus(
-          "error",
-          "Ajuste com qualidade falhou; mantive a alteração audível imediata. Veja o aviso em TEMPO/TOM."
-        );
-       }
       })();
-    }, 800);
+    }, 300);
     return () => {
       clearTimeout(timer);
       stretchGeneration.current += 1;
@@ -4719,7 +4814,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · várias repetições programadas
+                Versão 2026.12.25 · BPM e tom independentes
               </p>
             </div>
           </div>
@@ -5950,12 +6045,14 @@ export default function App() {
                   {effectiveSemitones} semitom(ns) · Quadrado tom:{" "}
                   {pitchChangeEnabled ? "MARCADO" : "desmarcado"} · Estado:{" "}
                   {stretchError
-                    ? "ERRO no ajuste com qualidade (alteração imediata ativa)"
-                    : stretching
-                      ? `AJUSTANDO ${stretching.percent}% — som novo já aplicado de forma imediata`
-                      : needsTransform
-                        ? "APLICADO com qualidade"
-                        : "original, sem alteração"}{" "}
+                    ? "ERRO no ajuste (sem acoplar BPM e tom)"
+                    : transformPending
+                      ? `AJUSTANDO ${stretching?.percent ?? 0}% — som anterior até a prévia desacoplada ficar pronta`
+                      : stretching?.stage === "quality"
+                        ? `APLICADO desacoplado, refinando qualidade ${stretching.percent}%`
+                        : needsTransform
+                          ? "APLICADO com qualidade — BPM só na velocidade, tom só nos acordes"
+                          : "original, sem alteração"}{" "}
                   · Faixas: {tracks.length}
                 </p>
                 {stretchError && (
@@ -6036,8 +6133,10 @@ export default function App() {
                 {stretching && (
                   <div className="alert-box alert-warning" role="status">
                     {stretching.waiting
-                      ? "Você mexeu no valor — o ajuste começa assim que parar de mexer, para gerar uma vez só no valor final."
-                      : `Ajustando as faixas… ${stretching.percent}% (${stretching.done}/${stretching.total} pronta(s)). O som novo entra sozinho quando terminar, mesmo durante o play — não precisa parar e dar play de novo.`}
+                      ? "Você mexeu no valor — o ajuste começa assim que parar de mexer, para gerar uma vez só no valor final. Até ficar pronto, o som anterior continua, sem acoplar BPM e tom."
+                      : stretching.stage === "preview"
+                        ? `Ajustando as faixas… ${stretching.percent}% (${stretching.done}/${stretching.total} pronta(s)). Quando a prévia ficar pronta, o som novo entra sozinho já desacoplado: BPM só na velocidade, tom só nos acordes.`
+                        : `Som novo já valendo desacoplado. Refinando a qualidade em segundo plano… ${stretching.percent}% (${stretching.done}/${stretching.total} pronta(s)).`}
                   </div>
                 )}
                 {!stretching && bpmChangeEnabled && targetBpm !== originalBpm && !transformPending && tracks.length > 0 && (

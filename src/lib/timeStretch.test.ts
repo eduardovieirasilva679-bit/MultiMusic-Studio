@@ -170,3 +170,138 @@ describe("transformação combinada andamento + tom", () => {
     expect(peak(out)).toBeLessThanOrEqual(1.0001);
   });
 });
+
+import {
+  PREVIEW_TRANSFORM_OPTIONS,
+  transformChannels as transformForMeasure,
+} from "./timeStretch";
+
+/** Cliques isolados a cada 0,5 s (120 BPM) para medir o ritmo. */
+function clicksOnly(seconds: number): Float32Array {
+  const out = new Float32Array(Math.round(SAMPLE_RATE * seconds));
+  for (let t = 0.25; t < seconds; t += 0.5) {
+    const at = Math.round(t * SAMPLE_RATE);
+    for (let i = 0; i < 300 && at + i < out.length; i++) {
+      out[at + i] += 0.9 * Math.exp(-i / 50);
+    }
+  }
+  return out;
+}
+
+/** Intervalo mediano entre cliques detectados (ritmo resultante). */
+function clickInterval(samples: Float32Array): number {
+  const peaks: number[] = [];
+  let lastPeak = -SAMPLE_RATE;
+  for (let i = 1; i < samples.length - 1; i++) {
+    if (
+      samples[i] > 0.35 &&
+      samples[i] >= samples[i - 1] &&
+      samples[i] >= samples[i + 1] &&
+      i - lastPeak > SAMPLE_RATE * 0.15
+    ) {
+      peaks.push(i);
+      lastPeak = i;
+    }
+  }
+  const intervals: number[] = [];
+  for (let i = 1; i < peaks.length; i++) {
+    intervals.push((peaks[i] - peaks[i - 1]) / SAMPLE_RATE);
+  }
+  intervals.sort((a, b) => a - b);
+  return intervals[Math.floor(intervals.length / 2)];
+}
+
+/** Pico espectral por Goertzel (robusto à modulação da prévia OLA). */
+function spectralPeak(samples: Float32Array): number {
+  const start = Math.floor(samples.length * 0.25);
+  const segment = samples.subarray(start, Math.floor(samples.length * 0.75));
+  let bestFreq = 0;
+  let bestPower = -1;
+  for (let f = 80; f <= 600; f += 1) {
+    const w = (2 * Math.PI * f) / SAMPLE_RATE;
+    const coeff = 2 * Math.cos(w);
+    let s1 = 0;
+    let s2 = 0;
+    for (let i = 0; i < segment.length; i++) {
+      const s0 = segment[i] + coeff * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+    const power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+    if (power > bestPower) {
+      bestPower = power;
+      bestFreq = f;
+    }
+  }
+  return bestFreq;
+}
+
+describe("BPM e tom desacoplados — medição nos quatro estados", () => {
+  const input = sine(220, 8, 0.5);
+  const clicks = clicksOnly(8);
+  const cases = [
+    {
+      name: "nenhum",
+      request: { durationRatio: 1, semitones: 0 },
+      freq: 220,
+      seconds: 8,
+      interval: 0.5,
+    },
+    {
+      name: "só BPM 120→170",
+      request: { durationRatio: 120 / 170, semitones: 0 },
+      freq: 220,
+      seconds: 8 * (120 / 170),
+      interval: 0.5 * (120 / 170),
+    },
+    {
+      name: "só tom +5",
+      request: { durationRatio: 1, semitones: 5 },
+      freq: 220 * pitchFactorFor(5),
+      seconds: 8,
+      interval: 0.5,
+    },
+    {
+      name: "só tom −5",
+      request: { durationRatio: 1, semitones: -5 },
+      freq: 220 * pitchFactorFor(-5),
+      seconds: 8,
+      interval: 0.5,
+    },
+    {
+      name: "BPM 120→170 e tom +5",
+      request: { durationRatio: 120 / 170, semitones: 5 },
+      freq: 220 * pitchFactorFor(5),
+      seconds: 8 * (120 / 170),
+      interval: 0.5 * (120 / 170),
+    },
+  ];
+  for (const stage of [
+    { name: "prévia rápida (primeiro som ouvido)", options: PREVIEW_TRANSFORM_OPTIONS },
+    { name: "qualidade WSOLA (buffer final)", options: {} },
+  ]) {
+    for (const c of cases) {
+      it(`${stage.name}: ${c.name}`, () => {
+        const out = transformForMeasure([input], c.request, stage.options)[0];
+        const clickOut = transformForMeasure(
+          [clicks],
+          c.request,
+          stage.options
+        )[0];
+        const seconds = out.length / SAMPLE_RATE;
+        const freq = spectralPeak(out);
+        const interval = clickInterval(clickOut);
+        // eslint-disable-next-line no-console
+        console.log(
+          `[medição] ${stage.name} | ${c.name}: freq=${freq.toFixed(1)}Hz ` +
+            `(esperado ${c.freq.toFixed(1)}) duração=${seconds.toFixed(3)}s ` +
+            `(esperado ${c.seconds.toFixed(3)}) clique=${interval.toFixed(3)}s ` +
+            `(esperado ${c.interval.toFixed(3)})`
+        );
+        expect(Math.abs(seconds - c.seconds)).toBeLessThan(0.02);
+        expect(Math.abs(freq - c.freq) / c.freq).toBeLessThan(0.04);
+        expect(Math.abs(interval - c.interval)).toBeLessThan(0.03);
+      });
+    }
+  }
+});

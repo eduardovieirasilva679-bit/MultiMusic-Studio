@@ -867,3 +867,45 @@ por música da biblioteca); mudar durante o play reinicia da posição
 atual; faixas sintéticas curtas — confirmação final no aparelho do
 Eduardo com as faixas reais. Selo: “Versão 2026.12.25 · várias
 repetições programadas”.
+
+## BPM e tom acoplados no aparelho — causa raiz e correção (2026-12-25)
+
+- **Relato:** ao acionar o BPM o tom mudava junto, e ao acionar o tom a
+  velocidade mudava também.
+- **Causa raiz:** o híbrido anterior tocava, enquanto os buffers WSOLA
+  geravam, o buffer original com `playbackRate = taxa × fator de tom`.
+  `playbackRate` por natureza muda velocidade e tom juntos (efeito fita);
+  com faixas reais longas/muitas no celular, esse estágio durava o tempo
+  todo que ele ouvia — ou seja, na prática o efeito era o acoplado. O
+  buffer de qualidade estava correto, mas chegava tarde demais para ser
+  o que ele ouvia.
+- **Correção:** o caminho acoplado foi removido por completo
+  (`source.playbackRate` sempre 1). Agora são dois estágios, ambos
+  desacoplados: (1) prévia rápida (janela 4096, salto 2048, busca de
+  similaridade limitada a 128) — só BPM muda a velocidade, só tom muda os
+  acordes, desde o primeiro instante em que o efeito entra; (2) qualidade
+  WSOLA em segundo plano, trocando na posição atual. Enquanto a prévia
+  não fica pronta, o som anterior continua com diagnóstico "AJUSTANDO %";
+  play com ajuste pendente aguarda com aviso. Desmarcar um quadrado gera a
+  combinação sem aquele efeito, mantendo o outro; desmarcar os dois volta
+  ao original na hora. Debounce caiu para 300 ms e a geração cede a thread
+  por orçamento de tempo (12 ms), não a cada bloco — milhares de timers a
+  menos no celular. Diagnóstico mostra o estado real, sem dizer
+  "qualidade" durante o ajuste.
+- **Prova medida** (senoide de 220 Hz para frequência por pico espectral +
+  cliques a cada 0,5 s para ritmo, 8 s; testes em `timeStretch.test.ts`):
+  prévia e qualidade, nos quatro estados — nenhum: 220 Hz, 8,000 s,
+  clique 0,500 s; só BPM 120→170: 220 Hz, 5,647 s, clique ~0,36 s; só tom
+  +5: 294 Hz (esperado 293,7), 8,000 s, clique ~0,50 s; só tom −5: 165 Hz
+  (esperado 164,8), 8,000 s, clique ~0,50 s; os dois: 294 Hz, 5,647 s,
+  clique ~0,35 s. Nota: OLA sem busca deslocava o pico espectral
+  (204/306/177 Hz) — por isso a prévia mantém busca limitada.
+- **Exercício no navegador local** (4 faixas sintéticas nomeadas, play
+  ligado, 412×915): marcar só BPM 120→170 (transporte 170 BPM, tom 0),
+  desmarcar, marcar só tom +5 (120 BPM · Tom +5), marcar os dois
+  (170 BPM · Tom +5), desmarcar só o tom (170 BPM, tom 0), desmarcar o BPM
+  (original). Diagnóstico acompanhou ajustando → aplicado desacoplado →
+  qualidade em cada troca.
+- **Limite honesto:** com muitas faixas longas, a prévia leva alguns
+  segundos (o som anterior continua e o diagnóstico mostra o %); a prova
+  final é o ouvido no aparelho com as faixas reais.

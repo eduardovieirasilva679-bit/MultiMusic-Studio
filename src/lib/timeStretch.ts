@@ -17,6 +17,18 @@
 export const MIN_DURATION_RATIO = 0.5;
 export const MAX_DURATION_RATIO = 2;
 
+/** Prévia rápida desacoplada: janela maior, salto maior e busca de
+ * similaridade limitada. Muda só a duração (ou só o tom, via
+ * compensação) desde o primeiro instante, com o pico espectral no tom
+ * certo; o WSOLA completo refina a qualidade depois, sem trocar o
+ * efeito. (OLA sem busca gerava bandas laterais que deslocavam o tom
+ * percebido — medido nos testes.) */
+export const PREVIEW_TRANSFORM_OPTIONS: TimeStretchOptions = {
+  windowSize: 4096,
+  synthesisHop: 2048,
+  searchTolerance: 128,
+};
+
 export interface TimeStretchOptions {
   /** Tamanho da janela de análise em amostras (padrão ~46 ms a 44,1 kHz). */
   windowSize?: number;
@@ -85,25 +97,27 @@ function* stretchFrames(
   const outputs = channels.map(() => new Float32Array(outputLength));
   const windowSum = new Float32Array(outputLength);
 
-  // Mistura mono só para a busca de similaridade.
-  const mono = new Float32Array(inputLength);
-  for (const ch of channels) {
-    for (let i = 0; i < inputLength; i++) mono[i] += sanitize(ch[i]);
-  }
-  if (channels.length > 1) {
-    for (let i = 0; i < inputLength; i++) mono[i] /= channels.length;
+  // Mistura mono só para a busca de similaridade (prévia sem busca não paga).
+  const mono = new Float32Array(tolerance > 0 ? inputLength : 0);
+  if (tolerance > 0) {
+    for (const ch of channels) {
+      for (let i = 0; i < inputLength; i++) mono[i] += sanitize(ch[i]);
+    }
+    if (channels.length > 1) {
+      for (let i = 0; i < inputLength; i++) mono[i] /= channels.length;
+    }
   }
   // Mistura mono da saída, mantida incrementalmente para comparar a
   // sobreposição já sintetizada com o trecho candidato da entrada.
-  const monoOut = new Float32Array(outputLength);
+  const monoOut = new Float32Array(tolerance > 0 ? outputLength : 0);
 
   // Trecho de correlação: parte da sobreposição basta para alinhar a fase
   // e mantém o custo baixo mesmo em faixas longas.
   const corrLength = Math.min(overlap, 64);
   // Energia da entrada por soma prefixada: a busca avalia só o produto
   // escalar, sem recalcular energias a cada candidato (faixas longas).
-  const monoEnergy = new Float64Array(inputLength + 1);
-  for (let i = 0; i < inputLength; i++) {
+  const monoEnergy = new Float64Array(tolerance > 0 ? inputLength + 1 : 0);
+  for (let i = 0; i < mono.length; i++) {
     monoEnergy[i + 1] = monoEnergy[i] + mono[i] * mono[i];
   }
 
@@ -182,9 +196,11 @@ function* stretchFrames(
       }
     }
     for (let i = 0; i < copyLength; i++) {
-      const srcIndex = inPos + i;
-      const sample = srcIndex < inputLength ? mono[srcIndex] : 0;
-      monoOut[outPos + i] += sample * window[i];
+      if (tolerance > 0) {
+        const srcIndex = inPos + i;
+        const sample = srcIndex < inputLength ? mono[srcIndex] : 0;
+        monoOut[outPos + i] += sample * window[i];
+      }
       windowSum[outPos + i] += window[i];
     }
 
@@ -251,11 +267,17 @@ export async function timeStretchChannelsAsync(
 ): Promise<Float32Array[] | null> {
   const gen = stretchFrames(channels, clampRatio(durationRatio), opts.options ?? {});
   let step = gen.next();
+  let lastYield = Date.now();
   while (!step.done) {
     if (opts.isCancelled?.()) return null;
     opts.onProgress?.(step.value as number);
-    // Cede a thread: interface continua respondendo durante o ajuste.
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    // Cede a thread por orçamento de tempo, não a cada bloco: ceder a
+    // cada ~2s de áudio gerava milhares de timers no celular e atrasava
+    // justamente a troca para o buffer desacoplado.
+    if (Date.now() - lastYield >= 12) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      lastYield = Date.now();
+    }
     if (opts.isCancelled?.()) return null;
     step = gen.next();
   }
@@ -374,10 +396,14 @@ export async function transformChannelsAsync(
   if (opts.isCancelled?.()) return null;
   const gen = stretchFrames(resampled, durationRatio * factor, opts.options ?? {});
   let step = gen.next();
+  let lastYield = Date.now();
   while (!step.done) {
     if (opts.isCancelled?.()) return null;
     opts.onProgress?.(step.value as number);
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (Date.now() - lastYield >= 12) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      lastYield = Date.now();
+    }
     if (opts.isCancelled?.()) return null;
     step = gen.next();
   }

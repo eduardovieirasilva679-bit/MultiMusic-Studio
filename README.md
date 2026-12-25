@@ -68,10 +68,12 @@ Ao mudar o BPM ou o tom com o quadrado marcado, o ajuste é gerado uma única ve
 ### Tempo e tom (referência: Audacity)
 
 Como nos efeitos "Alterar andamento" e "Alterar tom" do Audacity, mudar o
-BPM preserva o tom e mudar o tom (semitons) preserva o andamento. A
-alteração entra no som imediatamente e o ajuste com qualidade é gerado em
-segundo plano com progresso visível; o diagnóstico em TEMPO/TOM mostra
-BPM de → para, percentual, semitons e o estado aplicado/ajustando/erro.
+BPM muda só a velocidade e mudar o tom (semitons) muda só os acordes e a
+sonoridade — nunca um junto do outro. O ajuste é gerado em dois estágios
+desacoplados (prévia rápida e depois qualidade WSOLA), com progresso
+visível; enquanto a prévia não fica pronta, o som anterior continua. O
+diagnóstico em TEMPO/TOM mostra BPM de → para, percentual, semitons,
+quadrados e o estado real (ajustando/aplicado desacoplado/qualidade/erro).
 
 ### Cores do sistema e cor por faixa
 
