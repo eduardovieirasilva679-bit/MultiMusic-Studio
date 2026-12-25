@@ -162,6 +162,44 @@ function segmentsInWindow(
   return segments;
 }
 
+function programSegmentsInWindow(
+  program: ProgramClickSegment[],
+  fromElapsed: number,
+  toElapsed: number
+): Segment[] {
+  const segments: Segment[] = [];
+  for (const seg of program) {
+    if (!seg.infinite) {
+      if (seg.elapsedEnd < fromElapsed || seg.elapsedStart > toElapsed) continue;
+      segments.push({
+        fromElapsed: seg.elapsedStart,
+        toElapsed: seg.elapsedEnd,
+        fromPosition: seg.musicalStart,
+      });
+      continue;
+    }
+    const length = seg.musicalEnd - seg.musicalStart;
+    if (length <= 0) continue;
+    const firstCycle = Math.max(
+      0,
+      Math.floor((fromElapsed - seg.elapsedStart) / length)
+    );
+    const lastCycle = Math.max(
+      firstCycle,
+      Math.ceil((toElapsed - seg.elapsedStart) / length)
+    );
+    for (let cycle = firstCycle; cycle <= lastCycle; cycle++) {
+      const fromE = seg.elapsedStart + cycle * length;
+      segments.push({
+        fromElapsed: fromE,
+        toElapsed: fromE + length,
+        fromPosition: seg.musicalStart,
+      });
+    }
+  }
+  return segments;
+}
+
 /**
  * Cliques do metrônomo cujos instantes (em segundos musicais decorridos
  * desde o play) caem em (fromElapsed, toElapsed]. Inclui o instante 0
@@ -169,10 +207,20 @@ function segmentsInWindow(
  * A grade de tempos é definida pelo BPM original e pelo deslocamento;
  * a taxa de reprodução só muda quando cada clique soa no relógio real.
  */
+export interface ProgramClickSegment {
+  musicalStart: number;
+  musicalEnd: number;
+  elapsedStart: number;
+  elapsedEnd: number;
+  infinite?: boolean;
+}
+
 export function clickEventsInWindow(opts: {
   startAt: number;
   longest: number;
   loop: LoopConfig | null;
+  /** Programação de repetições (vários blocos); substitui o loop único. */
+  programSegments?: ProgramClickSegment[] | null;
   originalBpm: number;
   beatsPerBar: number;
   subdivision: number;
@@ -197,7 +245,9 @@ export function clickEventsInWindow(opts: {
   if (gridStep <= 0 || toElapsed < fromElapsed) return [];
 
   const events: ClickEvent[] = [];
-  const segments = segmentsInWindow(startAt, longest, loop, fromElapsed, toElapsed);
+  const segments = opts.programSegments
+    ? programSegmentsInWindow(opts.programSegments, fromElapsed, toElapsed)
+    : segmentsInWindow(startAt, longest, loop, fromElapsed, toElapsed);
   for (const segment of segments) {
     const segFromPos = segment.fromPosition;
     const segToPos = segFromPos + (segment.toElapsed - segment.fromElapsed);

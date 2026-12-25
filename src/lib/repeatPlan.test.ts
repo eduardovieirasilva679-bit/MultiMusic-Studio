@@ -1,5 +1,12 @@
 import {
+  MAX_REPEAT_BLOCKS,
   MAX_REPEAT_PASSES,
+  buildRepeatProgram,
+  overlappingBlocks,
+  programPhaseAtElapsed,
+  programPositionAtElapsed,
+  sortRepeatBlocks,
+  validateRepeatBlocks,
   clampPassCount,
   isTrackInPass,
   normalizePasses,
@@ -178,8 +185,8 @@ describe("linha do tempo das passagens", () => {
   });
 });
 
-describe("persistência", () => {
-  it("sanitiza valores fora do limite e lixo", () => {
+describe("persistência e migração do plano antigo", () => {
+  it("plano antigo de um bloco migra para a lista sem perder nada", () => {
     const plan = sanitizePersistedRepeatPlan({
       enabled: true,
       areaMode: "section",
@@ -190,16 +197,158 @@ describe("persistência", () => {
       patternLength: 99,
       passes: [["Teclado"], "lixo", []],
       finish: "stop",
+      selectedOnly: true,
     });
-    expect(plan.totalPasses).toBe("10");
-    expect(plan.patternLength).toBe(10);
-    expect(plan.passes[0]).toEqual(["teclado"]);
-    expect(plan.passes[1]).toBeNull();
-    expect(plan.passes[2]).toEqual([]);
+    expect(plan.blocks).toHaveLength(1);
+    expect(plan.blocks[0].sectionName).toBe("REFRÃO");
+    expect(plan.blocks[0].totalPasses).toBe("10");
+    expect(plan.blocks[0].patternLength).toBe(10);
+    expect(plan.blocks[0].passes[0]).toEqual(["teclado"]);
+    expect(plan.blocks[0].passes[1]).toBeNull();
+    expect(plan.blocks[0].passes[2]).toEqual([]);
     expect(plan.finish).toBe("stop");
-    expect(sanitizePersistedRepeatPlan(null).totalPasses).toBe("3");
+    expect(plan.selectedOnly).toBe(true);
+    expect(sanitizePersistedRepeatPlan(null).blocks[0].totalPasses).toBe("3");
     expect(
-      sanitizePersistedRepeatPlan({ totalPasses: "infinite" }).totalPasses
+      sanitizePersistedRepeatPlan({ totalPasses: "infinite" }).blocks[0]
+        .totalPasses
     ).toBe("infinite");
+  });
+
+  it("lista de blocos sanitiza e respeita o máximo", () => {
+    const many = Array.from({ length: 9 }, (_, i) => ({
+      id: `b${i}`,
+      areaMode: "section",
+      sectionName: `S${i}`,
+      totalPasses: "2",
+      passes: [null, ["baixo"]],
+    }));
+    const plan = sanitizePersistedRepeatPlan({ enabled: true, blocks: many });
+    expect(plan.blocks).toHaveLength(MAX_REPEAT_BLOCKS);
+    expect(plan.blocks[1].passes[1]).toEqual(["baixo"]);
+  });
+});
+
+describe("múltiplos blocos programados (verso depois refrão)", () => {
+  const verso = {
+    id: "v",
+    label: "VERSO",
+    region: { start: 8, end: 16 },
+    totalPasses: 2,
+    patternLength: 2,
+    passes: normalizePasses([null, ["teclado"]]),
+  };
+  const refrao = {
+    id: "r",
+    label: "REFRÃO",
+    region: { start: 32, end: 40 },
+    totalPasses: 3,
+    patternLength: 3,
+    passes: normalizePasses([null, ["violao", "teclado"], ["teclado"]]),
+  };
+
+  it("ordena pela posição na música, não pela ordem de cadastro", () => {
+    expect(sortRepeatBlocks([refrao, verso]).map((b) => b.label)).toEqual([
+      "VERSO",
+      "REFRÃO",
+    ]);
+  });
+
+  it("programação: repete verso, continua, repete refrão, continua", () => {
+    const program = buildRepeatProgram(0, 64, [refrao, verso], "continue");
+    // 0-16 (entrada+verso 1ª), 8-16 (verso 2ª), 16-40, 32-40, 32-40, 40-64
+    expect(program.totalElapsed).toBe(64 + 8 + 16);
+    expect(programPhaseAtElapsed(program, 4)).toBeNull();
+    expect(programPhaseAtElapsed(program, 10)).toEqual({
+      blockIndex: 0, pass: 1, patternIndex: 0,
+    });
+    expect(programPhaseAtElapsed(program, 20)).toEqual({
+      blockIndex: 0, pass: 2, patternIndex: 1,
+    });
+    expect(programPositionAtElapsed(program, 20, 0, 64)).toBe(12);
+    expect(programPhaseAtElapsed(program, 30)).toBeNull(); // entre blocos
+    // refrão: 1ª aos 40-48 decorridos, 2ª 48-56, 3ª 56-64, depois segue
+    expect(programPhaseAtElapsed(program, 44)).toEqual({
+      blockIndex: 1, pass: 1, patternIndex: 0,
+    });
+    expect(programPhaseAtElapsed(program, 52)).toEqual({
+      blockIndex: 1, pass: 2, patternIndex: 1,
+    });
+    expect(programPhaseAtElapsed(program, 60)).toEqual({
+      blockIndex: 1, pass: 3, patternIndex: 2,
+    });
+    expect(programPhaseAtElapsed(program, 70)).toBeNull(); // depois, continua
+    expect(programPositionAtElapsed(program, 70, 0, 64)).toBe(46);
+    expect(program.stoppedAtBlockEnd).toBe(false);
+  });
+
+  it("fim parar: acaba no fim do último bloco", () => {
+    const program = buildRepeatProgram(0, 64, [verso, refrao], "stop");
+    expect(program.totalElapsed).toBe(40 + 8 + 16);
+    expect(program.stoppedAtBlockEnd).toBe(true);
+    expect(program.endPosition).toBe(40);
+    expect(programPositionAtElapsed(program, 999, 0, 64)).toBe(40);
+  });
+
+  it("bloco já passado não executa neste play; dentro da área é 1ª parcial", () => {
+    const depois = buildRepeatProgram(20, 64, [verso, refrao], "continue");
+    expect(depois.executedBlocks.map((b) => b.label)).toEqual(["REFRÃO"]);
+    const dentro = buildRepeatProgram(12, 64, [verso], "continue");
+    expect(programPhaseAtElapsed(dentro, 0)).toEqual({
+      blockIndex: 0, pass: 1, patternIndex: 0,
+    });
+    expect(programPhaseAtElapsed(dentro, 4)).toEqual({
+      blockIndex: 0, pass: 2, patternIndex: 1,
+    });
+    const nenhum = buildRepeatProgram(50, 64, [verso, refrao], "stop");
+    expect(nenhum.executedBlocks).toHaveLength(0);
+    expect(nenhum.totalElapsed).toBe(14);
+    expect(nenhum.stoppedAtBlockEnd).toBe(false);
+  });
+
+  it("sobreposição é detectada; encostar não sobrepõe", () => {
+    const ponte = { ...refrao, id: "p", label: "PONTE", region: { start: 36, end: 44 } };
+    expect(overlappingBlocks([refrao, ponte])).toHaveLength(1);
+    expect(validateRepeatBlocks([refrao, ponte]).errors.join(" ")).toMatch(
+      /sobrepõem/
+    );
+    const encostado = { ...ponte, region: { start: 40, end: 48 } };
+    expect(overlappingBlocks([refrao, encostado])).toHaveLength(0);
+    expect(validateRepeatBlocks([verso, refrao]).errors).toHaveLength(0);
+  });
+
+  it("infinito só no último bloco e alterna as passagens em ciclo", () => {
+    const infinitoCedo = { ...verso, totalPasses: Infinity };
+    expect(
+      validateRepeatBlocks([infinitoCedo, refrao]).errors.join(" ")
+    ).toMatch(/infinito só pode ser o último/);
+    const infinitoFim = { ...refrao, totalPasses: Infinity };
+    expect(validateRepeatBlocks([verso, infinitoFim]).errors).toHaveLength(0);
+    const program = buildRepeatProgram(0, 64, [verso, infinitoFim], "continue");
+    expect(program.totalElapsed).toBe(Infinity);
+    // refrão 1ª: 40-48 decorrido; ciclos de 8s depois
+    expect(programPhaseAtElapsed(program, 44)).toEqual({
+      blockIndex: 1, pass: 1, patternIndex: 0,
+    });
+    expect(programPhaseAtElapsed(program, 52)).toEqual({
+      blockIndex: 1, pass: 2, patternIndex: 1,
+    });
+    expect(programPhaseAtElapsed(program, 52 + 8 * 3)).toEqual({
+      blockIndex: 1, pass: 5, patternIndex: 1,
+    });
+    expect(programPositionAtElapsed(program, 52, 0, 64)).toBe(36);
+  });
+
+  it("limite de blocos", () => {
+    const blocks = Array.from({ length: MAX_REPEAT_BLOCKS + 1 }, (_, i) => ({
+      id: `b${i}`,
+      label: `S${i}`,
+      region: { start: i * 10, end: i * 10 + 5 },
+      totalPasses: 2,
+      patternLength: 2,
+      passes: normalizePasses(null),
+    }));
+    expect(validateRepeatBlocks(blocks).errors.join(" ")).toMatch(/Máximo de 6/);
+    expect(validateRepeatBlocks([]).errors).not.toHaveLength(0);
   });
 });

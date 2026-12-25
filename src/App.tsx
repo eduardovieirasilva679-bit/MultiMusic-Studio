@@ -8,10 +8,7 @@ import {
   formatTime,
   parseSecondsInput,
   validateRepeat,
-  visualPosition,
-  wallDuration,
 } from "./lib/audioMath";
-import type { LoopConfig } from "./lib/audioMath";
 import {
   clampBpm,
   clickEventsInWindow,
@@ -32,19 +29,27 @@ import {
 } from "./lib/fader";
 import type { TrackWindows } from "./lib/sectionDetection";
 import {
+  MAX_REPEAT_BLOCKS,
   MAX_REPEAT_PASSES,
+  buildRepeatProgram,
   clampPassCount,
+  defaultRepeatBlock,
   isTrackInPass,
-  passAtElapsed,
-  passInterval,
+  programPhaseAtElapsed,
+  programPositionAtElapsed,
   sanitizePersistedRepeatPlan,
   sectionRegion,
+  sortRepeatBlocks,
   toggleTrackInPass,
+  validateRepeatBlocks,
   validateRepeatPlan,
 } from "./lib/repeatPlan";
 import type {
-  PassSelection,
+  PersistedRepeatBlock,
   PersistedRepeatPlan,
+  ProgramPhase,
+  RepeatProgram,
+  ResolvedRepeatBlock,
 } from "./lib/repeatPlan";
 import {
   canAddToLiveLibrary,
@@ -92,28 +97,32 @@ type TrackNodes = {
   analyser: AnalyserNode;
 };
 
-/** Plano de repetições congelado no play (área, passagens e faixas). */
+/** Bloco de repetição na tela: o persistido + vínculo vivo com a seção. */
+type RepeatBlockState = PersistedRepeatBlock & { linkedId: string | null };
+
+/** Programação de repetições congelada no play (blocos e linha do tempo). */
 type PlaybackPlan = {
-  region: { start: number; end: number };
-  label: string;
-  totalPasses: number; // 1..10 ou Infinity
-  patternLength: number;
-  passes: PassSelection[];
+  program: RepeatProgram;
+  finish: "continue" | "stop";
   trackKeys: Record<string, string>;
   trackNames: Record<string, string>;
-  applies: Record<string, boolean>;
+  /** applies[trackId][blockIndex]: a faixa repete aquele bloco. */
+  applies: Record<string, boolean[]>;
 };
 
 type CurrentPass = {
+  blockId: string;
+  blockIndex: number;
+  blockLabel: string;
   pass: number;
   totalLabel: string;
+  patternIndex: number;
   trackNames: string[];
 } | null;
 
 type Playback = {
   ctxStart: number;
   startAt: number;
-  loop: LoopConfig | null;
   plan: PlaybackPlan | null;
   /** Duração total em segundos musicais (relógio real = wall / rate). */
   wall: number;
@@ -743,25 +752,27 @@ function OverallWaveform({
   progress,
   markers,
   duration,
-  repeatRegion,
+  repeatRegions,
 }: {
   peaks: number[];
   progress: number;
   markers: Marker[];
   duration: number;
-  repeatRegion: { start: number; end: number } | null;
+  repeatRegions: { start: number; end: number }[];
 }) {
   return (
     <div className="waveform" aria-hidden="true">
-      {repeatRegion && duration > 0 && (
-        <div
-          className="waveform-repeat"
-          style={{
-            left: `${(repeatRegion.start / duration) * 100}%`,
-            width: `${Math.max(0, ((repeatRegion.end - repeatRegion.start) / duration) * 100)}%`,
-          }}
-        />
-      )}
+      {duration > 0 &&
+        repeatRegions.map((region, i) => (
+          <div
+            key={i}
+            className="waveform-repeat"
+            style={{
+              left: `${(region.start / duration) * 100}%`,
+              width: `${Math.max(0, ((region.end - region.start) / duration) * 100)}%`,
+            }}
+          />
+        ))}
       <div className="waveform-bars">
         {peaks.map((peak, i) => (
           <span
@@ -929,36 +940,16 @@ export default function App() {
   const [repeatSelectedOnly, setRepeatSelectedOnly] = useState(
     initialPlan.selectedOnly
   );
-  const [repeatStartInput, setRepeatStartInput] = useState(
-    initialPlan.manualStart
+  // Blocos de repetição programados (verso, depois refrão…), na ordem
+  // em que a pessoa montou; a execução ordena pela posição na música.
+  const [repeatBlocks, setRepeatBlocks] = useState<RepeatBlockState[]>(() =>
+    initialPlan.blocks.map((b) => ({ ...b, linkedId: null }))
   );
-  const [repeatEndInput, setRepeatEndInput] = useState(initialPlan.manualEnd);
-  // Quantas vezes a área toca no total: "1".."10" ou "infinite".
-  const [repeatCount, setRepeatCount] = useState(initialPlan.totalPasses);
+  const [expandedBlockId, setExpandedBlockId] = useState<string | null>(
+    initialPlan.blocks[0]?.id ?? null
+  );
   const [repeatFinish, setRepeatFinish] = useState<"continue" | "stop">(
     initialPlan.finish
-  );
-  const [repeatAreaMode, setRepeatAreaMode] = useState<"manual" | "section">(
-    initialPlan.areaMode
-  );
-  const [linkedSection, setLinkedSection] = useState<{
-    id: string | null;
-    name: string;
-    start: number | null;
-    end: number | null;
-  } | null>(
-    initialPlan.sectionName
-      ? {
-          id: null,
-          name: initialPlan.sectionName,
-          start: initialPlan.sectionStart,
-          end: initialPlan.sectionEnd,
-        }
-      : null
-  );
-  const [patternLength, setPatternLength] = useState(initialPlan.patternLength);
-  const [passSelections, setPassSelections] = useState<PassSelection[]>(
-    initialPlan.passes
   );
   const [currentPass, setCurrentPass] = useState<CurrentPass>(null);
   const [initialSetlist] = useState(() => readSetlist());
@@ -1124,112 +1115,173 @@ export default function App() {
     () => (tracks.length ? Math.max(...tracks.map((t) => t.duration)) : 0),
     [tracks]
   );
-  const manualRepeatStart = parseSecondsInput(repeatStartInput);
-  const manualRepeatEnd = parseSecondsInput(repeatEndInput);
   const sortedMarkers = useMemo(
     () => [...markers].sort((a, b) => a.time - b.time),
     [markers]
   );
-  // Área vinculada: trecho vivo da seção (até a próxima) ou, enquanto a
-  // seção não existe nesta sessão, os tempos salvos do plano.
-  const linkedRegionLive =
-    repeatAreaMode === "section" && linkedSection
-      ? sectionRegion(
-          markers,
-          { id: linkedSection.id, name: linkedSection.name },
-          duration
-        )
-      : null;
-  const linkedRegionSnapshot =
-    repeatAreaMode === "section" &&
-    linkedSection &&
-    linkedSection.start !== null &&
-    linkedSection.end !== null &&
-    linkedSection.end > linkedSection.start
-      ? {
-          name: linkedSection.name,
-          start: linkedSection.start,
-          end: linkedSection.end,
-        }
-      : null;
-  const effectiveRegion =
-    repeatAreaMode === "section"
-      ? linkedRegionLive ?? linkedRegionSnapshot
-      : manualRepeatStart !== null &&
-        manualRepeatEnd !== null &&
-        manualRepeatEnd > manualRepeatStart
-      ? { name: "A/B manual", start: manualRepeatStart, end: manualRepeatEnd }
-      : null;
-  const repeatStart =
-    repeatAreaMode === "section"
-      ? effectiveRegion?.start ?? null
-      : manualRepeatStart;
-  const repeatEnd =
-    repeatAreaMode === "section"
-      ? effectiveRegion?.end ?? null
-      : manualRepeatEnd;
-  const totalPasses =
-    repeatCount === "infinite"
-      ? Infinity
-      : clampPassCount(Number(repeatCount) || 1);
-  const additionalRepeats =
-    totalPasses === Infinity ? Infinity : totalPasses - 1;
-  const effectivePatternLength =
-    totalPasses === Infinity ? clampPassCount(patternLength) : totalPasses;
+
+  // Resolve cada bloco: área viva da seção vinculada (até a próxima
+  // seção/fim), tempos salvos enquanto a seção não existe nesta sessão,
+  // ou A/B manual. Bloco sem área válida fica com region null.
+  const resolvedBlocks = useMemo(
+    () =>
+      repeatBlocks.map((block) => {
+        const live =
+          block.areaMode === "section" && block.sectionName
+            ? sectionRegion(
+                markers,
+                { id: block.linkedId, name: block.sectionName },
+                duration
+              )
+            : null;
+        const snapshot =
+          block.areaMode === "section" &&
+          block.sectionStart !== null &&
+          block.sectionEnd !== null &&
+          block.sectionEnd > block.sectionStart
+            ? {
+                name: block.sectionName ?? "Seção",
+                start: block.sectionStart,
+                end: block.sectionEnd,
+              }
+            : null;
+        const manualStart = parseSecondsInput(block.manualStart);
+        const manualEnd = parseSecondsInput(block.manualEnd);
+        const region =
+          block.areaMode === "section"
+            ? live ?? snapshot
+            : manualStart !== null &&
+              manualEnd !== null &&
+              manualEnd > manualStart
+            ? { name: "A/B manual", start: manualStart, end: manualEnd }
+            : null;
+        const totalPasses =
+          block.totalPasses === "infinite"
+            ? Infinity
+            : clampPassCount(Number(block.totalPasses) || 1);
+        const resolved: ResolvedRepeatBlock | null = region
+          ? {
+              id: block.id,
+              label:
+                block.areaMode === "section"
+                  ? block.sectionName ?? region.name
+                  : "A/B manual",
+              region: { start: region.start, end: region.end },
+              totalPasses,
+              patternLength:
+                totalPasses === Infinity
+                  ? clampPassCount(block.patternLength)
+                  : totalPasses,
+              passes: block.passes,
+            }
+          : null;
+        return { block, live, region, manualStart, manualEnd, totalPasses, resolved };
+      }),
+    [repeatBlocks, markers, duration]
+  );
+  const validResolvedBlocks = useMemo(
+    () =>
+      resolvedBlocks
+        .map((r) => r.resolved)
+        .filter((r): r is ResolvedRepeatBlock => r !== null),
+    [resolvedBlocks]
+  );
+  // Ordem de execução = posição na música.
+  const orderedBlocks = useMemo(
+    () => sortRepeatBlocks(validResolvedBlocks),
+    [validResolvedBlocks]
+  );
+  const hasInfiniteBlock = orderedBlocks.some(
+    (b) => b.totalPasses === Infinity
+  );
+
   const repeatValidation = useMemo(() => {
-    const base = validateRepeat({
-      enabled: repeatEnabled,
-      selectedOnly: repeatSelectedOnly,
-      start: repeatStart,
-      end: repeatEnd,
-      longest: duration,
-      tracks,
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    if (!repeatEnabled) return { errors, warnings };
+    if (repeatBlocks.length > MAX_REPEAT_BLOCKS) {
+      errors.push(
+        `Máximo de ${MAX_REPEAT_BLOCKS} repetições programadas por música. Remova uma para adicionar outra.`
+      );
+    }
+    resolvedBlocks.forEach((r, i) => {
+      const label =
+        r.block.areaMode === "section" && r.block.sectionName
+          ? r.block.sectionName
+          : "A/B manual";
+      const prefix = `Bloco ${i + 1} (${label}): `;
+      const base = validateRepeat({
+        enabled: true,
+        selectedOnly: repeatSelectedOnly,
+        start:
+          r.block.areaMode === "section"
+            ? r.region?.start ?? null
+            : r.manualStart,
+        end:
+          r.block.areaMode === "section" ? r.region?.end ?? null : r.manualEnd,
+        longest: duration,
+        tracks,
+      });
+      const plan = validateRepeatPlan({
+        totalPasses: r.totalPasses,
+        patternLength:
+          r.totalPasses === Infinity
+            ? clampPassCount(r.block.patternLength)
+            : r.totalPasses,
+        passes: r.block.passes,
+        trackKeys: tracks.map((t) => t.sourceName.toLowerCase()),
+        region: r.region,
+        areaMode: r.block.areaMode,
+        sectionName: r.block.sectionName,
+      });
+      // Sem duplicar a mesma queixa vinda das duas validações.
+      const seen = new Set<string>();
+      [...base.errors, ...plan.errors].forEach((e) => {
+        if (!seen.has(e)) {
+          seen.add(e);
+          errors.push(prefix + e);
+        }
+      });
+      [...base.warnings, ...plan.warnings].forEach((w) =>
+        warnings.push(prefix + w)
+      );
     });
-    if (!repeatEnabled) return base;
-    const plan = validateRepeatPlan({
-      totalPasses,
-      patternLength: effectivePatternLength,
-      passes: passSelections,
-      trackKeys: tracks.map((t) => t.sourceName.toLowerCase()),
-      region: effectiveRegion,
-      areaMode: repeatAreaMode,
-      sectionName: linkedSection?.name ?? null,
+    const program = validateRepeatBlocks(validResolvedBlocks);
+    program.errors.forEach((e) => {
+      if (!errors.some((x) => x.includes(e))) errors.push(e);
     });
-    return {
-      errors: [...base.errors, ...plan.errors],
-      warnings: [...base.warnings, ...plan.warnings],
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return { errors, warnings };
   }, [
     repeatEnabled,
+    repeatBlocks.length,
+    resolvedBlocks,
+    validResolvedBlocks,
     repeatSelectedOnly,
-    repeatStart,
-    repeatEnd,
     duration,
     tracks,
-    totalPasses,
-    effectivePatternLength,
-    passSelections,
-    repeatAreaMode,
-    linkedSection,
   ]);
 
-  // Persiste o plano neste aparelho: área vinculada (nome e tempos),
-  // quantidade de repetições e faixas de cada passagem pelo nome do
-  // arquivo. Ao reimportar faixas com o mesmo nome, o plano volta.
+  const updateRepeatBlock = (id: string, changes: Partial<RepeatBlockState>) =>
+    setRepeatBlocks((old) =>
+      old.map((b) => (b.id === id ? { ...b, ...changes } : b))
+    );
+
+  // Persiste a programação neste aparelho: blocos (área nome/tempos,
+  // quantidade, faixas de cada passagem pelo nome do arquivo), fim e
+  // RPT. Ao reimportar faixas com o mesmo nome, tudo volta.
   useEffect(() => {
     try {
       const plan: PersistedRepeatPlan = {
         enabled: repeatEnabled,
-        areaMode: repeatAreaMode,
-        sectionName: linkedSection?.name ?? null,
-        sectionStart: linkedRegionLive?.start ?? linkedSection?.start ?? null,
-        sectionEnd: linkedRegionLive?.end ?? linkedSection?.end ?? null,
-        manualStart: repeatStartInput,
-        manualEnd: repeatEndInput,
-        totalPasses: repeatCount,
-        patternLength,
-        passes: passSelections,
+        blocks: repeatBlocks.map((block) => {
+          const live = resolvedBlocks.find((r) => r.block.id === block.id)?.live;
+          const { linkedId: _linkedId, ...persisted } = block;
+          return {
+            ...persisted,
+            sectionStart: live?.start ?? block.sectionStart,
+            sectionEnd: live?.end ?? block.sectionEnd,
+          };
+        }),
         finish: repeatFinish,
         selectedOnly: repeatSelectedOnly,
       };
@@ -1237,80 +1289,84 @@ export default function App() {
     } catch {
       /* armazenamento indisponível: o plano vale só nesta sessão */
     }
-  }, [
-    repeatEnabled,
-    repeatAreaMode,
-    linkedSection,
-    linkedRegionLive,
-    repeatStartInput,
-    repeatEndInput,
-    repeatCount,
-    patternLength,
-    passSelections,
-    repeatFinish,
-    repeatSelectedOnly,
-  ]);
+  }, [repeatEnabled, repeatBlocks, resolvedBlocks, repeatFinish, repeatSelectedOnly]);
 
-  // Vínculo com a seção: religa pelo nome quando os marcadores aparecem
-  // (detecção automática/reimportação), acompanha renomeação pelo id e,
-  // se a seção vinculada sumir, avisa e volta para o A/B manual com os
-  // tempos que ela tinha — sem quebrar nem apagar o plano.
+  // Vínculo com a seção, por bloco: religa pelo nome quando os
+  // marcadores aparecem, acompanha renomeação pelo id e, se a seção
+  // vinculada sumir, avisa e volta aquele bloco para o A/B manual com
+  // os tempos que ela tinha — sem apagar os outros blocos.
   useEffect(() => {
-    if (repeatAreaMode !== "section" || !linkedSection) return;
-    const byId = linkedSection.id
-      ? markers.find((m) => m.id === linkedSection.id)
-      : undefined;
-    if (byId) {
-      const region = sectionRegion(markers, { id: byId.id }, duration);
-      if (
-        region &&
-        (region.name !== linkedSection.name ||
-          region.start !== linkedSection.start ||
-          region.end !== linkedSection.end)
-      ) {
-        setLinkedSection({
-          id: byId.id,
-          name: region.name,
-          start: region.start,
-          end: region.end,
-        });
+    let changed = false;
+    const warnings: string[] = [];
+    const next = repeatBlocks.map((block) => {
+      if (block.areaMode !== "section" || !block.sectionName) return block;
+      const byId = block.linkedId
+        ? markers.find((m) => m.id === block.linkedId)
+        : undefined;
+      if (byId) {
+        const region = sectionRegion(markers, { id: byId.id }, duration);
+        if (
+          region &&
+          (region.name !== block.sectionName ||
+            region.start !== block.sectionStart ||
+            region.end !== block.sectionEnd)
+        ) {
+          changed = true;
+          return {
+            ...block,
+            sectionName: region.name,
+            sectionStart: region.start,
+            sectionEnd: region.end,
+          };
+        }
+        return block;
       }
-      return;
-    }
-    const byName = markers.find(
-      (m) => m.name.trim().toLowerCase() === linkedSection.name.trim().toLowerCase()
-    );
-    if (byName) {
-      const region = sectionRegion(markers, { id: byName.id }, duration);
-      if (region) {
-        setLinkedSection({
-          id: byName.id,
-          name: region.name,
-          start: region.start,
-          end: region.end,
-        });
+      const byName = markers.find(
+        (m) =>
+          m.name.trim().toLowerCase() ===
+          block.sectionName!.trim().toLowerCase()
+      );
+      if (byName) {
+        const region = sectionRegion(markers, { id: byName.id }, duration);
+        if (region) {
+          changed = true;
+          return {
+            ...block,
+            linkedId: byName.id,
+            sectionName: region.name,
+            sectionStart: region.start,
+            sectionEnd: region.end,
+          };
+        }
+        return block;
       }
-      return;
-    }
-    if (linkedSection.id) {
-      // Estava vinculada nesta sessão e a seção sumiu (excluída ou
-      // substituída pela detecção): volta para o A/B manual.
-      const warnKey = `${linkedSection.id}|${linkedSection.name}`;
-      if (linkedSection.start !== null)
-        setRepeatStartInput(String(linkedSection.start));
-      if (linkedSection.end !== null)
-        setRepeatEndInput(String(linkedSection.end));
-      setRepeatAreaMode("manual");
-      if (fallbackWarnedKey.current !== warnKey) {
-        fallbackWarnedKey.current = warnKey;
-        showStatus(
-          "info",
-          `A seção “${linkedSection.name}” não existe mais: a repetição voltou para o A/B manual nos tempos que ela tinha. Vincule outra seção quando quiser.`
-        );
+      if (block.linkedId) {
+        changed = true;
+        const warnKey = `${block.id}|${block.linkedId}|${block.sectionName}`;
+        if (fallbackWarnedKey.current !== warnKey) {
+          fallbackWarnedKey.current = warnKey;
+          warnings.push(
+            `A seção “${block.sectionName}” não existe mais: aquela repetição voltou para o A/B manual nos tempos que ela tinha. Vincule outra seção quando quiser.`
+          );
+        }
+        return {
+          ...block,
+          areaMode: "manual" as const,
+          linkedId: null,
+          manualStart:
+            block.sectionStart !== null
+              ? String(block.sectionStart)
+              : block.manualStart,
+          manualEnd:
+            block.sectionEnd !== null ? String(block.sectionEnd) : block.manualEnd,
+        };
       }
-    }
+      return block;
+    });
+    if (changed) setRepeatBlocks(next);
+    if (warnings.length > 0) showStatus("info", warnings.join(" "));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [markers, repeatAreaMode, linkedSection, duration]);
+  }, [markers, repeatBlocks, duration]);
 
   const parsedOriginalBpm = Number(originalBpmInput.replace(",", "."));
   const originalBpmValid =
@@ -1525,14 +1581,15 @@ export default function App() {
     JSON.stringify({
       e: repeatEnabled,
       s: repeatSelectedOnly,
-      a: repeatStart,
-      b: repeatEnd,
-      c: repeatCount,
+      blocos: orderedBlocks.map((b) => [
+        b.id,
+        b.region.start,
+        b.region.end,
+        b.totalPasses === Infinity ? "infinite" : b.totalPasses,
+        b.patternLength,
+        b.passes.slice(0, b.patternLength),
+      ]),
       f: repeatFinish,
-      area: repeatAreaMode,
-      secao: linkedSection ? [linkedSection.id, repeatStart, repeatEnd] : null,
-      padrao: effectivePatternLength,
-      passagens: passSelections.slice(0, effectivePatternLength),
       ids: tracks.filter((t) => t.repeat).map((t) => t.id).sort(),
       bpmOriginal: originalBpm,
       // Só o que está VALENDO entra na chave: mexer nos valores preparados
@@ -1670,7 +1727,8 @@ export default function App() {
       const events = clickEventsInWindow({
         startAt: pb.startAt,
         longest: pb.longest,
-        loop: pb.loop,
+        loop: null,
+        programSegments: pb.plan ? pb.plan.program.segments : null,
         originalBpm: pb.originalBpm,
         beatsPerBar: pb.beatsPerBar,
         subdivision: pb.subdivision,
@@ -1857,11 +1915,14 @@ export default function App() {
   const planGainValue = (
     plan: PlaybackPlan,
     trackId: string,
-    phase: { phase: string; patternIndex: number }
+    phase: ProgramPhase | null
   ): number => {
-    if (!plan.applies[trackId] || phase.phase !== "in") return 1;
+    if (!phase) return 1;
+    if (!plan.applies[trackId]?.[phase.blockIndex]) return 1;
+    const block = plan.program.executedBlocks[phase.blockIndex];
+    if (!block) return 1;
     return isTrackInPass(
-      plan.passes[phase.patternIndex] ?? null,
+      block.passes[phase.patternIndex] ?? null,
       plan.trackKeys[trackId] ?? ""
     )
       ? 1
@@ -1872,46 +1933,67 @@ export default function App() {
     stopPlanScheduler();
     const plan = pb.plan;
     if (!plan) return;
-    // Transições: entrada na área (se o play começa antes dela) e o fim
-    // de cada passagem. nextTransition conta a partir da entrada.
-    const hasEntry = pb.startAt < plan.region.start;
+    // Transições de ganho: início de cada trecho da programação (entrar
+    // num bloco, trocar de passagem, sair do bloco) e, no bloco
+    // infinito, cada novo ciclo gerado sob demanda com lookahead.
+    type Transition = { elapsed: number; to: ProgramPhase | null };
+    const finite: Transition[] = [];
+    plan.program.segments.forEach((seg) => {
+      if (seg.elapsedStart <= 0) return;
+      finite.push({
+        elapsed: seg.elapsedStart,
+        to:
+          seg.blockIndex === null || seg.pass === null
+            ? null
+            : {
+                blockIndex: seg.blockIndex,
+                pass: seg.pass,
+                patternIndex: seg.patternIndex,
+              },
+      });
+    });
+    const infiniteSeg = plan.program.segments.find((seg) => seg.infinite);
+    let nextFinite = 0;
+    let nextCycle = 1; // ciclo 0 do infinito já é a transição do trecho
+    let currentPhase: ProgramPhase | null = programPhaseAtElapsed(
+      plan.program,
+      0
+    );
     planSchedule.current = { pb, nextTransition: 0 };
-    const transitionAt = (index: number) => {
-      if (hasEntry && index === 0) {
-        return {
-          elapsed: plan.region.start - pb.startAt,
-          from: { phase: "before", patternIndex: 0 },
-          to: { phase: "in", patternIndex: 0 },
-        };
-      }
-      const pass = hasEntry ? index : index + 1;
-      const { endElapsed } = passInterval(pass, pb.startAt, plan.region);
-      const isLast =
-        plan.totalPasses !== Infinity && pass >= plan.totalPasses;
-      return {
-        elapsed: endElapsed,
-        from: {
-          phase: "in",
-          patternIndex: (pass - 1) % plan.patternLength,
-        },
-        to: isLast
-          ? { phase: "after", patternIndex: 0 }
-          : { phase: "in", patternIndex: pass % plan.patternLength },
-        isLast,
-      };
-    };
     const tick = () => {
       const schedule = planSchedule.current;
       if (!schedule || schedule.pb !== pb || playback.current !== pb) return;
       const elapsedMusical = (context.currentTime - pb.ctxStart) * pb.rate;
       const horizon = elapsedMusical + 2.5 * pb.rate;
       for (;;) {
-        const transition = transitionAt(schedule.nextTransition);
-        if (transition.elapsed > horizon) break;
+        let transition: Transition | null = null;
+        if (nextFinite < finite.length && finite[nextFinite].elapsed <= horizon) {
+          transition = finite[nextFinite];
+          nextFinite += 1;
+        } else if (infiniteSeg && infiniteSeg.blockIndex !== null) {
+          const length = infiniteSeg.musicalEnd - infiniteSeg.musicalStart;
+          const elapsed = infiniteSeg.elapsedStart + nextCycle * length;
+          if (elapsed > horizon) break;
+          const pass = (infiniteSeg.pass ?? 2) + nextCycle;
+          const block = plan.program.executedBlocks[infiniteSeg.blockIndex];
+          transition = {
+            elapsed,
+            to: {
+              blockIndex: infiniteSeg.blockIndex,
+              pass,
+              patternIndex: (pass - 1) % Math.max(1, block?.patternLength ?? 1),
+            },
+          };
+          nextCycle += 1;
+        } else {
+          break;
+        }
         const when = pb.ctxStart + transition.elapsed / pb.rate;
+        const fromPhase = currentPhase;
+        const toPhase = transition.to;
         nodes.current.forEach((node, trackId) => {
-          const from = planGainValue(plan, trackId, transition.from);
-          const to = planGainValue(plan, trackId, transition.to);
+          const from = planGainValue(plan, trackId, fromPhase);
+          const to = planGainValue(plan, trackId, toPhase);
           if (from === to) return;
           const param = node.planGain.gain;
           if (when - 0.02 > context.currentTime) {
@@ -1921,14 +2003,16 @@ export default function App() {
             param.setTargetAtTime(to, context.currentTime, 0.015);
           }
         });
+        currentPhase = transition.to;
         schedule.nextTransition += 1;
-        if ("isLast" in transition && transition.isLast) {
-          if (planTimer.current !== null) {
-            window.clearInterval(planTimer.current);
-            planTimer.current = null;
-          }
-          break;
-        }
+      }
+      if (
+        !infiniteSeg &&
+        nextFinite >= finite.length &&
+        planTimer.current !== null
+      ) {
+        window.clearInterval(planTimer.current);
+        planTimer.current = null;
       }
     };
     tick();
@@ -1940,13 +2024,22 @@ export default function App() {
     const context = audioContext.current;
     if (!pb || !context) return position;
     const elapsedMusical = (context.currentTime - pb.ctxStart) * pb.rate;
-    return clamp(visualPosition(elapsedMusical, pb.startAt, pb.loop), 0, pb.longest);
+    return clamp(
+      pb.plan
+        ? programPositionAtElapsed(pb.plan.program, elapsedMusical, pb.startAt, pb.longest)
+        : pb.startAt + elapsedMusical,
+      0,
+      pb.longest
+    );
   };
 
   const finishPlayback = () => {
     const pb = playback.current;
-    const stoppedAtB = pb?.loop && pb.loop.finish === "stop";
-    const endPosition = stoppedAtB && pb?.loop ? pb.loop.end : 0;
+    const stoppedAtB = pb?.plan?.program.stoppedAtBlockEnd ?? false;
+    const endPosition =
+      stoppedAtB && pb?.plan?.program.endPosition !== null
+        ? pb!.plan!.program.endPosition!
+        : 0;
     stopSources();
     setPlaying(false);
     setPaused(false);
@@ -1980,7 +2073,7 @@ export default function App() {
     showStatus(
       "success",
       stoppedAtB
-        ? `Repetições concluídas — parado no fim da área${pb?.plan ? ` (${pb.plan.label})` : ""}.`
+        ? `Repetições concluídas — parado no fim da última área programada.`
         : "Reprodução concluída."
     );
   };
@@ -2007,35 +2100,46 @@ export default function App() {
       return;
     }
     setPosition(
-      clamp(visualPosition(elapsedMusical, pb.startAt, pb.loop), 0, pb.longest)
+      clamp(
+        pb.plan
+          ? programPositionAtElapsed(
+              pb.plan.program,
+              elapsedMusical,
+              pb.startAt,
+              pb.longest
+            )
+          : pb.startAt + elapsedMusical,
+        0,
+        pb.longest
+      )
     );
     if (pb.plan) {
-      const phase = passAtElapsed(
-        elapsedMusical,
-        pb.startAt,
-        pb.plan.region,
-        pb.plan.totalPasses,
-        pb.plan.patternLength
-      );
-      const key =
-        phase.phase === "in" ? `${phase.pass}|${phase.patternIndex}` : phase.phase;
+      const phase = programPhaseAtElapsed(pb.plan.program, elapsedMusical);
+      const key = phase
+        ? `${phase.blockIndex}|${phase.pass}|${phase.patternIndex}`
+        : "fora";
       if (key !== currentPassKey.current) {
         currentPassKey.current = key;
-        if (phase.phase === "in") {
-          const selection = pb.plan.passes[phase.patternIndex] ?? null;
+        if (phase) {
+          const block = pb.plan.program.executedBlocks[phase.blockIndex];
+          const selection = block?.passes[phase.patternIndex] ?? null;
           const names = Object.keys(pb.plan.trackNames)
             .filter(
               (id) =>
-                pb.plan!.applies[id] &&
+                pb.plan!.applies[id]?.[phase.blockIndex] &&
                 isTrackInPass(selection, pb.plan!.trackKeys[id] ?? "")
             )
             .map((id) => pb.plan!.trackNames[id]);
           setCurrentPass({
+            blockId: block?.id ?? "",
+            blockIndex: phase.blockIndex,
+            blockLabel: block?.label ?? "",
             pass: phase.pass,
             totalLabel:
-              pb.plan.totalPasses === Infinity
+              block?.totalPasses === Infinity
                 ? "∞"
-                : String(pb.plan.totalPasses),
+                : String(block?.totalPasses ?? ""),
+            patternIndex: phase.patternIndex,
             trackNames: names,
           });
         } else {
@@ -2418,6 +2522,10 @@ export default function App() {
       loadedSongId.current = song.id;
       setLiveIndex(index);
       setProjectName(song.name);
+      // Solta os vínculos de seção da música anterior (nomes/tempos da
+      // programação ficam; religa pelo nome se a nova música tiver as
+      // mesmas seções).
+      setRepeatBlocks((old) => old.map((b) => ({ ...b, linkedId: null })));
       setMarkers(songSettings.current.get(song.id)?.markers ?? []);
       setPosition(0);
       setScrub(null);
@@ -2625,34 +2733,25 @@ export default function App() {
       startAt = 0;
     }
 
-    const loop: LoopConfig | null =
-      repeatEnabled && repeatStart !== null && repeatEnd !== null
-        ? {
-            start: repeatStart,
-            end: repeatEnd,
-            additional: additionalRepeats,
-            finish: repeatFinish,
-          }
-        : null;
-    if (loop && startAt >= loop.end) startAt = loop.start;
-    const plan: PlaybackPlan | null =
-      loop && effectiveRegion
-        ? {
-            region: { start: loop.start, end: loop.end },
-            label:
-              repeatAreaMode === "section" && linkedSection
-                ? linkedSection.name
-                : "A/B manual",
-            totalPasses,
-            patternLength: effectivePatternLength,
-            passes: passSelections,
-            trackKeys: Object.fromEntries(
-              tracks.map((t) => [t.id, t.sourceName.toLowerCase()])
-            ),
-            trackNames: Object.fromEntries(tracks.map((t) => [t.id, t.name])),
-            applies: {},
-          }
-        : null;
+    // Programação inteira congelada no play: blocos ordenados pela
+    // posição; bloco cuja área já passou não executa neste play.
+    const program = repeatEnabled
+      ? buildRepeatProgram(startAt, longest, orderedBlocks, repeatFinish)
+      : null;
+    const plan: PlaybackPlan | null = program
+      ? {
+          program,
+          finish: repeatFinish,
+          trackKeys: Object.fromEntries(
+            tracks.map((t) => [t.id, t.sourceName.toLowerCase()])
+          ),
+          trackNames: Object.fromEntries(tracks.map((t) => [t.id, t.name])),
+          applies: {},
+        }
+      : null;
+    const wall = program
+      ? program.totalElapsed
+      : Math.max(0, longest - startAt);
 
     // Híbrido robusto: se os buffers ajustados (tom preservado) ainda
     // não estão prontos, toca JÁ com playbackRate (andamento e tom
@@ -2676,7 +2775,6 @@ export default function App() {
     const rate = playbackRate;
     const hasSolo = tracks.some((t) => t.solo && !t.mute);
     const ctxStart = context.currentTime + 0.05;
-    const wallTracks: { duration: number; canRepeat: boolean }[] = [];
 
     tracks.forEach((track) => {
       const originalBuffer = buffers.current.get(track.id);
@@ -2699,72 +2797,110 @@ export default function App() {
       analyser.connect(masterGainRef.current!);
       nodes.current.set(track.id, { planGain, gain, pan, analyser });
 
-      const canRepeat =
-        !!loop &&
-        (!repeatSelectedOnly || track.repeat) &&
-        loop.end <= track.duration;
-      wallTracks.push({ duration: track.duration, canRepeat });
-      if (plan) {
-        // Com "somente RPT", quem não repete toca a música normalmente,
-        // sem o plano calar a faixa; as demais seguem as passagens.
-        plan.applies[track.id] = !repeatSelectedOnly || track.repeat;
-        const phase = passAtElapsed(
-          0,
-          startAt,
-          plan.region,
-          plan.totalPasses,
-          plan.patternLength
+      // A faixa repete um bloco se o RPT permite e ela alcança o fim
+      // da área; quem não repete toca a música normalmente, sem o
+      // plano calar a faixa naquele bloco.
+      const executed = program?.executedBlocks ?? [];
+      const appliesBlocks = executed.map(
+        (block) =>
+          (!repeatSelectedOnly || track.repeat) &&
+          block.region.end <= track.duration
+      );
+      if (plan && program) {
+        plan.applies[track.id] = appliesBlocks;
+        planGain.gain.value = planGainValue(
+          plan,
+          track.id,
+          programPhaseAtElapsed(program, 0)
         );
-        planGain.gain.value = planGainValue(plan, track.id, phase);
       }
 
       const sources: AudioBufferSourceNode[] = [];
       if (startAt < track.duration) {
-        const source = context.createBufferSource();
-        source.buffer = buffer;
         // Buffer ajustado: playbackRate 1 (tom preservado) e posições
         // musicais divididas pela taxa. Fallback imediato: buffer
         // original com playbackRate = taxa x fator de tom, posições
         // musicais diretas — mudança audível na hora.
         const pitchFactor = Math.pow(2, effectiveSemitones / 12);
-        source.playbackRate.value = usingFallback ? rate * pitchFactor : 1;
         const posDivisor = usingFallback ? 1 : rate;
-        source.connect(planGain);
-        let loopEndElapsed: number | null = null;
-        if (canRepeat && loop) {
-          source.loop = true;
-          source.loopStart = loop.start / posDivisor;
-          source.loopEnd = loop.end / posDivisor;
-          if (Number.isFinite(loop.additional)) {
-            const endElapsed =
-              loop.end - startAt +
-              loop.additional * (loop.end - loop.start);
-            loopEndElapsed = endElapsed;
-            if (loop.finish === "continue" && loop.end < buffer.duration) {
-              // Continuação pelo mesmo planGain/gain/pan: volume, pan, mute e solo
-              // ao vivo valem também para o trecho depois do B.
-              const continuation = context.createBufferSource();
-              continuation.buffer = buffer;
-              continuation.playbackRate.value = usingFallback
-                ? rate * Math.pow(2, effectiveSemitones / 12)
-                : 1;
-              continuation.connect(planGain);
-              continuation.start(
-                ctxStart + endElapsed / rate,
-                loop.end / (usingFallback ? 1 : rate)
-              );
-              sources.push(continuation);
+        const makeSource = () => {
+          const source = context.createBufferSource();
+          source.buffer = buffer;
+          source.playbackRate.value = usingFallback ? rate * pitchFactor : 1;
+          source.connect(planGain);
+          sources.push(source);
+          return source;
+        };
+        if (!program) {
+          const source = makeSource();
+          source.start(ctxStart, startAt / posDivisor);
+        } else {
+          // Linha do tempo desta faixa: só os blocos que ela repete;
+          // o fim "parar" é imposto pelo teto do relógio da programação.
+          const trackProgram = buildRepeatProgram(
+            startAt,
+            track.duration,
+            executed.filter((_, i) => appliesBlocks[i]),
+            "continue"
+          );
+          type AudioSeg = {
+            musicalStart: number;
+            musicalEnd: number;
+            elapsedStart: number;
+            infinite?: boolean;
+          };
+          const audioSegs: AudioSeg[] = [];
+          trackProgram.segments.forEach((seg) => {
+            if (seg.elapsedStart >= wall) return;
+            const cappedElapsedEnd = Math.min(seg.elapsedEnd, wall);
+            const musicalEnd = seg.infinite
+              ? seg.musicalEnd
+              : Math.min(
+                  seg.musicalStart + (cappedElapsedEnd - seg.elapsedStart),
+                  track.duration
+                );
+            if (!seg.infinite && musicalEnd <= seg.musicalStart) return;
+            const prev = audioSegs[audioSegs.length - 1];
+            // Trechos musicais contínuos viram uma fonte só (sem corte).
+            if (
+              prev &&
+              !prev.infinite &&
+              !seg.infinite &&
+              Math.abs(prev.musicalEnd - seg.musicalStart) < 1e-9 &&
+              Math.abs(
+                prev.elapsedStart + (prev.musicalEnd - prev.musicalStart) -
+                  seg.elapsedStart
+              ) < 1e-9
+            ) {
+              prev.musicalEnd = musicalEnd;
+            } else {
+              audioSegs.push({
+                musicalStart: seg.musicalStart,
+                musicalEnd,
+                elapsedStart: seg.elapsedStart,
+                infinite: seg.infinite,
+              });
             }
-          }
+          });
+          audioSegs.forEach((seg) => {
+            const source = makeSource();
+            if (seg.infinite) {
+              source.loop = true;
+              source.loopStart = seg.musicalStart / posDivisor;
+              source.loopEnd = seg.musicalEnd / posDivisor;
+              source.start(
+                ctxStart + seg.elapsedStart / rate,
+                seg.musicalStart / posDivisor
+              );
+            } else {
+              source.start(
+                ctxStart + seg.elapsedStart / rate,
+                seg.musicalStart / posDivisor,
+                (seg.musicalEnd - seg.musicalStart) / posDivisor
+              );
+            }
+          });
         }
-        source.start(ctxStart, startAt / (usingFallback ? 1 : rate));
-        if (loopEndElapsed !== null) {
-          // stop() só depois do start(): antes, o Chrome lança
-          // InvalidStateError e o play com repetições finitas quebra.
-          // loopEndElapsed é tempo musical; no relógio real divide pela taxa.
-          source.stop(ctxStart + loopEndElapsed / rate);
-        }
-        sources.push(source);
       }
       sourcesByTrack.current.set(track.id, sources);
     });
@@ -2772,9 +2908,8 @@ export default function App() {
     playback.current = {
       ctxStart,
       startAt,
-      loop,
       plan,
-      wall: wallDuration(startAt, wallTracks, loop),
+      wall,
       longest,
       configKey: repeatConfigKey(),
       rate,
@@ -3244,11 +3379,11 @@ export default function App() {
     scrubRef.current = null;
     setPlaying(false);
     setPaused(false);
-    // O plano de repetições salvo neste aparelho é mantido: ao
-    // reimportar faixas com o mesmo nome (e a seção existir de novo),
-    // ele reaplica sozinho. Só solta o vínculo com o marcador da
-    // sessão anterior, mantendo nome e tempos salvos.
-    setLinkedSection((old) => (old ? { ...old, id: null } : null));
+    // A programação de repetições salva neste aparelho é mantida: ao
+    // reimportar faixas com o mesmo nome (e as seções existirem de
+    // novo), ela reaplica sozinha. Só solta os vínculos com os
+    // marcadores da sessão anterior, mantendo nomes e tempos salvos.
+    setRepeatBlocks((old) => old.map((b) => ({ ...b, linkedId: null })));
     setCurrentPass(null);
     setLiveActive(false);
     liveRef.current.active = false;
@@ -3310,24 +3445,9 @@ export default function App() {
     offsetSeconds
   );
   const loopTotalMusical =
-    repeatEnabled &&
-    repeatValidation.errors.length === 0 &&
-    repeatStart !== null &&
-    repeatEnd !== null
-      ? wallDuration(
-          0,
-          tracks.map((t) => ({
-            duration: t.duration,
-            canRepeat:
-              (!repeatSelectedOnly || t.repeat) && repeatEnd <= t.duration,
-          })),
-          {
-            start: repeatStart,
-            end: repeatEnd,
-            additional: additionalRepeats,
-            finish: repeatFinish,
-          }
-        )
+    repeatEnabled && repeatValidation.errors.length === 0 && duration > 0
+      ? buildRepeatProgram(0, duration, orderedBlocks, repeatFinish)
+          .totalElapsed
       : null;
   const loopTotalFromStart =
     loopTotalMusical === null
@@ -3348,16 +3468,17 @@ export default function App() {
       : Array.from({ length: 64 }, (_, i) =>
           Math.max(...tracks.map((t) => t.peaks[i] ?? 0))
         );
-  const repeatRegion =
-    repeatEnabled && effectiveRegion
-      ? { start: effectiveRegion.start, end: effectiveRegion.end }
-      : null;
-  const repeatAreaLabel =
-    repeatAreaMode === "section" && linkedSection
-      ? linkedSection.name
-      : "A/B";
+  const repeatRegions = repeatEnabled
+    ? orderedBlocks.map((b) => ({ start: b.region.start, end: b.region.end }))
+    : [];
+  const repeatAreasLabel = orderedBlocks
+    .map(
+      (b) =>
+        `${b.label} ${formatTime(b.region.start)}–${formatTime(b.region.end)}`
+    )
+    .join(" · ");
   const currentPassLabel = currentPass
-    ? `Repetição ${currentPass.pass} de ${currentPass.totalLabel}${
+    ? `Bloco ${currentPass.blockIndex + 1} · ${currentPass.blockLabel} · Repetição ${currentPass.pass} de ${currentPass.totalLabel}${
         currentPass.trackNames.length > 0
           ? ` · ${currentPass.trackNames.join(", ")}`
           : " · silêncio"
@@ -4598,7 +4719,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · rotação e varredura completa
+                Versão 2026.12.25 · várias repetições programadas
               </p>
             </div>
           </div>
@@ -4683,9 +4804,7 @@ export default function App() {
                 <strong>LINHA DA MÚSICA</strong>
                 <span>
                   {formatTime(displayPosition)} / {formatTime(duration)}
-                  {repeatRegion
-                    ? ` · ${repeatAreaLabel} ${formatTime(repeatRegion.start)}–${formatTime(repeatRegion.end)}`
-                    : ""}
+                  {repeatRegions.length > 0 ? ` · ${repeatAreasLabel}` : ""}
                   {currentPassLabel ? ` · ${currentPassLabel}` : ""}
                 </span>
               </div>
@@ -4757,7 +4876,7 @@ export default function App() {
                     progress={duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0}
                     markers={markers}
                     duration={duration}
-                    repeatRegion={repeatRegion}
+                    repeatRegions={repeatRegions}
                   />
                   {markers.map((marker) => (
                     <span
@@ -4984,7 +5103,7 @@ export default function App() {
                 progress={duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0}
                 markers={markers}
                 duration={duration}
-                repeatRegion={repeatRegion}
+                repeatRegions={repeatRegions}
               />
               <label className="sr-only" htmlFor="timeline">
                 Posição na música
@@ -5018,8 +5137,8 @@ export default function App() {
                 {(clickEnabled || playbackRate !== 1) && tracks.length > 0
                   ? ` Compasso ${currentMusical.bar} · tempo ${currentMusical.beat} de ${beatsPerBar}.`
                   : ""}
-                {repeatRegion
-                  ? ` Área de repetição (${repeatAreaLabel}): ${formatTime(repeatRegion.start)}–${formatTime(repeatRegion.end)}.`
+                {repeatRegions.length > 0
+                  ? ` Áreas de repetição programadas: ${repeatAreasLabel}.`
                   : ""}
                 {currentPassLabel ? ` ${currentPassLabel}.` : ""}
               </small>
@@ -5109,210 +5228,619 @@ export default function App() {
                 </label>
               </div>
               <p className="muted repeat-plan-intro">
-                Escolha a área (uma seção como verso/refrão/ponte, ou o A/B
-                manual), quantas vezes ela toca (1x a {MAX_REPEAT_PASSES}x) e
-                quais faixas tocam em cada passagem — ex.: 1ª vez tudo, 2ª
-                violão e teclado, 3ª só teclado.
+                Programe várias repetições na mesma música — ex.: repetir o
+                VERSO e depois o REFRÃO. Cada bloco tem sua área (seção ou
+                A/B manual), quantas vezes toca (1x a {MAX_REPEAT_PASSES}x) e
+                quais faixas tocam em cada passagem. A música toca normal,
+                repete cada bloco ao chegar nele e segue. Máximo de{" "}
+                {MAX_REPEAT_BLOCKS} blocos ({repeatBlocks.length} de{" "}
+                {MAX_REPEAT_BLOCKS}).
               </p>
 
-              <div className="repeat-area-mode" role="group" aria-label="Área da repetição">
-                <button
-                  type="button"
-                  className={`btn btn-small${repeatAreaMode === "section" ? " btn-primary" : " btn-ghost"}`}
-                  aria-pressed={repeatAreaMode === "section"}
-                  disabled={!repeatEnabled}
-                  onClick={() => setRepeatAreaMode("section")}
-                >
-                  ÁREA: SEÇÃO
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-small${repeatAreaMode === "manual" ? " btn-primary" : " btn-ghost"}`}
-                  aria-pressed={repeatAreaMode === "manual"}
-                  disabled={!repeatEnabled}
-                  onClick={() => setRepeatAreaMode("manual")}
-                >
-                  ÁREA: A/B MANUAL
-                </button>
+              <div className="repeat-blocks">
+                {resolvedBlocks.map((r, blockListIndex) => {
+                  const block = r.block;
+                  const expanded = expandedBlockId === block.id;
+                  const orderIndex = orderedBlocks.findIndex(
+                    (b) => b.id === block.id
+                  );
+                  const label =
+                    block.areaMode === "section" && block.sectionName
+                      ? block.sectionName
+                      : "A/B manual";
+                  const countLabel =
+                    block.totalPasses === "infinite"
+                      ? "infinito ∞"
+                      : `${block.totalPasses}x`;
+                  const patternLength =
+                    r.totalPasses === Infinity
+                      ? clampPassCount(block.patternLength)
+                      : r.totalPasses;
+                  const isLastByPosition =
+                    orderIndex === -1 ||
+                    orderIndex === orderedBlocks.length - 1;
+                  return (
+                    <div
+                      key={block.id}
+                      className={`repeat-block${expanded ? " repeat-block-open" : ""}${
+                        currentPass && playing && currentPass.blockId === block.id
+                          ? " repeat-block-current"
+                          : ""
+                      }`}
+                    >
+                      <div className="repeat-block-head">
+                        <button
+                          type="button"
+                          className="repeat-block-summary"
+                          aria-expanded={expanded}
+                          aria-label={`${expanded ? "Fechar" : "Abrir"} bloco ${label} ${countLabel}`}
+                          onClick={() =>
+                            setExpandedBlockId(expanded ? null : block.id)
+                          }
+                        >
+                          <strong>
+                            {orderIndex >= 0 ? orderIndex + 1 : blockListIndex + 1}{" "}
+                            · {label} · {countLabel}
+                          </strong>
+                          <span className="muted">
+                            {r.region
+                              ? `${formatTime(r.region.start)}–${formatTime(r.region.end)}`
+                              : "área não definida"}
+                            {orderIndex >= 0 &&
+                            orderIndex < orderedBlocks.length - 1
+                              ? " · depois continua"
+                              : ""}
+                          </span>
+                          <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+                        </button>
+                        <span className="repeat-block-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-small"
+                            disabled={
+                              !repeatEnabled ||
+                              repeatBlocks.length >= MAX_REPEAT_BLOCKS
+                            }
+                            aria-label={`Duplicar bloco ${label}`}
+                            onClick={() => {
+                              const unused = sortedMarkers.find(
+                                (m) =>
+                                  !repeatBlocks.some(
+                                    (b) =>
+                                      b.areaMode === "section" &&
+                                      b.sectionName?.trim().toLowerCase() ===
+                                        m.name.trim().toLowerCase()
+                                  )
+                              );
+                              const region = unused
+                                ? sectionRegion(markers, { id: unused.id }, duration)
+                                : null;
+                              const copy: RepeatBlockState = {
+                                ...block,
+                                id: newId(),
+                                passes: block.passes.map((sel) =>
+                                  sel === null ? null : [...sel]
+                                ),
+                                ...(unused
+                                  ? {
+                                      areaMode: "section" as const,
+                                      linkedId: unused.id,
+                                      sectionName: unused.name,
+                                      sectionStart: region?.start ?? unused.time,
+                                      sectionEnd: region?.end ?? null,
+                                    }
+                                  : {}),
+                              };
+                              setRepeatBlocks((old) => [...old, copy]);
+                              setExpandedBlockId(copy.id);
+                              showStatus(
+                                "info",
+                                unused
+                                  ? `Bloco duplicado para a seção “${unused.name}”. Ajuste as passagens se quiser.`
+                                  : "Bloco duplicado com a mesma área: escolha outra seção ou ajuste o A/B para não sobrepor."
+                              );
+                            }}
+                          >
+                            DUPLICAR
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-small"
+                            disabled={!repeatEnabled || repeatBlocks.length <= 1}
+                            aria-label={`Remover bloco ${label}`}
+                            onClick={() => {
+                              setRepeatBlocks((old) =>
+                                old.filter((b) => b.id !== block.id)
+                              );
+                              if (expandedBlockId === block.id)
+                                setExpandedBlockId(null);
+                              showStatus("info", `Bloco “${label}” removido da programação.`);
+                            }}
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      </div>
+
+                      {expanded && (
+                        <div className="repeat-block-body">
+                          <div
+                            className="repeat-area-mode"
+                            role="group"
+                            aria-label={`Área do bloco ${label}`}
+                          >
+                            <button
+                              type="button"
+                              className={`btn btn-small${block.areaMode === "section" ? " btn-primary" : " btn-ghost"}`}
+                              aria-pressed={block.areaMode === "section"}
+                              disabled={!repeatEnabled}
+                              onClick={() =>
+                                updateRepeatBlock(block.id, { areaMode: "section" })
+                              }
+                            >
+                              ÁREA: SEÇÃO
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn btn-small${block.areaMode === "manual" ? " btn-primary" : " btn-ghost"}`}
+                              aria-pressed={block.areaMode === "manual"}
+                              disabled={!repeatEnabled}
+                              onClick={() =>
+                                updateRepeatBlock(block.id, { areaMode: "manual" })
+                              }
+                            >
+                              ÁREA: A/B MANUAL
+                            </button>
+                          </div>
+
+                          {block.areaMode === "section" ? (
+                            <div className="repeat-section-box">
+                              <label htmlFor={`repeat-section-${block.id}`}>
+                                Seção vinculada
+                              </label>
+                              <select
+                                id={`repeat-section-${block.id}`}
+                                className="text-input"
+                                disabled={!repeatEnabled || sortedMarkers.length === 0}
+                                value={block.linkedId ?? ""}
+                                onChange={(e) => {
+                                  const marker = sortedMarkers.find(
+                                    (m) => m.id === e.target.value
+                                  );
+                                  if (!marker) return;
+                                  const region = sectionRegion(
+                                    markers,
+                                    { id: marker.id },
+                                    duration
+                                  );
+                                  updateRepeatBlock(block.id, {
+                                    linkedId: marker.id,
+                                    sectionName: marker.name,
+                                    sectionStart: region?.start ?? marker.time,
+                                    sectionEnd: region?.end ?? null,
+                                  });
+                                }}
+                              >
+                                <option value="" disabled>
+                                  {sortedMarkers.length === 0
+                                    ? "Nenhuma seção ainda"
+                                    : "Escolha a seção…"}
+                                </option>
+                                {sortedMarkers.map((marker, i) => {
+                                  const region = sectionRegion(
+                                    markers,
+                                    { id: marker.id },
+                                    duration
+                                  );
+                                  return (
+                                    <option key={marker.id} value={marker.id}>
+                                      {marker.name} · {formatTime(marker.time)}
+                                      {region ? `–${formatTime(region.end)}` : ""}
+                                      {i === sortedMarkers.length - 1
+                                        ? " (até o fim)"
+                                        : ""}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                              {sortedMarkers.length === 0 ? (
+                                <small className="muted">
+                                  Detecte as seções automaticamente ou crie
+                                  marcadores acima para vincular a repetição a
+                                  uma área.
+                                  {block.sectionName
+                                    ? ` Este bloco espera a seção “${block.sectionName}” e religa sozinho quando ela existir.`
+                                    : ""}
+                                </small>
+                              ) : block.sectionName && r.region ? (
+                                <p className="repeat-linked-area" role="status">
+                                  Área vinculada:{" "}
+                                  <strong>{block.sectionName}</strong> ·{" "}
+                                  {formatTime(r.region.start)}–
+                                  {formatTime(r.region.end)} (
+                                  {formatTime(r.region.end - r.region.start)})
+                                  {r.live
+                                    ? " — do início da seção até a próxima seção/fim."
+                                    : " — tempos salvos; a seção ainda não existe nesta sessão."}
+                                </p>
+                              ) : (
+                                <small className="muted">
+                                  Escolha a seção que vai repetir.
+                                </small>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="form-grid">
+                              <div>
+                                <label htmlFor={`repeat-start-${block.id}`}>
+                                  Início A (segundos)
+                                  {r.manualStart !== null
+                                    ? ` — ${formatTime(r.manualStart)}`
+                                    : ""}
+                                </label>
+                                <input
+                                  id={`repeat-start-${block.id}`}
+                                  className="text-input"
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={block.manualStart}
+                                  disabled={!repeatEnabled}
+                                  onChange={(e) =>
+                                    updateRepeatBlock(block.id, {
+                                      manualStart: e.target.value,
+                                    })
+                                  }
+                                />
+                                <button
+                                  className="btn btn-ghost btn-small btn-block"
+                                  disabled={!repeatEnabled}
+                                  onClick={() =>
+                                    updateRepeatBlock(block.id, {
+                                      manualStart: position.toFixed(1),
+                                    })
+                                  }
+                                >
+                                  A NA POSIÇÃO ATUAL
+                                </button>
+                              </div>
+                              <div>
+                                <label htmlFor={`repeat-end-${block.id}`}>
+                                  Final B (segundos)
+                                  {r.manualEnd !== null
+                                    ? ` — ${formatTime(r.manualEnd)}`
+                                    : ""}
+                                </label>
+                                <input
+                                  id={`repeat-end-${block.id}`}
+                                  className="text-input"
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={block.manualEnd}
+                                  disabled={!repeatEnabled}
+                                  onChange={(e) =>
+                                    updateRepeatBlock(block.id, {
+                                      manualEnd: e.target.value,
+                                    })
+                                  }
+                                />
+                                <button
+                                  className="btn btn-ghost btn-small btn-block"
+                                  disabled={!repeatEnabled}
+                                  onClick={() =>
+                                    updateRepeatBlock(block.id, {
+                                      manualEnd: position.toFixed(1),
+                                    })
+                                  }
+                                >
+                                  B NA POSIÇÃO ATUAL
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="form-grid">
+                            <div>
+                              <label htmlFor={`repeat-count-${block.id}`}>
+                                Quantas vezes a área toca (máx.{" "}
+                                {MAX_REPEAT_PASSES}x)
+                              </label>
+                              <select
+                                id={`repeat-count-${block.id}`}
+                                className="text-input"
+                                value={block.totalPasses}
+                                disabled={!repeatEnabled}
+                                onChange={(e) =>
+                                  updateRepeatBlock(block.id, {
+                                    totalPasses: e.target.value,
+                                    ...(e.target.value !== "infinite"
+                                      ? {
+                                          patternLength: clampPassCount(
+                                            Number(e.target.value)
+                                          ),
+                                        }
+                                      : {}),
+                                  })
+                                }
+                              >
+                                {Array.from(
+                                  { length: MAX_REPEAT_PASSES },
+                                  (_, i) => i + 1
+                                ).map((n) => (
+                                  <option key={n} value={String(n)}>
+                                    {n}x{n === 1 ? " (uma passagem só)" : ""}
+                                  </option>
+                                ))}
+                                <option value="infinite" disabled={!isLastByPosition}>
+                                  Infinito ∞ (até pausar/parar)
+                                  {!isLastByPosition ? " — só o último bloco" : ""}
+                                </option>
+                              </select>
+                              {!isLastByPosition && (
+                                <small className="muted">
+                                  Infinito só no último bloco da música,
+                                  senão os próximos nunca chegariam.
+                                </small>
+                              )}
+                            </div>
+                            {block.totalPasses === "infinite" && (
+                              <div>
+                                <label htmlFor={`repeat-pattern-${block.id}`}>
+                                  Alternar faixas entre quantas passagens
+                                </label>
+                                <select
+                                  id={`repeat-pattern-${block.id}`}
+                                  className="text-input"
+                                  value={String(block.patternLength)}
+                                  disabled={!repeatEnabled}
+                                  onChange={(e) =>
+                                    updateRepeatBlock(block.id, {
+                                      patternLength: clampPassCount(
+                                        Number(e.target.value)
+                                      ),
+                                    })
+                                  }
+                                >
+                                  {Array.from(
+                                    { length: MAX_REPEAT_PASSES },
+                                    (_, i) => i + 1
+                                  ).map((n) => (
+                                    <option key={n} value={String(n)}>
+                                      {n} {n === 1 ? "passagem" : "passagens"} em
+                                      ciclo
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </div>
+
+                          <h3 className="repeat-passes-title">
+                            Faixas de cada passagem
+                          </h3>
+                          {tracks.length === 0 ? (
+                            <p className="muted">
+                              Importe as faixas WAV para escolher quais tocam
+                              em cada passagem. Por padrão, todas tocam em
+                              todas.
+                            </p>
+                          ) : (
+                            <div className="repeat-passes">
+                              {Array.from(
+                                { length: patternLength },
+                                (_, passIndex) => {
+                                  const selection =
+                                    block.passes[passIndex] ?? null;
+                                  const audibleCount = tracks.filter((t) =>
+                                    isTrackInPass(selection, t.sourceName)
+                                  ).length;
+                                  return (
+                                    <div
+                                      key={passIndex}
+                                      className={`repeat-pass-row${
+                                        currentPass &&
+                                        playing &&
+                                        currentPass.blockId === block.id &&
+                                        currentPass.patternIndex === passIndex
+                                          ? " repeat-pass-current"
+                                          : ""
+                                      }`}
+                                    >
+                                      <div className="repeat-pass-head">
+                                        <strong>{passIndex + 1}ª vez</strong>
+                                        <span className="muted">
+                                          {selection === null
+                                            ? "todas as faixas"
+                                            : audibleCount === 0
+                                            ? "silêncio"
+                                            : `${audibleCount} de ${tracks.length} faixas`}
+                                        </span>
+                                        <span className="repeat-pass-actions">
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-small"
+                                            disabled={
+                                              !repeatEnabled ||
+                                              selection === null
+                                            }
+                                            onClick={() =>
+                                              updateRepeatBlock(block.id, {
+                                                passes: block.passes.map(
+                                                  (sel, i) =>
+                                                    i === passIndex ? null : sel
+                                                ),
+                                              })
+                                            }
+                                          >
+                                            TODAS
+                                          </button>
+                                          {passIndex > 0 && (
+                                            <button
+                                              type="button"
+                                              className="btn btn-ghost btn-small"
+                                              disabled={!repeatEnabled}
+                                              onClick={() =>
+                                                updateRepeatBlock(block.id, {
+                                                  passes: block.passes.map(
+                                                    (sel, i) =>
+                                                      i === passIndex
+                                                        ? block.passes[
+                                                            passIndex - 1
+                                                          ] === null
+                                                          ? null
+                                                          : [
+                                                              ...(block.passes[
+                                                                passIndex - 1
+                                                              ] as string[]),
+                                                            ]
+                                                        : sel
+                                                  ),
+                                                })
+                                              }
+                                            >
+                                              COPIAR ANTERIOR
+                                            </button>
+                                          )}
+                                        </span>
+                                      </div>
+                                      <div
+                                        className="repeat-pass-chips"
+                                        role="group"
+                                        aria-label={`Faixas da ${passIndex + 1}ª passagem do bloco ${label}`}
+                                      >
+                                        {tracks.map((track) => {
+                                          const on = isTrackInPass(
+                                            selection,
+                                            track.sourceName
+                                          );
+                                          return (
+                                            <button
+                                              key={track.id}
+                                              type="button"
+                                              className={`repeat-track-chip${on ? " chip-on" : ""}`}
+                                              aria-pressed={on}
+                                              aria-label={`${track.name} na ${passIndex + 1}ª passagem de ${label}: ${on ? "toca" : "não toca"}`}
+                                              disabled={!repeatEnabled}
+                                              onClick={() =>
+                                                updateRepeatBlock(block.id, {
+                                                  passes: block.passes.map(
+                                                    (sel, i) =>
+                                                      i === passIndex
+                                                        ? toggleTrackInPass(
+                                                            sel,
+                                                            tracks.map(
+                                                              (t) => t.sourceName
+                                                            ),
+                                                            track.sourceName
+                                                          )
+                                                        : sel
+                                                  ),
+                                                })
+                                              }
+                                            >
+                                              <span
+                                                className="repeat-track-dot"
+                                                style={{ background: track.color }}
+                                                aria-hidden="true"
+                                              />
+                                              {track.name}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  );
+                                }
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
-              {repeatAreaMode === "section" ? (
-                <div className="repeat-section-box">
-                  <label htmlFor="repeat-section">Seção vinculada</label>
-                  <select
-                    id="repeat-section"
-                    className="text-input"
-                    disabled={!repeatEnabled || sortedMarkers.length === 0}
-                    value={linkedSection?.id ?? ""}
-                    onChange={(e) => {
-                      const marker = sortedMarkers.find(
-                        (m) => m.id === e.target.value
-                      );
-                      if (!marker) return;
-                      const region = sectionRegion(
-                        markers,
-                        { id: marker.id },
-                        duration
-                      );
-                      setLinkedSection({
-                        id: marker.id,
-                        name: marker.name,
-                        start: region?.start ?? marker.time,
-                        end: region?.end ?? null,
-                      });
-                    }}
-                  >
-                    <option value="" disabled>
-                      {sortedMarkers.length === 0
-                        ? "Nenhuma seção ainda"
-                        : "Escolha a seção…"}
-                    </option>
-                    {sortedMarkers.map((marker, i) => {
-                      const region = sectionRegion(
-                        markers,
-                        { id: marker.id },
-                        duration
-                      );
-                      return (
-                        <option key={marker.id} value={marker.id}>
-                          {marker.name} · {formatTime(marker.time)}
-                          {region ? `–${formatTime(region.end)}` : ""}
-                          {i === sortedMarkers.length - 1 ? " (até o fim)" : ""}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  {sortedMarkers.length === 0 ? (
-                    <small className="muted">
-                      Detecte as seções automaticamente ou crie marcadores
-                      acima para vincular a repetição a uma área.
-                      {linkedSection
-                        ? ` O plano salvo espera a seção “${linkedSection.name}”${
-                            linkedRegionSnapshot
-                              ? ` (${formatTime(linkedRegionSnapshot.start)}–${formatTime(linkedRegionSnapshot.end)})`
-                              : ""
-                          } e religa sozinho quando ela existir.`
-                        : ""}
-                    </small>
-                  ) : linkedSection && effectiveRegion ? (
-                    <p className="repeat-linked-area" role="status">
-                      Área vinculada: <strong>{linkedSection.name}</strong> ·{" "}
-                      {formatTime(effectiveRegion.start)}–
-                      {formatTime(effectiveRegion.end)} (
-                      {formatTime(effectiveRegion.end - effectiveRegion.start)})
-                      {linkedRegionLive
-                        ? " — do início da seção até a próxima seção/fim."
-                        : " — tempos salvos; a seção ainda não existe nesta sessão."}
-                    </p>
-                  ) : (
-                    <small className="muted">
-                      Escolha a seção que vai repetir.
-                    </small>
-                  )}
-                </div>
-              ) : (
-                <div className="form-grid">
-                  <div>
-                    <label htmlFor="repeat-start">
-                      Início A (segundos){manualRepeatStart !== null ? ` — ${formatTime(manualRepeatStart)}` : ""}
-                    </label>
-                    <input
-                      id="repeat-start"
-                      className="text-input"
-                      type="text"
-                      inputMode="decimal"
-                      value={repeatStartInput}
-                      disabled={!repeatEnabled}
-                      onChange={(e) => setRepeatStartInput(e.target.value)}
-                    />
-                    <button
-                      className="btn btn-ghost btn-small btn-block"
-                      disabled={!repeatEnabled}
-                      onClick={() => setRepeatStartInput(position.toFixed(1))}
-                    >
-                      A NA POSIÇÃO ATUAL
-                    </button>
-                  </div>
-                  <div>
-                    <label htmlFor="repeat-end">
-                      Final B (segundos){manualRepeatEnd !== null ? ` — ${formatTime(manualRepeatEnd)}` : ""}
-                    </label>
-                    <input
-                      id="repeat-end"
-                      className="text-input"
-                      type="text"
-                      inputMode="decimal"
-                      value={repeatEndInput}
-                      disabled={!repeatEnabled}
-                      onChange={(e) => setRepeatEndInput(e.target.value)}
-                    />
-                    <button
-                      className="btn btn-ghost btn-small btn-block"
-                      disabled={!repeatEnabled}
-                      onClick={() => setRepeatEndInput(position.toFixed(1))}
-                    >
-                      B NA POSIÇÃO ATUAL
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="form-grid">
-                <div>
-                  <label htmlFor="repeat-count">
-                    Quantas vezes a área toca (máx. {MAX_REPEAT_PASSES}x)
-                  </label>
-                  <select
-                    id="repeat-count"
-                    className="text-input"
-                    value={repeatCount}
-                    disabled={!repeatEnabled}
-                    onChange={(e) => {
-                      setRepeatCount(e.target.value);
-                      if (e.target.value !== "infinite") {
-                        setPatternLength(clampPassCount(Number(e.target.value)));
-                      }
-                    }}
-                  >
-                    {Array.from({ length: MAX_REPEAT_PASSES }, (_, i) => i + 1).map(
-                      (n) => (
-                        <option key={n} value={String(n)}>
-                          {n}x{n === 1 ? " (uma passagem só)" : ""}
-                        </option>
+              <button
+                type="button"
+                className="btn btn-primary btn-block repeat-add-block"
+                disabled={
+                  !repeatEnabled || repeatBlocks.length >= MAX_REPEAT_BLOCKS
+                }
+                onClick={() => {
+                  const unused = sortedMarkers.find(
+                    (m) =>
+                      !repeatBlocks.some(
+                        (b) =>
+                          b.areaMode === "section" &&
+                          b.sectionName?.trim().toLowerCase() ===
+                            m.name.trim().toLowerCase()
                       )
-                    )}
-                    <option value="infinite">Infinito ∞ (até pausar/parar)</option>
-                  </select>
-                </div>
-                {repeatCount === "infinite" && (
-                  <div>
-                    <label htmlFor="repeat-pattern">
-                      Alternar faixas entre quantas passagens
-                    </label>
-                    <select
-                      id="repeat-pattern"
-                      className="text-input"
-                      value={String(patternLength)}
-                      disabled={!repeatEnabled}
-                      onChange={(e) =>
-                        setPatternLength(clampPassCount(Number(e.target.value)))
+                  );
+                  const region = unused
+                    ? sectionRegion(markers, { id: unused.id }, duration)
+                    : null;
+                  const lastEnd = orderedBlocks.length
+                    ? orderedBlocks[orderedBlocks.length - 1].region.end
+                    : 0;
+                  const base = defaultRepeatBlock(newId());
+                  const created: RepeatBlockState = unused
+                    ? {
+                        ...base,
+                        areaMode: "section",
+                        linkedId: unused.id,
+                        sectionName: unused.name,
+                        sectionStart: region?.start ?? unused.time,
+                        sectionEnd: region?.end ?? null,
+                        totalPasses: "2",
+                        patternLength: 2,
                       }
-                    >
-                      {Array.from(
-                        { length: MAX_REPEAT_PASSES },
-                        (_, i) => i + 1
-                      ).map((n) => (
-                        <option key={n} value={String(n)}>
-                          {n} {n === 1 ? "passagem" : "passagens"} em ciclo
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
+                    : {
+                        ...base,
+                        linkedId: null,
+                        manualStart: String(Math.min(lastEnd, duration || lastEnd)),
+                        manualEnd: String(
+                          Math.min(
+                            (duration || lastEnd + 10),
+                            Math.min(lastEnd, duration || lastEnd) + 10
+                          )
+                        ),
+                        totalPasses: "2",
+                        patternLength: 2,
+                      };
+                  // Se havia um bloco infinito, ele deixa de ser o último:
+                  // vira a quantidade de passagens configurada, com aviso.
+                  let converted = false;
+                  setRepeatBlocks((old) => [
+                    ...old.map((b) => {
+                      if (b.totalPasses !== "infinite") return b;
+                      converted = true;
+                      return {
+                        ...b,
+                        totalPasses: String(clampPassCount(b.patternLength)),
+                      };
+                    }),
+                    created,
+                  ]);
+                  setExpandedBlockId(created.id);
+                  showStatus(
+                    "info",
+                    unused
+                      ? `Nova repetição adicionada na seção “${unused.name}” (2x). Ajuste quantidade e faixas no bloco aberto.${converted ? " O bloco que estava infinito virou quantidade finita, porque agora há outro depois dele." : ""}`
+                      : `Nova repetição adicionada em A/B manual (2x). Ajuste os tempos para não sobrepor os outros blocos.${converted ? " O bloco que estava infinito virou quantidade finita, porque agora há outro depois dele." : ""}`
+                  );
+                }}
+              >
+                + ADICIONAR REPETIÇÃO
+                {repeatBlocks.length >= MAX_REPEAT_BLOCKS
+                  ? ` (máx. ${MAX_REPEAT_BLOCKS})`
+                  : ""}
+              </button>
 
-              <fieldset className="repeat-finish" disabled={!repeatEnabled || repeatCount === "infinite"}>
-                <legend>Depois das repetições</legend>
+              <fieldset
+                className="repeat-finish"
+                disabled={!repeatEnabled || hasInfiniteBlock}
+              >
+                <legend>Depois da última repetição</legend>
                 <label className="check-label" htmlFor="repeat-finish-continue">
                   <input
                     id="repeat-finish-continue"
@@ -5321,8 +5849,8 @@ export default function App() {
                     checked={repeatFinish === "continue"}
                     onChange={() => setRepeatFinish("continue")}
                   />
-                  Continuar a música — segue do fim da área, com todas as
-                  faixas de volta ao normal
+                  Continuar a música — segue do fim da última área, com todas
+                  as faixas de volta ao normal
                 </label>
                 <label className="check-label" htmlFor="repeat-finish-stop">
                   <input
@@ -5334,9 +5862,10 @@ export default function App() {
                   />
                   Parar — a música acaba no fim da última repetição
                 </label>
-                {repeatCount === "infinite" && (
+                {hasInfiniteBlock && (
                   <small className="muted">
-                    No infinito não há última repetição: toca até pausar/parar.
+                    O último bloco está infinito: não há última repetição,
+                    toca até pausar/parar.
                   </small>
                 )}
               </fieldset>
@@ -5353,154 +5882,19 @@ export default function App() {
                 tocam a música normalmente)
               </label>
 
-              <h3 className="repeat-passes-title">
-                Faixas de cada passagem
-              </h3>
-              {tracks.length === 0 ? (
-                <p className="muted">
-                  Importe as faixas WAV para escolher quais tocam em cada
-                  passagem. Por padrão, todas tocam em todas.
-                </p>
-              ) : (
-                <div className="repeat-passes">
-                  {Array.from(
-                    { length: effectivePatternLength },
-                    (_, passIndex) => {
-                      const selection = passSelections[passIndex] ?? null;
-                      const audibleCount = tracks.filter((t) =>
-                        isTrackInPass(selection, t.sourceName)
-                      ).length;
-                      return (
-                        <div
-                          key={passIndex}
-                          className={`repeat-pass-row${
-                            currentPass && playing &&
-                            ((currentPass.pass - 1) % effectivePatternLength) ===
-                              passIndex
-                              ? " repeat-pass-current"
-                              : ""
-                          }`}
-                        >
-                          <div className="repeat-pass-head">
-                            <strong>{passIndex + 1}ª vez</strong>
-                            <span className="muted">
-                              {selection === null
-                                ? "todas as faixas"
-                                : audibleCount === 0
-                                ? "silêncio"
-                                : `${audibleCount} de ${tracks.length} faixas`}
-                            </span>
-                            <span className="repeat-pass-actions">
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-small"
-                                disabled={!repeatEnabled || selection === null}
-                                onClick={() =>
-                                  setPassSelections((old) =>
-                                    old.map((p, i) =>
-                                      i === passIndex ? null : p
-                                    )
-                                  )
-                                }
-                              >
-                                TODAS
-                              </button>
-                              {passIndex > 0 && (
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-small"
-                                  disabled={!repeatEnabled}
-                                  onClick={() =>
-                                    setPassSelections((old) =>
-                                      old.map((p, i) =>
-                                        i === passIndex
-                                          ? old[passIndex - 1] === null
-                                            ? null
-                                            : [...(old[passIndex - 1] as string[])]
-                                          : p
-                                      )
-                                    )
-                                  }
-                                >
-                                  COPIAR ANTERIOR
-                                </button>
-                              )}
-                            </span>
-                          </div>
-                          <div
-                            className="repeat-pass-chips"
-                            role="group"
-                            aria-label={`Faixas da ${passIndex + 1}ª passagem`}
-                          >
-                            {tracks.map((track) => {
-                              const on = isTrackInPass(
-                                selection,
-                                track.sourceName
-                              );
-                              return (
-                                <button
-                                  key={track.id}
-                                  type="button"
-                                  className={`repeat-track-chip${on ? " chip-on" : ""}`}
-                                  aria-pressed={on}
-                                  aria-label={`${track.name} na ${passIndex + 1}ª passagem: ${on ? "toca" : "não toca"}`}
-                                  disabled={!repeatEnabled}
-                                  onClick={() =>
-                                    setPassSelections((old) =>
-                                      old.map((p, i) =>
-                                        i === passIndex
-                                          ? toggleTrackInPass(
-                                              p,
-                                              tracks.map((t) => t.sourceName),
-                                              track.sourceName
-                                            )
-                                          : p
-                                      )
-                                    )
-                                  }
-                                >
-                                  <span
-                                    className="repeat-track-dot"
-                                    style={{ background: track.color }}
-                                    aria-hidden="true"
-                                  />
-                                  {track.name}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    }
-                  )}
-                </div>
-              )}
-
               <div className="chip-row">
-                {repeatAreaMode === "manual" && (
-                  <button
-                    className="btn btn-ghost btn-small"
-                    disabled={!repeatEnabled}
-                    onClick={() => {
-                      setRepeatStartInput("0");
-                      setRepeatEndInput(String(Math.min(10, duration || 10)));
-                    }}
-                  >
-                    RESETAR A/B
-                  </button>
-                )}
                 {loopTotalFromStart !== null && (
                   <span className="muted">
                     {Number.isFinite(loopTotalFromStart)
-                      ? `Do início, leva cerca de ${formatTime(loopTotalFromStart)} no total.`
-                      : "Infinito: toca até pausar/parar."}
+                      ? `Do início, com a programação inteira, leva cerca de ${formatTime(loopTotalFromStart)} no total.`
+                      : "Infinito no último bloco: toca até pausar/parar."}
                   </span>
                 )}
               </div>
               {currentPassLabel && (
                 <p className="repeat-current" role="status">
                   ▶ {currentPassLabel}
-                  {repeatCount !== "infinite"
+                  {!hasInfiniteBlock
                     ? repeatFinish === "continue"
                       ? " · depois continua a música"
                       : " · depois para"
@@ -5522,12 +5916,15 @@ export default function App() {
                 </div>
               )}
               <small className="muted">
-                O plano fica salvo neste aparelho (área, quantidade, fim e
-                faixas de cada passagem pelo nome do arquivo) e volta ao
-                reimportar faixas com o mesmo nome. Mudar o plano durante o
-                play reinicia da posição atual, contando as passagens do
-                começo. Pausar/buscar dentro da área também reinicia a
-                contagem.
+                A programação fica salva neste aparelho (blocos, áreas,
+                quantidades, fim e faixas de cada passagem pelo nome do
+                arquivo) e volta ao reimportar faixas com o mesmo nome. Os
+                blocos tocam na ordem em que aparecem na música e as áreas
+                não podem se sobrepor. Bloco cuja área já passou quando você
+                dá play vale na próxima vez que a área for alcançada (voltar
+                ou recomeçar). Mudar a programação durante o play reinicia da
+                posição atual. No Modo ao vivo, a próxima música só entra
+                depois da programação inteira.
               </small>
             </div>
           </section>
@@ -5963,7 +6360,7 @@ export default function App() {
                     <li>Salvar guarda só o nome do projeto neste dispositivo — nenhum áudio sai do aparelho.</li>
                     <li>Alteração de BPM e de tom só valem com os quadrados marcados na aba TEMPO/TOM; o BPM preserva o tom e o tom preserva o andamento. Mudanças extremas podem gerar artefatos leves.</li>
                     <li>Seções automáticas são sugestões pela energia: confira os marcadores.</li>
-                    <li>Plano de repetições: área por seção ou A/B manual, 1x a 10x (ou infinito), faixas por passagem e fim em continuar a música ou parar. Pausar/buscar dentro da área reinicia a contagem.</li>
+                    <li>Plano de repetições: até 6 blocos programados na mesma música (ex.: verso e depois refrão), cada um com área por seção ou A/B manual, 1x a 10x (infinito só no último bloco), faixas por passagem e fim em continuar a música ou parar depois do último bloco.</li>
                     <li>Trocar de app no celular pode pausar o áudio; mantenha a tela ativa.</li>
                     <li>Duplo toque no fader volta a 0 dB; duplo toque no pan centraliza.</li>
                   </ul>

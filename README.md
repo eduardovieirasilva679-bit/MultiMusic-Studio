@@ -101,30 +101,48 @@ caps 25×30px (master 20×26px), linha 112px; iPad deitado linha 230px,
 caps 36×48px (master 29×41px). O fader de BPM não mudou.
 Selo: “Versão 2026.12.25 · faders bem menores”.
 
-## Plano de repetições por seção e faixa (2026.12.25)
+## Plano de repetições: vários blocos programados (2026.12.25)
 
-Na aba **LINHA DO TEMPO**, o cartão **PLANO DE REPETIÇÕES** substitui a
-repetição A/B antiga:
+Na aba **LINHA DO TEMPO**, o cartão **PLANO DE REPETIÇÕES** programa
+**até 6 blocos de repetição na mesma música** — ex.: repetir o VERSO e
+depois o REFRÃO. A música toca normal, repete cada bloco ao chegar
+nele, continua e repete o próximo; depois do último bloco vale o fim
+escolhido.
 
-- **Área**: vincular a uma seção (verso, refrão, ponte etc., inclusive
-  detectada automaticamente — vale do início da seção até a próxima
-  seção/fim) ou A/B manual, mostrando a área e os tempos dela.
-- **Quantidade**: de **1x a 10x** (quantas vezes a área toca), ou
-  infinito alternando as configurações de faixas em ciclo.
-- **Faixas de cada passagem**: chips com nome e cor da faixa ligam/
-  desligam quem toca em cada vez — ex.: 1ª teclado+bateria+baixo+violão,
-  2ª violão+teclado, 3ª só teclado. Atalhos TODAS e COPIAR ANTERIOR.
-  Por padrão todas tocam em todas; passagem sem faixa toca em silêncio
-  (com aviso). É uma camada sobre mute/solo/volume: fora da área tudo
-  volta ao normal sem apagar suas escolhas.
-- **Depois das repetições**: continuar a música (segue do fim da área,
-  todas as faixas de volta) ou parar (acaba no fim da última passagem).
-- Durante o play, a linha da música e o transporte mostram
-  “Repetição 2 de 3 · teclado, violao”.
-- O plano fica salvo neste aparelho (área, quantidade, fim e faixas por
-  passagem pelo nome do arquivo) e volta ao reimportar faixas com o
-  mesmo nome. Se a seção vinculada sumir, avisa e volta para o A/B
-  manual nos tempos que ela tinha; renomear mantém o vínculo.
+- **Blocos**: lista recolhível com resumo (“1 · VERSO · 2x ·
+  00:00–00:03 · depois continua”), botão **+ ADICIONAR REPETIÇÃO**
+  (já entra na próxima seção livre, se houver), duplicar e remover.
+  Os blocos executam na ordem em que aparecem na música e as áreas
+  **não podem se sobrepor** (aviso em pt-BR). Bloco cuja área já
+  passou quando você dá play vale na próxima vez que a área for
+  alcançada (voltar/buscar/recomeçar); começar dentro da área conta
+  como 1ª passagem parcial.
+- **Cada bloco** tem área vinculada a uma seção (verso, refrão, ponte
+  etc., inclusive detectada automaticamente — do início da seção até a
+  próxima seção/fim) ou A/B manual, quantidade de **1x a 10x** e
+  faixas de cada passagem por chips com nome e cor — ex.: 1ª
+  teclado+bateria+baixo+violão, 2ª violão+teclado, 3ª só teclado
+  (atalhos TODAS e COPIAR ANTERIOR; padrão todas em todas; passagem
+  sem faixa toca em silêncio, com aviso). É uma camada sobre
+  mute/solo/volume: fora dos blocos tudo volta ao normal.
+- **Infinito** só pode ser o **último bloco** pela posição (senão os
+  próximos nunca chegariam); alterna as configurações de faixas em
+  ciclo. Adicionar um bloco depois de um infinito converte o infinito
+  para a quantidade configurada, com aviso.
+- **Depois da última repetição**: continuar a música (segue do fim da
+  última área, todas as faixas de volta) ou parar (acaba no fim do
+  último bloco).
+- Durante o play, linha da música, transporte e cartão mostram
+  “Bloco 2 · REFRÃO · Repetição 1 de 2 · teclado, violao”.
+- A programação fica salva neste aparelho (blocos, áreas, quantidades,
+  fim e faixas por passagem pelo nome do arquivo) e volta ao
+  reimportar faixas com o mesmo nome; o plano antigo de um bloco migra
+  sozinho para a lista. Se a seção de um bloco sumir, avisa e aquele
+  bloco volta para o A/B manual nos tempos que tinha; renomear mantém
+  o vínculo. No Modo ao vivo, a próxima música só entra depois da
+  programação inteira.
+
+Selo: “Versão 2026.12.25 · várias repetições programadas”.
 
 ## Modo ao vivo / setlist (2026.12.25)
 

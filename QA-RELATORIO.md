@@ -823,3 +823,47 @@ Selo: “Versão 2026.12.25 · rotação e varredura completa”.
 Limitação honesta: varredura local com faixas sintéticas curtas;
 a confirmação final é girar celular e iPad reais nas telas
 principais (mixer tocando, TEMPO/TOM, palco do ao vivo).
+
+
+## Várias repetições programadas (2026-12-25)
+
+Pedido: mais de uma parte de repetição na mesma música (ex.: verso e
+depois refrão). Implementado como lista de até 6 blocos no cartão
+PLANO DE REPETIÇÕES (recolhíveis, resumo fechado, + ADICIONAR
+REPETIÇÃO pegando a próxima seção livre, duplicar, remover), cada
+bloco com área por seção/A/B manual, 1x–10x, faixas por passagem e o
+fim global (continuar/parar) depois do último bloco. Execução na
+ordem da posição na música; sobreposição de áreas bloqueada com
+mensagem em pt-BR; infinito só no último bloco (adicionar bloco
+depois converte o infinito em quantidade finita, com aviso); bloco já
+passado ao dar play vale na próxima vez que a área for alcançada;
+começar dentro da área é 1ª passagem parcial. Motor por trechos
+programados por faixa (fontes agendadas contíguas, ganho do plano com
+rampa de ±20ms por bloco/passagem), camada sobre mute/solo/volume/pan,
+RPT e faixas curtas por bloco, clique sincronizado e posição visual
+pela programação, Modo ao vivo avançando só após a programação
+inteira. Plano antigo de um bloco migra sozinho; seção
+excluída/renomeada tratada por bloco; trocar de música no ao vivo
+solta os vínculos sem desvincular para A/B.
+
+Verificação: tsc ✅, testes 75/75 (8 novos: ordem, programação
+verso→refrão continuar/parar, bloco passado/parcial, sobreposição,
+infinito só no último + ciclo, limite de 6, migração), build sem
+warnings. Exercitado no Chrome local com teclado/bateria/baixo/violao
+sintéticos de 6s, marcadores VERSO 0s/REFRÃO 3s/FINAL 5s: migração do
+plano antigo conferida no resumo e no localStorage; + ADICIONAR pegou
+o REFRÃO; refrão ajustado para 3x com chips (2ª violão+teclado, 3ª só
+teclado); play mostrou no indicador Bloco 1 VERSO 1/2 (tudo) → 2/2
+(só teclado) → Bloco 2 REFRÃO 1/3 (tudo) → 2/3 (teclado, violao) →
+3/3 (só teclado) → parou em 00:05 com “Repetições concluídas”. Em
+segunda rodada no mixer, medidores confirmaram: verso 2ª só teclado
+(88%, demais 0%), entre blocos tudo de volta, refrão 2ª teclado+
+violao (bateria/baixo 0%), depois do último bloco tudo de volta
+(continuar). Sobreposição A/B 0–4 × 3–5 mostrou o erro em pt-BR.
+Fotos `blocos-retrato.png`, `blocos-lista-retrato.png` (412×915) e
+`blocos-paisagem.png` (915×412) conferidas sem corte/sobreposição.
+Limitações: programação é uma só para a sessão/música tocando (não é
+por música da biblioteca); mudar durante o play reinicia da posição
+atual; faixas sintéticas curtas — confirmação final no aparelho do
+Eduardo com as faixas reais. Selo: “Versão 2026.12.25 · várias
+repetições programadas”.
