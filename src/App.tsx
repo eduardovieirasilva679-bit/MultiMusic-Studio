@@ -914,6 +914,16 @@ export default function App() {
   const [trackMeters, setTrackMeters] = useState<Record<string, number>>({});
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [status, setStatus] = useState<Status>(null);
+  // Avisos de sucesso/info somem sozinhos para não cobrir os faders;
+  // erro fica até a pessoa fechar, para não perder a informação.
+  useEffect(() => {
+    if (!status || status.kind === "error") return;
+    const t = window.setTimeout(
+      () => setStatus(null),
+      status.kind === "success" ? 4500 : 6500
+    );
+    return () => window.clearTimeout(t);
+  }, [status]);
   const [initialPlan] = useState<PersistedRepeatPlan>(() => readRepeatPlan());
   const [repeatEnabled, setRepeatEnabled] = useState(initialPlan.enabled);
   const [repeatSelectedOnly, setRepeatSelectedOnly] = useState(
@@ -3907,7 +3917,9 @@ export default function App() {
                         : "Adicione músicas prontas abaixo para montar a biblioteca."}
                     </p>
                     <p className="live-position">
-                      {formatTime(displayPosition)} / {formatTime(duration)}
+                      {current
+                        ? `${formatTime(displayPosition)} / ${formatTime(duration)}`
+                        : "00:00 / 00:00"}
                       {currentPassLabel ? ` · ${currentPassLabel}` : ""}
                     </p>
                     <div className="live-controls">
@@ -3944,9 +3956,9 @@ export default function App() {
                           onClick={() =>
                             void playLiveSong(liveIndex ?? 0)
                           }
-                          aria-label={paused ? "Retomar" : "Tocar a setlist"}
+                          aria-label={paused && liveIndex !== null ? "Retomar" : "Tocar a setlist"}
                         >
-                          ▶<span>{paused ? "RETOMAR" : "TOCAR"}</span>
+                          ▶<span>{paused && liveIndex !== null ? "RETOMAR" : "TOCAR"}</span>
                         </button>
                       )}
                       <button
@@ -4586,7 +4598,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · biblioteca ao vivo com capas automáticas
+                Versão 2026.12.25 · rotação e varredura completa
               </p>
             </div>
           </div>

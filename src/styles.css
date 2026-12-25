@@ -4098,3 +4098,20 @@ input[type="checkbox"] {
     font-size: 15px;
   }
 }
+
+/* ---------- Varredura de rotação/QA (2026-12-25) ---------- */
+/* Fundo escuro também fora do shell: ao girar/rolar nunca aparece branco. */
+html, body { background: #10151d; color-scheme: dark; }
+/* Aviso não cobre a largura toda em paisagem: caixa contida à direita. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .status-toast { left: auto; width: min(520px, calc(100vw - 20px)); }
+}
+/* MUTE/SOLO/RPT nunca cortam o texto com fonte grande. */
+.toggle-btn { min-width: 0; overflow: hidden; text-overflow: clip; white-space: nowrap; font-size: clamp(9px, calc(11px * var(--font-scale)), 13px); letter-spacing: 0; }
+/* Bolinha de cor: área de toque maior que o desenho, sem mudar o layout. */
+.channel-color-btn { position: relative; }
+.channel-color-btn::after { content: ""; position: absolute; inset: -7px -4px; }
+/* Título da tela recebe foco programático (leitor de tela): sem caixa visual. */
+h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
+/* Abas sempre iguais e inteiras, mesmo com fonte muito grande. */
+.tab { min-width: 0; padding-inline: 2px; font-size: clamp(10px, calc(13px * var(--font-scale)), 15px); letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

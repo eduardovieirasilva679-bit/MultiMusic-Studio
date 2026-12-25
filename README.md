@@ -183,4 +183,42 @@ Selo: “Versão 2026.12.25 · repetições e modo ao vivo”.
   renomear não sobrescreve. Só a URL da capa da busca é referenciada;
   nenhuma imagem de terceiros é baixada/embutida no repositório.
 
-Selo: “Versão 2026.12.25 · biblioteca ao vivo com capas automáticas”.
+Selo anterior: “Versão 2026.12.25 · biblioteca ao vivo com capas automáticas”.
+
+## Varredura de rotação e QA completo (2026-12-25)
+
+Matriz varrida com Chrome/Puppeteer local, fotografando e auditando
+corte/sobreposição/rolagem em 16 estados por viewport (introdução,
+menu, Configurações, Projetos salvos, Criar faixa, MultiMusic Pro,
+Modo ao vivo vazio/com música, trocar capa, mixer vazio/com faixas,
+paleta de cor, LINHA DO TEMPO, TEMPO/TOM, PROJETO): celular
+412×915, 360×740, 915×412, 800×360, 740×360; iPad 820×1180,
+768×1024, 1180×820, 1024×768; computador 1366×768 e 1920×1080 —
+240 auditorias sem estouro horizontal. Extras: fonte Muito grande
+(1,30) em celular retrato/paisagem e iPad, tema Amarelo, conteúdo
+máximo (18 faixas com nomes longos, plano 10x com 180 chips,
+biblioteca 6/6) e fluxos de ponta a ponta com rotação no meio do
+play, no palco e em TEMPO/TOM (estado e posição preservados).
+
+Defeitos achados e corrigidos nesta varredura:
+- Aviso (toast) de sucesso/info nunca sumia e cobria os faders:
+  agora some sozinho (4,5s/6,5s; erro fica até fechar) e em
+  paisagem curta fica contido à direita, sem cobrir o banco todo.
+- Fundo branco aparecia ao girar/rolar além do shell: fundo escuro
+  e `color-scheme: dark` em html/body; `viewport-fit=cover` para a
+  área segura (notch) valer de verdade no iPhone/iPad.
+- Palco do ao vivo mostrava tempo/RETOMAR da sessão anterior sem
+  música carregada: agora 00:00/00:00 e TOCAR.
+- MUTE/SOLO/RPT cortavam o texto com fonte muito grande (iPad):
+  fonte com clamp e sem estourar o canal.
+- Bolinha de cor da faixa tinha alvo de toque de ~20px: área de
+  toque ampliada sem mudar o desenho.
+- Caixa de foco visual em volta do título a cada troca de tela:
+  título com foco programático não desenha contorno.
+- Abas desiguais/apertadas em retrato: larguras iguais, texto
+  inteiro com clamp.
+
+Selo: “Versão 2026.12.25 · rotação e varredura completa”.
+Limitação honesta: varredura local com faixas sintéticas curtas;
+a confirmação final é girar celular e iPad reais nas telas
+principais (mixer tocando, TEMPO/TOM, palco do ao vivo).
