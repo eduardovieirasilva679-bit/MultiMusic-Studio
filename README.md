@@ -364,3 +364,24 @@ estéreo de 3 min: 12 WAV — primeira faixa 4,7 s → 0,5 s, total
 quem manda no tempo (picos da waveform ≈1%); MP3 decodifica mais
 devagar que WAV da mesma duração, apesar de o arquivo ser menor.
 Selo: "Versão 2026.12.25 · importação mais rápida".
+
+## Importação ainda mais rápida (2026-12-25)
+
+A mesa agora aparece praticamente na hora: ao selecionar os arquivos,
+todos os canais entram já como "⏳ carregando…" (nome, cor e fader no
+lugar) e vão ficando prontos em segundo plano. O play libera assim que
+a primeira faixa decodifica — dá para tocar com as prontas enquanto o
+restante carrega, e as faixas novas entram na reprodução em lotes (a
+cada 4 prontas e ao terminar), sem parar a música. Importar durante o
+play não interrompe mais a reprodução. Tem botão "Cancelar
+importação" (retira as que ainda carregavam), cache de decodificação
+da sessão (reimportar o mesmo arquivo não decodifica de novo) e
+paralelismo medido de novo: 3–4 decodes simultâneos é o ponto ótimo
+(acima disso o total não melhora e a primeira faixa demora mais).
+Medido neste ambiente, faixas estéreo de 3 min, antes → depois
+(mesa visível / primeira tocável / todas prontas): 12 WAV
+3,9/3,9/3,9 s → 0,08/0,76/4,4 s; 12 MP3 6,6/6,6/6,6 s →
+0,05/0,81/6,7 s; 18 WAV 13,5/13,5/13,5 s → 0,05/0,41/6,5 s. O total
+até todas prontas continua limitado pelo decode do navegador (MP3
+mais lento que WAV); o ganho é a mesa e o play praticamente imediatos.
+Selo: "Versão 2026.12.25 · importação ainda mais rápida".

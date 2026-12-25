@@ -5,11 +5,15 @@ const MB = 1024 * 1024;
 describe("importConcurrency", () => {
   it("limita o paralelo conforme os núcleos", () => {
     const files = Array.from({ length: 12 }, () => 4 * MB);
-    expect(importConcurrency(8, files)).toBe(3);
+    expect(importConcurrency(8, files)).toBe(4);
     expect(importConcurrency(6, files)).toBe(3);
-    expect(importConcurrency(4, files)).toBe(2);
-    expect(importConcurrency(2, files)).toBe(1);
-    expect(importConcurrency(undefined, files)).toBe(2);
+    expect(importConcurrency(4, files)).toBe(3);
+    expect(importConcurrency(2, files)).toBe(2);
+    expect(importConcurrency(undefined, files)).toBe(3);
+    // WAV longo (~31 MB): teto 3 para não estourar a memória.
+    expect(
+      importConcurrency(8, Array.from({ length: 12 }, () => 31 * MB))
+    ).toBe(3);
   });
 
   it("reduz com arquivos brutos muito grandes e nunca passa do total", () => {

@@ -1150,3 +1150,50 @@ repetições programadas”.
   memória mantido). Roteiro para ele: importar as faixas reais de uma
   vez e ver a primeira já na mesa em menos de 1 s, mexendo nela
   enquanto o restante entra; conferir o selo nas Configurações.
+
+## Importação ainda mais rápida (2026-12-25)
+
+- **Pedido:** "Tem como ser um pouco mais rápido?" (depois da
+  importação progressiva/paralela).
+- **Baseline medido** (Chrome local 412×915, faixas estéreo de 3 min,
+  `qa-shots/importbench2/bench.mjs`): mesa só com todas as faixas e
+  play bloqueado durante a importação — mesa/primeira tocável/todas
+  prontas: 12 WAV 3,93/3,93/3,93 s; 12 MP3 6,57/6,57/6,57 s;
+  18 WAV 13,48/13,48/13,48 s.
+- **Paralelismo medido** (decode cru, 4 núcleos neste ambiente):
+  12 WAV total conc. 1/2/3/4/6 = 6,5/5,3/5,1/5,3/5,4 s; 12 MP3
+  conc. 2/3/4/6 = 6,9/5,9/5,6/5,7 s; 18 WAV conc. 3/4/6 =
+  8,0/7,9/8,6 s. Primeira faixa é mais rápida com menos paralelo.
+  Limite novo: 4 (≥8 núcleos), 3 (≥4), teto 3 para arquivos >20 MB
+  e 2 para >40 MB (`importTracks.ts` + testes atualizados).
+- **Mudanças:** canais placeholder instantâneos "⏳ carregando…"
+  (nome/cor/fader, edição durante o carregamento é preservada);
+  play liberado com a primeira faixa pronta e durante a importação;
+  importar não para mais a reprodução; faixas prontas durante o play
+  entram em lotes (a cada 4 e ao fim; com plano de repetições ativo
+  entram no próximo play, para não bagunçar as passagens); botão
+  "Cancelar importação"; cache de decode da sessão por
+  nome+tamanho+data (teto ~512 MB, descarte dos antigos) valendo
+  também para a biblioteca ao vivo; exportar/detectar seções pedem
+  aguardar o carregamento; faixa removida carregando não volta.
+- **Depois** (mesa/primeira tocável/todas prontas, sem play durante):
+  12 WAV 0,08/0,76/4,45 s; 12 MP3 0,05/0,81/6,66 s;
+  18 WAV 0,05/0,41/6,48 s. Com play durante a importação o play
+  entrou em 0,79–0,84 s (WAV) e a reprodução foi vista ativa nos
+  três cenários; o total até todas prontas sobe um pouco porque o
+  decode divide CPU com a reprodução (honesto: tocar cedo custa um
+  pouco do total). CPU compartilhada deste ambiente oscila os totais
+  entre rodadas; mesa e primeira tocável foram consistentes <1 s.
+- **Prova:** fotos `importbench2/carregando-final2-18WAV.png` (mesa
+  montada com canais carregando) e `final-final2-*.png`; play durante
+  a importação exercitado nos três cenários (`playingSeen: true`).
+- **Regressão:** tsc limpo, suíte 127/127, build sem warnings novos
+  (JS `main.b99b5456.js`). Selo: "Versão 2026.12.25 · importação
+  ainda mais rápida".
+- **Limites honestos:** o total até todas prontas continua mandado
+  pelo decode do navegador — não há decode mais rápido por formato
+  além do `decodeAudioData`; MP3 segue mais lento que WAV. Nada
+  confirmado ainda no aparelho dele. Roteiro: importar as faixas
+  reais e ver a mesa montada na hora, dar play assim que a primeira
+  ficar pronta e ouvir as outras entrarem; testar cancelar uma
+  importação grande; conferir o selo nas Configurações.

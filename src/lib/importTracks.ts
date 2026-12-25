@@ -15,11 +15,15 @@ export function importConcurrency(
 ): number {
   if (fileSizes.length <= 1) return 1;
   const cores = hardwareConcurrency ?? 4;
-  let limit = cores >= 6 ? 3 : cores >= 4 ? 2 : 1;
+  // Medido de novo em 2026-12-25 (12/18 faixas de 3 min): 3–4 em
+  // paralelo é o ponto ótimo do total; acima disso o decode disputa
+  // CPU e a primeira faixa demora mais, sem ganho no total.
+  let limit = cores >= 8 ? 4 : cores >= 4 ? 3 : cores >= 2 ? 2 : 1;
   const avgSize =
     fileSizes.reduce((sum, size) => sum + size, 0) / fileSizes.length;
   // Arquivos brutos muito grandes (WAV longo): menos em voo por vez.
   if (avgSize > 40 * 1024 * 1024) limit = Math.min(limit, 2);
+  else if (avgSize > 20 * 1024 * 1024) limit = Math.min(limit, 3);
   return Math.max(1, Math.min(limit, fileSizes.length));
 }
 

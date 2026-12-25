@@ -4238,3 +4238,42 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
     grid-column: auto;
   }
 }
+
+/* Canal ainda decodificando: já está na mesa, com pulso discreto. */
+.channel-loading {
+  opacity: 0.72;
+}
+.channel-loading .channel-meta {
+  color: var(--accent);
+  font-weight: 700;
+  animation: channel-loading-pulse 1.1s ease-in-out infinite;
+}
+@keyframes channel-loading-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+.importing-cancel {
+  margin-top: 6px;
+}
+.importing-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.importing-box .progress-track {
+  flex: 1 1 100%;
+}
+.importing-box small {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.importing-cancel {
+  margin-top: 0;
+  flex: none;
+}
+.channel-loading .channel-value {
+  color: var(--accent);
+  font-weight: 700;
+  animation: channel-loading-pulse 1.1s ease-in-out infinite;
+}

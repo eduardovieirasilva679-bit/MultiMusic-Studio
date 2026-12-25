@@ -108,6 +108,9 @@ type Track = {
   duration: number;
   peaks: number[];
   memoryBytes: number;
+  /** true enquanto o arquivo ainda está decodificando: o canal já está
+   *  na mesa (nome/cor/fader), mas ainda não toca. */
+  loading?: boolean;
 };
 
 type Marker = { id: string; name: string; time: number };
@@ -956,6 +959,10 @@ export default function App() {
   const [position, setPosition] = useState(0);
   const [scrub, setScrub] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
+  const playingRef = useRef(false);
+  playingRef.current = playing;
+  const tracksRefEarly = useRef<Track[]>([]);
+  tracksRefEarly.current = tracks;
   const [paused, setPaused] = useState(false);
   const [volumeMaster, setVolumeMaster] = useState(1);
   const [exportFormatId, setExportFormatId] = useState<ExportFormatId>("wav");
@@ -1083,6 +1090,23 @@ export default function App() {
 
   const audioContext = useRef<AudioContext | null>(null);
   const buffers = useRef<Map<string, AudioBuffer>>(new Map());
+  // Cache de decodificação da sessão: reimportar o mesmo arquivo (ou a
+  // biblioteca ao vivo reusar) não decodifica de novo. Teto de memória
+  // com descarte dos mais antigos para não segurar buffers à toa.
+  const decodeCache = useRef<
+    Map<
+      string,
+      {
+        buffer: AudioBuffer;
+        duration: number;
+        peaks: number[];
+        memoryBytes: number;
+      }
+    >
+  >(new Map());
+  const importCancelRef = useRef(false);
+  // Faixa ficou pronta durante o play: entra na reprodução em lote.
+  const [joinPending, setJoinPending] = useState(0);
   // Cache da transformação atual (andamento/tom), uma versão por faixa:
   // a anterior é descartada ao trocar, para não acumular memória.
   const stretchedBuffers = useRef<
@@ -2378,6 +2402,9 @@ export default function App() {
    *  ArrayBuffer: o decodeAudioData consome o buffer e ele não é
    *  reutilizado (a cópia antiga custava dezenas de MB por WAV). */
   const decodeAudioFile = async (context: AudioContext, file: File) => {
+    const cacheKey = `${file.name}|${file.size}|${file.lastModified}`;
+    const cached = decodeCache.current.get(cacheKey);
+    if (cached) return cached;
     const data = await file.arrayBuffer();
     const buffer = await context.decodeAudioData(data);
     if (buffer.duration <= 0) throw new Error("duração zero");
@@ -2385,12 +2412,26 @@ export default function App() {
       { length: buffer.numberOfChannels },
       (_, ch) => buffer.getChannelData(ch)
     );
-    return {
+    const entry = {
       buffer,
       duration: buffer.duration,
       peaks: computePeaks(channels),
       memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
     };
+    decodeCache.current.set(cacheKey, entry);
+    // Teto ~512 MB no cache: descarta os mais antigos (os buffers em
+    // uso na mesa continuam vivos pelas referências das faixas).
+    let cacheBytes = 0;
+    decodeCache.current.forEach((e) => {
+      cacheBytes += e.memoryBytes;
+    });
+    for (const [key, e] of Array.from(decodeCache.current.entries())) {
+      if (cacheBytes <= 512 * 1024 * 1024) break;
+      if (key === cacheKey) continue;
+      decodeCache.current.delete(key);
+      cacheBytes -= e.memoryBytes;
+    }
+    return entry;
   };
 
   const importFiles = async (files: FileList | null) => {
@@ -2422,14 +2463,8 @@ export default function App() {
         return;
       }
 
-      if (playing) {
-        const pos = currentVisualPosition();
-        stopSources();
-        setPlaying(false);
-        setPaused(true);
-        setPosition(pos);
-      }
-
+      // Não para a reprodução para importar: quem já está tocando
+      // continua, e as faixas novas entram quando ficarem prontas.
       const context = getAudioContext();
       const savedColors = readTrackColors();
       const baseTrackCount = tracks.length;
@@ -2447,58 +2482,93 @@ export default function App() {
         usedNames.add(name.toLowerCase());
         return { baseName, name };
       });
+      // Mesa na hora: todos os canais entram já como "carregando"
+      // (nome, cor e fader no lugar); cada um fica pronto em segundo
+      // plano e o play libera assim que a primeira faixa decodifica.
+      const placeholders: Track[] = toImport.map((file, index) => ({
+        id: newId(),
+        file,
+        name: plannedNames[index].name,
+        sourceName: plannedNames[index].baseName,
+        color:
+          savedColors[plannedNames[index].baseName.toLowerCase()] ||
+          CHANNEL_COLORS[(baseTrackCount + index) % CHANNEL_COLORS.length],
+        volume: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+        repeat: false,
+        duration: 0,
+        peaks: [],
+        memoryBytes: 0,
+        loading: true,
+      }));
+      const placeholderIds = new Set(placeholders.map((t) => t.id));
+      setTracks((old) => [...old, ...placeholders].slice(0, MAX_TRACKS));
+      importCancelRef.current = false;
       const newTracks: Track[] = [];
-      const newOrder = new Map<string, number>();
       let doneCount = 0;
+      let cancelledCount = 0;
       setImporting({ done: 0, total: toImport.length, ready: 0 });
 
       // Decodifica já na importação: arquivo inválido é recusado aqui,
       // sem derrubar as faixas válidas nem falhar só na hora do play.
-      // A primeira faixa vai sozinha para aparecer na mesa o quanto
-      // antes; o restante decodifica em paralelo com limite sensato e
-      // cada faixa entra na mesa assim que fica pronta, na ordem de
-      // seleção, sem esperar todas.
+      // A primeira faixa vai sozinha para tocar o quanto antes; o
+      // restante decodifica em paralelo com limite sensato.
       const decodeOne = async (file: File, index: number) => {
-        if (file.size === 0) {
-          report.push(`“${file.name}” recusado: arquivo vazio.`);
-          return null;
-        }
+        const placeholder = placeholders[index];
+        const dropPlaceholder = () =>
+          setTracks((old) => old.filter((t) => t.id !== placeholder.id));
         try {
+          if (importCancelRef.current) {
+            cancelledCount += 1;
+            dropPlaceholder();
+            return null;
+          }
+          if (file.size === 0) {
+            report.push(`“${file.name}” recusado: arquivo vazio.`);
+            dropPlaceholder();
+            return null;
+          }
           const entry = await decodeAudioFile(context, file);
-          const { baseName, name } = plannedNames[index];
-          const track: Track = {
-            id: newId(),
-            file,
-            name,
-            sourceName: baseName,
-            color:
-              savedColors[baseName.toLowerCase()] ||
-              CHANNEL_COLORS[(baseTrackCount + index) % CHANNEL_COLORS.length],
-            volume: 1,
-            pan: 0,
-            mute: false,
-            solo: false,
-            repeat: false,
+          if (importCancelRef.current) {
+            cancelledCount += 1;
+            dropPlaceholder();
+            return null;
+          }
+          // Removida da mesa enquanto carregava: não volta sozinha.
+          if (!tracksRefEarly.current.some((t) => t.id === placeholder.id)) {
+            return null;
+          }
+          buffers.current.set(placeholder.id, entry.buffer);
+          let readyTrack: Track | null = null;
+          setTracks((old) =>
+            old.map((t) => {
+              if (t.id !== placeholder.id) return t;
+              // Preserva o que a pessoa já mexeu no canal carregando.
+              readyTrack = {
+                ...t,
+                duration: entry.duration,
+                peaks: entry.peaks,
+                memoryBytes: entry.memoryBytes,
+                loading: false,
+              };
+              return readyTrack;
+            })
+          );
+          const track: Track = readyTrack ?? {
+            ...placeholder,
             duration: entry.duration,
             peaks: entry.peaks,
             memoryBytes: entry.memoryBytes,
+            loading: false,
           };
-          buffers.current.set(track.id, entry.buffer);
           newTracks.push(track);
-          newOrder.set(track.id, index);
-          setTracks((old) => {
-            const existing = old.filter((t) => !newOrder.has(t.id));
-            const fresh = old
-              .filter((t) => newOrder.has(t.id))
-              .concat(track)
-              .sort(
-                (a, b) => (newOrder.get(a.id) ?? 0) - (newOrder.get(b.id) ?? 0)
-              );
-            return [...existing, ...fresh].slice(0, MAX_TRACKS);
-          });
+          if (playingRef.current) setJoinPending((n) => n + 1);
           return track;
         } catch {
           report.push(undecodableMessage(file.name));
+          dropPlaceholder();
           return null;
         } finally {
           doneCount += 1;
@@ -2521,9 +2591,12 @@ export default function App() {
           (file, i) => decodeOne(file, i + 1)
         );
       }
-      newTracks.sort(
-        (a, b) => (newOrder.get(a.id) ?? 0) - (newOrder.get(b.id) ?? 0)
-      );
+      if (cancelledCount > 0) {
+        report.push(
+          `Importação cancelada: ${cancelledCount} faixa(s) que ainda carregavam foram retiradas da mesa.`
+        );
+      }
+      void placeholderIds;
 
       setImportReport(report);
       const totalMemory =
@@ -3241,6 +3314,10 @@ export default function App() {
 
   const exportMix = async (separateTracks: boolean) => {
     if (exporting) return;
+    if (tracks.some((t) => t.loading)) {
+      showStatus("info", "Aguarde as faixas terminarem de carregar para exportar a mixagem completa.");
+      return;
+    }
     if (tracks.length === 0) {
       showStatus("error", "Importe pelo menos uma faixa para exportar.");
       return;
@@ -3326,8 +3403,13 @@ export default function App() {
     startOverride?: number,
     reason?: string
   ): Promise<void> => {
-    if (tracks.length === 0) {
-      showStatus("error", "Importe pelo menos uma faixa de áudio para tocar.");
+    if (tracks.length === 0 || tracks.every((t) => t.loading)) {
+      showStatus(
+        "error",
+        tracks.length === 0
+          ? "Importe pelo menos uma faixa de áudio para tocar."
+          : "A primeira faixa ainda está carregando; o play libera assim que ela ficar pronta."
+      );
       return;
     }
     if (repeatEnabled && repeatValidation.errors.length > 0) {
@@ -3627,6 +3709,32 @@ export default function App() {
     pendingLivePlay.current = null;
     void playAudioRef.current(0, reason);
   }, [tracks]);
+  // Faixas que ficaram prontas durante o play (importação em segundo
+  // plano) entram na reprodução em lote, da posição atual, sem a
+  // pessoa precisar parar e dar play de novo. Com plano de repetições
+  // ativo não reinicia (não bagunça a contagem das passagens): elas
+  // entram no próximo play.
+  useEffect(() => {
+    if (joinPending === 0) return;
+    if (!playingRef.current || playback.current?.plan) {
+      setJoinPending(0);
+      return;
+    }
+    // Lotes: durante a importação só entra a cada 4 faixas prontas
+    // (reiniciar a cada faixa roubaria CPU do decode e picotaria o
+    // som); ao terminar de importar, entram todas as que faltam.
+    if (importing && joinPending < 4) return;
+    const timer = window.setTimeout(() => {
+      setJoinPending(0);
+      if (!playingRef.current || playback.current?.plan) return;
+      void playAudioRef.current(
+        currentVisualPosition(),
+        "Faixas novas entraram na reprodução."
+      );
+    }, 500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joinPending, importing]);
   const repeatKeyNow = repeatConfigKey();
   useEffect(() => {
     if (!playing || !playback.current) return;
@@ -3690,9 +3798,7 @@ export default function App() {
      volta do cache na hora. Workers em pool persistente; sem worker,
      cai para a thread principal. Mudar o valor de novo cancela a
      geração anterior: a última escolha vence. */
-  const playingRef = useRef(playing);
-  playingRef.current = playing;
-  const tracksRef = useRef(tracks);
+  const tracksRef = tracksRefEarly;
   tracksRef.current = tracks;
   // Só importação/remoção reinicia a geração; volume/pan/nome, não.
   const trackIdsKey = tracks.map((t) => t.id).join(",");
@@ -4380,6 +4486,10 @@ export default function App() {
   // buffers ja decodificados. O resultado e sugestao editavel, nao certeza.
   const detectSectionsAutomatically = async () => {
     if (tracks.length === 0 || detectingSections) return;
+    if (tracks.some((t) => t.loading)) {
+      showStatus("info", "Aguarde as faixas terminarem de carregar para detectar as seções.");
+      return;
+    }
     if (
       markers.length > 0 &&
       !window.confirm(
@@ -4842,9 +4952,18 @@ export default function App() {
       <small>
         Importando… {importing.done} de {importing.total} faixa(s)
         {importing.ready > 0
-          ? ` · ${importing.ready} já na mesa, pode mexer nelas`
-          : ""}
+          ? ` · ${importing.ready} pronta(s) para tocar`
+          : " · a mesa já está montada, o play libera na primeira pronta"}
       </small>
+      <button
+        type="button"
+        className="btn btn-ghost btn-small importing-cancel"
+        onClick={() => {
+          importCancelRef.current = true;
+        }}
+      >
+        Cancelar importação
+      </button>
     </div>
   );
 
@@ -6058,7 +6177,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · importação mais rápida
+                Versão 2026.12.25 · importação ainda mais rápida
               </p>
             </div>
           </div>
@@ -6245,7 +6364,8 @@ export default function App() {
                   return (
                     <article
                       key={track.id}
-                      className="channel-strip"
+                      className={`channel-strip${track.loading ? " channel-loading" : ""}`}
+                      aria-busy={track.loading || undefined}
                       style={{ "--track-color": color } as CSSProperties}
                     >
                       <div
@@ -6296,7 +6416,9 @@ export default function App() {
                           ✕
                         </button>
                       </div>
-                      <div className="channel-meta">{formatTime(track.duration)}</div>
+                      <div className="channel-meta">
+                        {track.loading ? "⏳ carregando…" : formatTime(track.duration)}
+                      </div>
                       <PanControl
                         value={track.pan}
                         onChange={(pan) => updateTrack(track.id, { pan })}
@@ -6341,7 +6463,9 @@ export default function App() {
                         />
                       </div>
                       <div className="channel-value">
-                        {Math.round(track.volume * 100)}% · {formatDb(track.volume)}
+                        {track.loading
+                          ? "⏳ carregando…"
+                          : `${Math.round(track.volume * 100)}% · ${formatDb(track.volume)}`}
                       </div>
                     </article>
                   );
@@ -7696,7 +7820,7 @@ export default function App() {
           <button
             className="btn btn-primary transport-main"
             onClick={() => void playAudio()}
-            disabled={tracks.length === 0 || !!importing}
+            disabled={tracks.length === 0 || tracks.every((t) => t.loading)}
             aria-label={paused ? "Retomar reprodução da posição atual" : "Tocar"}
           >
             ▶ <span className="transport-label">{paused ? "RETOMAR" : "TOCAR"}</span>
