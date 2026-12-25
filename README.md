@@ -316,3 +316,32 @@ tom +5) e completa em 6,3 s / 7,6 s; voltar ao ajuste anterior pelo
 cache: ~0,1 s. Selo: "Versão 2026.12.25 · mudanças mais rápidas".
 Limite honesto: no celular os tempos variam com o aparelho e a
 quantidade/duração das faixas; a confirmação é no aparelho dele.
+
+## BPM e tom em tempo real (sem carregamento)
+
+O usuário testou a aceleração anterior e disse que ainda estava muito
+lento no aparelho. A estratégia mudou: em vez de pré-calcular buffers,
+BPM/tom agora são processados **em tempo real durante a reprodução**
+(AudioWorklet, um motor WSOLA em fluxo por faixa, `src/lib/realtimeStretch.ts`),
+como no Music Speed Changer. A posição musical avança na taxa do BPM
+(só velocidade) e a leitura dentro de cada grão avança no fator do tom
+(só altura) — independentes por construção. Mexer no fader/botões ou
+marcar/desmarcar os quadrados atualiza os parâmetros dos nós que já
+estão tocando: o som muda em fração de segundo (~40 ms de agendamento
++ ~12 ms de quadro), sem reiniciar a reprodução; posição, clique
+sincronizado e plano de repetições acompanham a nova taxa. Módulo e
+dados das faixas são pré-carregados durante a reprodução direta para a
+primeira marcação também entrar na hora. Diagnóstico mostra "TEMPO
+REAL ATIVO — mudança imediata, sem carregamento" com BPM e tom
+valendo. Qualidade: mesmos parâmetros que preservaram o grave
+(janela 2048, salto 512, busca ±512, correlação 384 normalizada);
+medições nos quatro estados e fundamental de 55/82,4/110 Hz verdes em
+`realtimeStretch.test.ts`. CPU medida neste ambiente (material
+musical estéreo, BPM 175 + tom +5): 6 faixas 11,7%, 12 faixas 23,2%,
+18 faixas 34,8% de um núcleo. Fallback honesto: sem AudioWorklet, ou
+com mais de ~800 MB decodificados (o tempo real guarda uma cópia dos
+dados por faixa), cai para o cálculo prévio (janela inicial + cache)
+com o motivo no diagnóstico — nunca para som acoplado. Exportar
+continua offline: gera os buffers ajustados sob demanda na exportação.
+Selo: "Versão 2026.12.25 · BPM e tom em tempo real". Confirmação da
+velocidade continua sendo no aparelho dele.

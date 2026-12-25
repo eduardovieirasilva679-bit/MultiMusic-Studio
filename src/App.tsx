@@ -24,6 +24,11 @@ import {
   transformWorkerSource,
 } from "./lib/timeStretch";
 import {
+  REALTIME_PROCESSOR_NAME,
+  realtimeWorkletSource,
+} from "./lib/realtimeStretch";
+import type { RealtimeSegment } from "./lib/realtimeStretch";
+import {
   dbToFaderPosition,
   faderToVolume,
   formatDb,
@@ -153,6 +158,10 @@ type Playback = {
   transformKey: string;
   /** true = buffer com qualidade (único estágio que existe). */
   transformQuality: boolean;
+  /** true = BPM/tom processados em tempo real (AudioWorklet). */
+  realtime?: boolean;
+  /** Só a programação de repetições (sem BPM/tom/clique). */
+  repeatKey?: string;
   originalBpm: number;
   beatsPerBar: number;
   subdivision: number;
@@ -1061,6 +1070,15 @@ export default function App() {
   const [metronomeBar, setMetronomeBar] = useState(1);
   const [tapHint, setTapHint] = useState("");
   const [stretchError, setStretchError] = useState<string | null>(null);
+  // BPM/tom em tempo real (AudioWorklet): "ready" = mudança entra em
+  // fração de segundo, sem pré-calcular buffers; "fallback" = aparelho
+  // sem AudioWorklet, cai para o cálculo prévio (janela inicial +
+  // cache), nunca para som acoplado.
+  const [realtimeMode, setRealtimeMode] = useState<
+    "unknown" | "ready" | "fallback"
+  >("unknown");
+  const realtimeModeRef = useRef(realtimeMode);
+  realtimeModeRef.current = realtimeMode;
 
   const audioContext = useRef<AudioContext | null>(null);
   const buffers = useRef<Map<string, AudioBuffer>>(new Map());
@@ -1091,6 +1109,13 @@ export default function App() {
     url: null,
   });
   const stretchGeneration = useRef(0);
+  // Nós de tempo real por faixa (cache: os dados da faixa são enviados
+  // ao worklet uma vez e reaproveitados entre plays).
+  const realtimeModule = useRef<Promise<boolean> | null>(null);
+  const realtimeNodes = useRef<
+    Map<string, { buffer: AudioBuffer; node: AudioWorkletNode }>
+  >(new Map());
+  const activeRealtimeNodes = useRef<Set<AudioWorkletNode>>(new Set());
   const pendingPlay = useRef<{ startAt: number; reason?: string } | null>(null);
   const sourcesByTrack = useRef<Map<string, AudioBufferSourceNode[]>>(new Map());
   const nodes = useRef<Map<string, TrackNodes>>(new Map());
@@ -1445,8 +1470,17 @@ export default function App() {
   const effectiveSemitones = pitchChangeEnabled ? semitones : 0;
   const transformKey = `${playbackRate.toFixed(4)}|${effectiveSemitones}`;
   const needsTransform = playbackRate !== 1 || effectiveSemitones !== 0;
+  // Tempo real guarda uma cópia dos dados de cada faixa no worklet:
+  // acima deste total decodificado, cai para o cálculo prévio com
+  // aviso, em vez de dobrar a memória e travar o celular.
+  const realtimeMemoryOk =
+    tracks.reduce((sum, t) => sum + t.memoryBytes, 0) <= 800 * 1024 * 1024;
+  const realtimeActive = realtimeMode === "ready" && realtimeMemoryOk;
   const transformPending =
-    tracks.length > 0 && needsTransform && appliedTransform.key !== transformKey;
+    tracks.length > 0 &&
+    needsTransform &&
+    appliedTransform.key !== transformKey &&
+    !realtimeActive;
 
   useEffect(() => {
     try {
@@ -1661,6 +1695,24 @@ export default function App() {
       deslocamento: offsetSeconds,
     });
 
+  // Só repetições: mudar BPM/tom/clique no tempo real não reinicia a
+  // reprodução — é parâmetro ao vivo; só a programação nova reinicia.
+  const repeatOnlyKey = () =>
+    JSON.stringify({
+      e: repeatEnabled,
+      s: repeatSelectedOnly,
+      blocos: orderedBlocks.map((b) => [
+        b.id,
+        b.region.start,
+        b.region.end,
+        b.totalPasses === Infinity ? "infinite" : b.totalPasses,
+        b.patternLength,
+        b.passes.slice(0, b.patternLength),
+      ]),
+      f: repeatFinish,
+      ids: tracks.filter((t) => t.repeat).map((t) => t.id).sort(),
+    });
+
   const getAudioContext = (): AudioContext => {
     if (!audioContext.current) {
       const AC =
@@ -1679,6 +1731,94 @@ export default function App() {
       masterAnalyserRef.current = analyser;
     }
     return audioContext.current;
+  };
+
+  /* ---------- BPM/tom em tempo real (AudioWorklet) ----------
+     A mudança entra em fração de segundo: cada faixa toca pelo motor
+     WSOLA em fluxo (lib/realtimeStretch) e mexer no fader/quadrado só
+     atualiza os parâmetros dos nós que já estão tocando. Sem
+     AudioWorklet no aparelho, cai para o cálculo prévio existente. */
+  const ensureRealtime = (context: AudioContext): Promise<boolean> => {
+    if (realtimeModeRef.current === "ready") return Promise.resolve(true);
+    if (realtimeModeRef.current === "fallback") return Promise.resolve(false);
+    if (!realtimeModule.current) {
+      realtimeModule.current = (async () => {
+        try {
+          if (!context.audioWorklet) throw new Error("sem AudioWorklet");
+          const url = URL.createObjectURL(
+            new Blob([realtimeWorkletSource()], { type: "text/javascript" })
+          );
+          try {
+            await context.audioWorklet.addModule(url);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+          setRealtimeMode("ready");
+          return true;
+        } catch {
+          setRealtimeMode("fallback");
+          return false;
+        }
+      })();
+    }
+    return realtimeModule.current;
+  };
+
+  /** Nó de tempo real da faixa, com os dados enviados uma única vez. */
+  const realtimeNodeFor = (
+    context: AudioContext,
+    trackId: string,
+    buffer: AudioBuffer
+  ): AudioWorkletNode => {
+    const cached = realtimeNodes.current.get(trackId);
+    if (cached && cached.buffer === buffer) return cached.node;
+    if (cached) {
+      try {
+        cached.node.port.postMessage({ type: "stop" });
+        cached.node.disconnect();
+      } catch {
+        /* já desconectado */
+      }
+    }
+    const node = new AudioWorkletNode(context, REALTIME_PROCESSOR_NAME, {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+    node.port.onmessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; message?: string };
+      if (data.type === "error") {
+        setRealtimeMode("fallback");
+        showStatus(
+          "error",
+          `Tempo real falhou neste aparelho (${data.message ?? "erro"}). Voltei para o cálculo prévio, sem acoplar BPM e tom.`
+        );
+      }
+    };
+    const copies = Array.from(
+      { length: buffer.numberOfChannels },
+      (_, ch) => Float32Array.from(buffer.getChannelData(ch))
+    );
+    const transfer = copies.map((c) => c.buffer);
+    node.port.postMessage({ type: "data", channels: transfer }, transfer);
+    realtimeNodes.current.set(trackId, { buffer, node });
+    return node;
+  };
+
+  /** Descarta nós de faixas que saíram (troca de música/projeto). */
+  const pruneRealtimeNodes = () => {
+    const liveBuffers = new Set(buffers.current.values());
+    realtimeNodes.current.forEach((entry, trackId) => {
+      if (!liveBuffers.has(entry.buffer)) {
+        try {
+          entry.node.port.postMessage({ type: "stop" });
+          entry.node.disconnect();
+        } catch {
+          /* já desconectado */
+        }
+        realtimeNodes.current.delete(trackId);
+      }
+    });
   };
 
   useEffect(() => {
@@ -1918,6 +2058,15 @@ export default function App() {
       });
     });
     sourcesByTrack.current.clear();
+    activeRealtimeNodes.current.forEach((node) => {
+      try {
+        node.port.postMessage({ type: "stop" });
+        node.disconnect();
+      } catch {
+        /* já desconectado */
+      }
+    });
+    activeRealtimeNodes.current.clear();
     nodes.current.forEach((n) => {
       try {
         n.planGain.disconnect();
@@ -2806,9 +2955,40 @@ export default function App() {
       );
     }
     if (needsTransform && !isTransformQualityReady()) {
-      throw new Error(
-        "O ajuste de BPM/tom ainda está sendo calculado. Espere o diagnóstico mostrar APLICADO e exporte de novo."
-      );
+      // No tempo real a reprodução não pré-calcula buffers; a
+      // exportação gera os buffers ajustados agora, offline, com a
+      // mesma qualidade (é o único caminho que ainda calcula antes).
+      const context = getAudioContext();
+      for (let i = 0; i < tracks.length; i++) {
+        const track = tracks[i];
+        const entry = stretchedBuffers.current.get(track.id);
+        if (entry?.key === transformKey && entry.quality) continue;
+        const original = buffers.current.get(track.id);
+        if (!original) continue;
+        onProgress(
+          `Calculando o ajuste de BPM/tom para exportar (${i + 1} de ${tracks.length}: ${track.name})…`
+        );
+        const copies = Array.from(
+          { length: original.numberOfChannels },
+          (_, ch) => Float32Array.from(original.getChannelData(ch))
+        );
+        const transformed = await transformChannelsAsync(copies, {
+          durationRatio: 1 / playbackRate,
+          semitones: effectiveSemitones,
+        });
+        if (!transformed) continue;
+        const buffer = context.createBuffer(
+          original.numberOfChannels,
+          Math.max(1, transformed[0]?.length ?? 1),
+          original.sampleRate
+        );
+        transformed.forEach((data, ch) => {
+          buffer.getChannelData(ch).set(data.subarray(0, buffer.length));
+        });
+        const ready = { key: transformKey, buffer, quality: true as const };
+        stretchedBuffers.current.set(track.id, ready);
+        transformCache.current.set(`${track.id}|${transformKey}`, ready);
+      }
     }
     const rate = playbackRate;
     const sampleRate = getAudioContext().sampleRate;
@@ -3120,11 +3300,20 @@ export default function App() {
       ? program.totalElapsed
       : Math.max(0, longest - startAt);
 
+    const context = getAudioContext();
+    // Tempo real primeiro: com AudioWorklet, a mudança de BPM/tom não
+    // pré-calcula nada — o play começa já e mexer nos controles reflete
+    // em fração de segundo. Sem worklet (ou memória demais para a cópia
+    // dos dados), cai para os buffers calculados, sem acoplar.
+    const useRealtime =
+      needsTransform &&
+      realtimeMemoryOk &&
+      (await ensureRealtime(context));
     // Sem caminho acoplado: playbackRate muda velocidade E tom juntos,
-    // então ele nunca é o que o usuário ouve. Se o ajuste com qualidade
-    // ainda não ficou pronto, o play aguarda com feedback claro (e, se
-    // já estava tocando, o som anterior continua até a troca).
-    const transformReady = !needsTransform || isTransformReady(startAt);
+    // então ele nunca é o que o usuário ouve. No cálculo prévio, se o
+    // ajuste ainda não ficou pronto, o play aguarda com feedback claro.
+    const transformReady =
+      useRealtime || !needsTransform || isTransformReady(startAt);
     if (!transformReady) {
       pendingPlay.current = { startAt, reason };
       showStatus(
@@ -3133,9 +3322,8 @@ export default function App() {
       );
       return;
     }
-    const transformQuality = isTransformQualityReady();
+    const transformQuality = useRealtime || isTransformQualityReady();
 
-    const context = getAudioContext();
     try {
       await context.resume();
     } catch {
@@ -3145,9 +3333,20 @@ export default function App() {
 
     stopMetronome();
     stopSources();
+    pruneRealtimeNodes();
     const rate = playbackRate;
     const hasSolo = tracks.some((t) => t.solo && !t.mute);
-    const ctxStart = context.currentTime + 0.05;
+    const ctxStart = context.currentTime + (useRealtime ? 0.03 : 0.05);
+    if (useRealtime) {
+      setStretching(null);
+      setStretchError(null);
+      setAppliedTransform({
+        key: transformKey,
+        bpm: currentEffectiveBpm,
+        semitones: effectiveSemitones,
+        quality: true,
+      });
+    }
 
     tracks.forEach((track) => {
       const originalBuffer = buffers.current.get(track.id);
@@ -3190,21 +3389,19 @@ export default function App() {
 
       const sources: AudioBufferSourceNode[] = [];
       if (startAt < track.duration) {
-        // Buffer já transformado com qualidade: playbackRate
-        // sempre 1 e posições musicais divididas pela taxa do BPM.
-        // O tom já vem no buffer; nada acopla velocidade e tom aqui.
-        const posDivisor = rate;
-        const makeSource = () => {
-          const source = context.createBufferSource();
-          source.buffer = buffer;
-          source.playbackRate.value = 1;
-          source.connect(planGain);
-          sources.push(source);
-          return source;
-        };
+        // Trechos musicais desta faixa (com ou sem plano de
+        // repetições): os mesmos alimentam o buffer calculado e o
+        // motor em tempo real, então repetir/seek/fim não mudam.
+        type AudioSeg = RealtimeSegment;
+        let audioSegs: AudioSeg[] = [];
         if (!program) {
-          const source = makeSource();
-          source.start(ctxStart, startAt / posDivisor);
+          audioSegs = [
+            {
+              elapsedStart: 0,
+              musicalStart: startAt,
+              musicalEnd: Math.min(track.duration, startAt + wall),
+            },
+          ];
         } else {
           // Linha do tempo desta faixa: só os blocos que ela repete;
           // o fim "parar" é imposto pelo teto do relógio da programação.
@@ -3214,13 +3411,7 @@ export default function App() {
             executed.filter((_, i) => appliesBlocks[i]),
             "continue"
           );
-          type AudioSeg = {
-            musicalStart: number;
-            musicalEnd: number;
-            elapsedStart: number;
-            infinite?: boolean;
-          };
-          const audioSegs: AudioSeg[] = [];
+          audioSegs = [];
           trackProgram.segments.forEach((seg) => {
             if (seg.elapsedStart >= wall) return;
             const cappedElapsedEnd = Math.min(seg.elapsedEnd, wall);
@@ -3253,8 +3444,31 @@ export default function App() {
               });
             }
           });
+        }
+        if (useRealtime) {
+          // Motor em tempo real: lê os dados originais da faixa e
+          // aplica andamento/tom em fluxo, com os mesmos trechos.
+          const node = realtimeNodeFor(context, track.id, originalBuffer);
+          node.connect(planGain);
+          activeRealtimeNodes.current.add(node);
+          node.port.postMessage({
+            type: "start",
+            segments: audioSegs,
+            rate,
+            semitones: effectiveSemitones,
+            startFrame: Math.round(ctxStart * context.sampleRate),
+          });
+        } else {
+          // Buffer já transformado com qualidade: playbackRate
+          // sempre 1 e posições musicais divididas pela taxa do BPM.
+          // O tom já vem no buffer; nada acopla velocidade e tom aqui.
+          const posDivisor = rate;
           audioSegs.forEach((seg) => {
-            const source = makeSource();
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            source.playbackRate.value = 1;
+            source.connect(planGain);
+            sources.push(source);
             if (seg.infinite) {
               source.loop = true;
               source.loopStart = seg.musicalStart / posDivisor;
@@ -3286,6 +3500,8 @@ export default function App() {
       rate,
       transformKey,
       transformQuality,
+      realtime: useRealtime,
+      repeatKey: repeatOnlyKey(),
       originalBpm,
       beatsPerBar,
       subdivision,
@@ -3347,6 +3563,23 @@ export default function App() {
   useEffect(() => {
     if (!playing || !playback.current) return;
     if (playback.current.configKey === repeatKeyNow) return;
+    // Tempo real: BPM/tom/clique mudam ao vivo, sem reiniciar. Só uma
+    // programação de repetições nova reinicia da posição atual.
+    if (
+      playback.current.realtime &&
+      playback.current.repeatKey === repeatOnlyKey()
+    ) {
+      const pb = playback.current;
+      pb.configKey = repeatKeyNow;
+      pb.originalBpm = originalBpm;
+      pb.beatsPerBar = beatsPerBar;
+      pb.subdivision = subdivision;
+      pb.clickEnabled = clickEnabled;
+      pb.offsetSeconds = offsetSeconds;
+      const context = audioContext.current;
+      if (context) startClickScheduler(context, pb);
+      return;
+    }
     if (repeatEnabled && repeatValidation.errors.length > 0) {
       if (warnedConfigKey.current !== repeatKeyNow) {
         warnedConfigKey.current = repeatKeyNow;
@@ -3358,9 +3591,18 @@ export default function App() {
       return;
     }
     const timer = setTimeout(() => {
+      // A troca para o tempo real pode ter concluído neste intervalo:
+      // BPM/tom já valem ao vivo, não reinicia de novo.
+      if (
+        playback.current?.realtime &&
+        playback.current.repeatKey === repeatOnlyKey()
+      ) {
+        playback.current.configKey = repeatKeyNow;
+        return;
+      }
       // Se a nova transformação ainda está sendo gerada, quem reinicia
       // da posição atual é a conclusão da geração, não este timer.
-      if (needsTransform && !isTransformReady()) return;
+      if (needsTransform && !realtimeActive && !isTransformReady()) return;
       const pos = currentVisualPosition();
       void playAudioRef.current(
         pos,
@@ -3393,6 +3635,53 @@ export default function App() {
         void playAudioRef.current(pos, reason);
       }
     };
+    const key = transformKey;
+    const rate = playbackRate;
+    const semitonesNow = effectiveSemitones;
+    const bpmNow = currentEffectiveBpm;
+    const trackSnapshot = tracksRef.current;
+
+    /* Mudança ao vivo no tempo real: atualiza os parâmetros dos nós
+       que já estão tocando e reancora o relógio musical (posição,
+       clique e plano de repetições acompanham a nova taxa sem salto).
+       O som muda em fração de segundo, sem reiniciar a reprodução. */
+    const applyLiveRealtime = () => {
+      const pb = playback.current;
+      const context = audioContext.current;
+      if (!pb || !context) return;
+      const applyTime = context.currentTime + 0.04;
+      if (pb.rate !== rate) {
+        const elapsedAtApply = (applyTime - pb.ctxStart) * pb.rate;
+        pb.ctxStart = applyTime - elapsedAtApply / rate;
+        pb.rate = rate;
+      }
+      pb.transformKey = key;
+      pb.transformQuality = true;
+      activeRealtimeNodes.current.forEach((node) => {
+        node.port.postMessage({
+          type: "params",
+          rate,
+          semitones: semitonesNow,
+          applyFrame: Math.round(applyTime * context.sampleRate),
+        });
+      });
+      setStretching(null);
+      setStretchError(null);
+      setAppliedTransform({
+        key,
+        bpm: bpmNow,
+        semitones: semitonesNow,
+        quality: true,
+      });
+      // Clique e ganhos do plano reagendam com a nova taxa.
+      window.setTimeout(() => {
+        if (playback.current === pb && playingRef.current) {
+          startClickScheduler(context, pb);
+          startPlanScheduler(context, pb);
+        }
+      }, 50);
+    };
+
     if (!needsTransform || tracks.length === 0) {
       setStretching(null);
       setStretchError(null);
@@ -3407,22 +3696,69 @@ export default function App() {
                 quality: true,
               }
         );
-        // Desmarcou os dois durante o play: volta ao original na hora.
+        // Desmarcou os dois durante o play: volta ao original na hora
+        // (no tempo real, sem nem reiniciar: o motor entra em bypass).
         if (
           playingRef.current &&
           playback.current &&
           playback.current.transformKey !== transformKey
         ) {
-          restartIfPlaying("Alterações de BPM e tom desligadas — som original.");
+          if (playback.current.realtime) {
+            applyLiveRealtime();
+          } else {
+            restartIfPlaying(
+              "Alterações de BPM e tom desligadas — som original."
+            );
+          }
         }
       }
       return;
     }
-    const key = transformKey;
-    const rate = playbackRate;
-    const semitonesNow = effectiveSemitones;
-    const bpmNow = currentEffectiveBpm;
-    const trackSnapshot = tracksRef.current;
+
+    if (realtimeMode === "unknown") {
+      // Descobre se o aparelho tem AudioWorklet antes de gastar CPU
+      // pré-calculando buffers que o tempo real dispensa.
+      void ensureRealtime(getAudioContext());
+      return;
+    }
+    if (realtimeActive) {
+      setStretching(null);
+      setStretchError(null);
+      setAppliedTransform({
+        key,
+        bpm: bpmNow,
+        semitones: semitonesNow,
+        quality: true,
+      });
+      if (playingRef.current && playback.current) {
+        if (playback.current.realtime) {
+          if (playback.current.transformKey !== key) applyLiveRealtime();
+        } else {
+          // Estava tocando direto/calculado: troca para o tempo real
+          // da posição atual, sem esperar cálculo nenhum.
+          restartIfPlaying(
+            "Tempo real ativo: BPM só na velocidade, tom só nos acordes."
+          );
+        }
+      } else {
+        // Parado: já envia os dados das faixas aos nós para o play
+        // entrar instantâneo quando a pessoa tocar.
+        const context = getAudioContext();
+        pruneRealtimeNodes();
+        for (const track of trackSnapshot) {
+          const buffer = buffers.current.get(track.id);
+          if (buffer) realtimeNodeFor(context, track.id, buffer);
+        }
+        const pending = pendingPlay.current;
+        if (pending) {
+          pendingPlay.current = null;
+          void playAudioRef.current(pending.startAt, pending.reason);
+        }
+      }
+      return;
+    }
+    // Fallback (sem AudioWorklet ou memória demais): cálculo prévio
+    // com janela inicial + cache, como antes, sem acoplar.
 
     const applyNow = (quality: boolean, reason: string) => {
       setAppliedTransform({ key, bpm: bpmNow, semitones: semitonesNow, quality });
@@ -3860,7 +4196,36 @@ export default function App() {
       stopWorkers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transformKey, trackIdsKey]);
+  }, [transformKey, trackIdsKey, realtimeMode]);
+
+  /* Pré-carga do tempo real durante a reprodução direta: carrega o
+     módulo do worklet e envia os dados das faixas aos nós aos poucos,
+     para a primeira marcação do quadrado já entrar instantânea, sem
+     pagar módulo + cópia dos dados no clique. */
+  useEffect(() => {
+    if (!playing || tracks.length === 0 || !realtimeMemoryOk) return;
+    if (playback.current?.realtime) return;
+    let cancelled = false;
+    const timers: number[] = [];
+    void (async () => {
+      const context = getAudioContext();
+      if (!(await ensureRealtime(context)) || cancelled) return;
+      pruneRealtimeNodes();
+      tracksRef.current.forEach((track, index) => {
+        const timer = window.setTimeout(() => {
+          if (cancelled) return;
+          const buffer = buffers.current.get(track.id);
+          if (buffer) realtimeNodeFor(context, track.id, buffer);
+        }, 120 * (index + 1));
+        timers.push(timer);
+      });
+    })();
+    return () => {
+      cancelled = true;
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, trackIdsKey]);
 
   const startMetronomeRef = useRef(startMetronome);
   startMetronomeRef.current = startMetronome;
@@ -5414,7 +5779,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · mudanças mais rápidas
+                Versão 2026.12.25 · BPM e tom em tempo real
               </p>
             </div>
           </div>
@@ -6646,13 +7011,19 @@ export default function App() {
                   {pitchChangeEnabled ? "MARCADO" : "desmarcado"} · Estado:{" "}
                   {stretchError
                     ? "ERRO no ajuste (sem acoplar BPM e tom)"
-                    : stretching?.applied
-                      ? `MUDANÇA APLICADA — completando o restante ${stretching.percent}%`
-                      : transformPending
-                        ? `AJUSTANDO ${stretching?.percent ?? 0}% — som anterior até o ajuste ficar pronto`
-                      : needsTransform
-                          ? "APLICADO com qualidade — BPM só na velocidade, tom só nos acordes"
-                          : "original, sem alteração"}{" "}
+                    : realtimeActive && needsTransform
+                      ? `TEMPO REAL ATIVO — mudança imediata, sem carregamento · valendo ${currentEffectiveBpm} BPM · Tom ${effectiveSemitones > 0 ? "+" : ""}${effectiveSemitones}`
+                      : stretching?.applied
+                        ? `MUDANÇA APLICADA — completando o restante ${stretching.percent}%`
+                        : transformPending
+                          ? `AJUSTANDO ${stretching?.percent ?? 0}% — som anterior até o ajuste ficar pronto`
+                          : needsTransform
+                            ? realtimeMode === "fallback"
+                              ? "APLICADO com qualidade (tempo real indisponível neste navegador; cálculo prévio) — BPM só na velocidade, tom só nos acordes"
+                              : !realtimeMemoryOk
+                                ? "APLICADO com qualidade (muitas faixas longas para o tempo real; cálculo prévio) — BPM só na velocidade, tom só nos acordes"
+                                : "APLICADO com qualidade — BPM só na velocidade, tom só nos acordes"
+                            : "original, sem alteração"}{" "}
                   · Faixas: {tracks.length}
                 </p>
                 {stretchError && (

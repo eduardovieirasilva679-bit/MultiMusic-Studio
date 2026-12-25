@@ -1030,3 +1030,52 @@ repetições programadas”.
 - **Limites honestos:** tempos no celular variam; com plano de
   repetições ativo a geração é completa antes de entrar (sem janela)
   para nunca repetir trecho vazio. Confirmação final no aparelho.
+
+## BPM e tom em tempo real (AudioWorklet)
+
+- **Pedido:** após a aceleração anterior, usuário: "Ainda está muito
+  lento o carregamento" no aparelho. Estratégia trocada para
+  processamento em tempo real, como o Music Speed Changer.
+- **Arquitetura:** motor WSOLA em fluxo por faixa
+  (`src/lib/realtimeStretch.ts`, lógica pura + casca AudioWorklet via
+  Blob, sem dependência). Posição musical avança `rate` (só BPM);
+  leitura do grão avança `2^(semitons/12)` (só tom). Trechos do plano
+  de repetições (saltos, infinito, fim parar/continuar) são os mesmos
+  do caminho offline; ganhos por passagem, mute/solo/volume/pan,
+  clique e posição acompanham a taxa, reancorando o relógio musical
+  a cada mudança. Parâmetros aplicam num quadro comum a todas as
+  faixas (~40 ms) sem reiniciar; desmarcar os dois entra em bypass
+  fiel. Pré-carga de módulo+dados durante o play direto. Exportação
+  gera offline sob demanda (conferido: 2×60 s a 170 BPM exportou WAV
+  de 42,35 s).
+- **Qualidade medida** (`realtimeStretch.test.ts`, render em blocos de
+  128 como o worklet): só BPM 120→170 freq 220,0 Hz, duração 5,645 s,
+  clique 0,355 s; só tom +5 freq 294,0 Hz, duração 8,002 s, clique
+  0,500 s; só tom −5 freq 165,0 Hz; combinados idem. Fundamental de
+  55/82,4/110 Hz preservado (magnitude >0,30) só BPM 170/85 e só tom
+  +5. Mudança de tom/BPM no meio da renderização reflete na janela de
+  100 ms seguinte. Bypass é cópia fiel; trechos repetem; infinito não
+  termina; estéreo separado.
+- **Latência/CPU:** navegador 412×915, 6 faixas estéreo de 60 s, play
+  ligado (`qa-shots/tempo-real.mjs`, foto `tempo-real.png`): marcar
+  BPM, +5, marcar tom, desmarcar cada um — diagnóstico "TEMPO REAL
+  ATIVO" imediato em todos (clique→diagnóstico ~0,2 s incluindo o
+  toque automatizado; aplicação do som agendada a +40 ms). Sem
+  reinício da reprodução ao mexer nos controles (defeito achado na
+  foto e corrigido: chave de repetições separada de BPM/tom/clique).
+  CPU do motor (Node, material musical estéreo, 175 BPM + tom +5,
+  10 s de áudio): 6 faixas 11,7%, 12 faixas 23,2%, 18 faixas 34,8%
+  de um núcleo.
+- **Fallback:** sem AudioWorklet ou >~800 MB decodificados (cópia dos
+  dados por faixa no worklet), cálculo prévio anterior com motivo no
+  diagnóstico; erro do worklet também cai para o cálculo prévio.
+- **Regressão:** suíte completa 123/123, tsc e build sem warnings
+  novos (JS `main.a0015451.js`).
+- **Selo:** "Versão 2026.12.25 · BPM e tom em tempo real".
+- **Limites honestos:** artefatos leves possíveis em mudanças
+  extremas (WSOLA); primeira marcação sem pré-carga (play já com
+  ajuste) paga módulo+cópia dos dados uma vez; CPU/memória no
+  celular dele ainda não confirmadas — roteiro: tocar as faixas
+  reais, marcar só BPM e subir bem (mudança deve entrar na hora, com
+  "TEMPO REAL ATIVO" no diagnóstico), arrastar o fader, marcar só o
+  tom +12/−12, desmarcar cada quadrado.

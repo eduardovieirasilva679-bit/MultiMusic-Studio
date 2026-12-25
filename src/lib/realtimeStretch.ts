@@ -1,0 +1,510 @@
+// Time-stretch / pitch-shift EM TEMPO REAL (fluxo), para a mudança de
+// BPM/tom entrar no som em fração de segundo, como no Music Speed
+// Changer, em vez de pré-calcular buffers inteiros antes de ouvir.
+//
+// Como os dois efeitos ficam independentes no fluxo:
+//   - a posição musical (análise) avança `rate` amostras por amostra
+//     de saída -> só a VELOCIDADE muda (rate = BPM alvo / BPM original);
+//   - dentro de cada grão WSOLA, a leitura avança `pitchFactor`
+//     amostras por amostra de saída -> só o TOM muda
+//     (pitchFactor = 2^(semitons/12)).
+// É o equivalente em fluxo da transformação offline (reamostrar por p
+// e compensar a duração com WSOLA): o avanço de análise por quadro é
+// salto × rate, independente do tom, e o passo de leitura do grão é p,
+// independente do andamento.
+//
+// Qualidade: mesmos parâmetros que provaram preservar o fundamental do
+// grave no caminho offline (janela 2048, salto 512, busca ±512 com
+// correlação de 384 amostras contra a referência normalizada). A antiga
+// prévia rápida (janela 4096, salto 2048, busca ±128) apagava o grave;
+// ela não volta aqui.
+//
+// O motor é lógica pura (testável sem navegador); o AudioWorklet é só
+// uma casca fina montada a partir desta mesma classe (toString), sem
+// dependência nova e sem uma segunda implementação para divergir.
+
+export interface RealtimeSegment {
+  /** Início do trecho no relógio musical decorrido (segundos). */
+  elapsedStart: number;
+  /** Posição musical onde o trecho começa (segundos). */
+  musicalStart: number;
+  /** Posição musical onde o trecho termina (segundos). */
+  musicalEnd: number;
+  /** Repete o trecho para sempre (bloco infinito do plano). */
+  infinite?: boolean;
+}
+
+// Parâmetros do motor (literais dentro da classe, para ela poder ser
+// serializada para o AudioWorklet sem depender de nomes do módulo):
+// janela 2048, salto de síntese 512, busca ±512, correlação 384.
+
+function clampRateValue(rate: number): number {
+  if (!Number.isFinite(rate) || rate <= 0) return 1;
+  return Math.min(2, Math.max(0.5, rate));
+}
+
+function clampSemitonesValue(semitones: number): number {
+  if (!Number.isFinite(semitones)) return 0;
+  return Math.min(12, Math.max(-12, Math.round(semitones)));
+}
+
+export class RealtimeStretchEngine {
+  private channels: Float32Array[];
+  private mono: Float32Array;
+  private monoEnergy: Float64Array;
+  private sampleRate: number;
+  private segments: RealtimeSegment[] = [];
+  private rate = 1;
+  private semitones = 0;
+  /** Relógio musical decorrido, em amostras (avança rate por saída). */
+  private elapsedSamples = 0;
+  private ola: Float32Array[];
+  private monoOla: Float32Array;
+  private windowSum: Float32Array;
+  private window: Float32Array;
+  private queue: Float32Array[];
+  private queuePos = 0;
+  private queueLength = 0;
+  private firstFrame = true;
+  ended = false;
+
+  constructor(channels: Float32Array[], sampleRate: number) {
+    this.channels = channels.length ? channels : [new Float32Array(0)];
+    this.sampleRate = sampleRate > 0 ? sampleRate : 44100;
+    const length = this.channels[0].length;
+    this.mono = new Float32Array(length);
+    for (const ch of this.channels) {
+      for (let i = 0; i < length; i++) {
+        const v = ch[i];
+        this.mono[i] += Number.isFinite(v) ? v : 0;
+      }
+    }
+    if (this.channels.length > 1) {
+      for (let i = 0; i < length; i++) this.mono[i] /= this.channels.length;
+    }
+    this.monoEnergy = new Float64Array(length + 1);
+    for (let i = 0; i < length; i++) {
+      this.monoEnergy[i + 1] = this.monoEnergy[i] + this.mono[i] * this.mono[i];
+    }
+    this.window = new Float32Array(2048);
+    for (let i = 0; i < 2048; i++) {
+      this.window[i] =
+        0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (2048 - 1));
+    }
+    this.ola = this.channels.map(() => new Float32Array(2048));
+    this.monoOla = new Float32Array(2048);
+    this.windowSum = new Float32Array(2048);
+    this.queue = this.channels.map(() => new Float32Array(512));
+  }
+
+  /** Começa (ou recomeça) a tocar a lista de trechos do zero decorrido. */
+  start(segments: RealtimeSegment[], rate: number, semitones: number): void {
+    this.segments = segments
+      .filter((s) => s.musicalEnd > s.musicalStart)
+      .slice()
+      .sort((a, b) => a.elapsedStart - b.elapsedStart);
+    this.rate = clampRateValue(rate);
+    this.semitones = clampSemitonesValue(semitones);
+    this.elapsedSamples = 0;
+    this.queuePos = 0;
+    this.queueLength = 0;
+    this.firstFrame = true;
+    this.ended = this.segments.length === 0;
+    this.clearOla();
+  }
+
+  /**
+   * Atualiza andamento e tom ao vivo: vale já no próximo quadro de
+   * síntese (≤512 amostras, ~12 ms), sem reiniciar a reprodução e sem
+   * um efeito arrastar o outro.
+   */
+  setParams(rate: number, semitones: number): void {
+    const nextRate = clampRateValue(rate);
+    const nextSemitones = clampSemitonesValue(semitones);
+    const wasBypass = this.rate === 1 && this.semitones === 0;
+    const isBypass = nextRate === 1 && nextSemitones === 0;
+    this.rate = nextRate;
+    this.semitones = nextSemitones;
+    if (wasBypass !== isBypass) {
+      // Entrar/sair do caminho direto: limpa a sobreposição para não
+      // misturar grão velho com o som novo.
+      this.clearOla();
+      this.firstFrame = true;
+      this.queuePos = 0;
+      this.queueLength = 0;
+    }
+  }
+
+  private clearOla(): void {
+    for (const buf of this.ola) buf.fill(0);
+    this.monoOla.fill(0);
+    this.windowSum.fill(0);
+  }
+
+  /** Trecho vigente no relógio decorrido atual, ou null (silêncio). */
+  private segmentAt(elapsedSamples: number): RealtimeSegment | null {
+    let current: RealtimeSegment | null = null;
+    for (const seg of this.segments) {
+      const start = seg.elapsedStart * this.sampleRate;
+      if (elapsedSamples < start) break;
+      const length = (seg.musicalEnd - seg.musicalStart) * this.sampleRate;
+      if (seg.infinite || elapsedSamples < start + length) {
+        current = seg;
+      } else {
+        current = null;
+      }
+    }
+    return current;
+  }
+
+  private lastSegmentEnd(): number {
+    let end = 0;
+    for (const seg of this.segments) {
+      if (seg.infinite) return Infinity;
+      end = Math.max(
+        end,
+        (seg.elapsedStart + (seg.musicalEnd - seg.musicalStart)) *
+          this.sampleRate
+      );
+    }
+    return end;
+  }
+
+  /** Lê uma amostra respeitando os limites do trecho (salto/loop). */
+  private readSample(
+    data: Float32Array,
+    pos: number,
+    segStart: number,
+    segEnd: number,
+    infinite: boolean
+  ): number {
+    let p = pos;
+    if (infinite) {
+      const length = segEnd - segStart;
+      if (length <= 0) return 0;
+      p = segStart + (((p - segStart) % length) + length) % length;
+    } else if (p < segStart || p >= segEnd) {
+      return 0;
+    }
+    const base = Math.floor(p);
+    const frac = p - base;
+    const last = data.length - 1;
+    if (last < 0) return 0;
+    const at = (i: number) => data[i < 0 ? 0 : i > last ? last : i] || 0;
+    const p0 = at(base - 1);
+    const p1 = at(base);
+    const p2 = at(base + 1);
+    const p3 = at(base + 2);
+    // Catmull-Rom, igual à reamostragem do caminho offline.
+    return (
+      0.5 *
+      (2 * p1 +
+        (-p0 + p2) * frac +
+        (2 * p0 - 5 * p1 + 4 * p2 - p3) * frac * frac +
+        (-p0 + 3 * p1 - 3 * p2 + p3) * frac * frac * frac)
+    );
+  }
+
+  /** Sintetiza o próximo quadro de 512 amostras na fila. */
+  private synthesizeFrame(): void {
+    const sr = this.sampleRate;
+    const seg = this.segmentAt(this.elapsedSamples);
+    if (!seg) {
+      for (const q of this.queue) q.fill(0);
+      this.queuePos = 0;
+      this.queueLength = 512;
+      this.elapsedSamples += 512 * this.rate;
+      if (this.elapsedSamples >= this.lastSegmentEnd()) this.ended = true;
+      return;
+    }
+    const segStart = seg.musicalStart * sr;
+    const segEnd = seg.musicalEnd * sr;
+    const segLength = segEnd - segStart;
+    const intoSegment = this.elapsedSamples - seg.elapsedStart * sr;
+    // Posição nominal em amostra inteira: o grão sem mudança de tom lê
+    // amostras exatas (sem interpolação), como no caminho offline.
+    const nominal = Math.round(
+      segStart +
+        (seg.infinite
+          ? ((intoSegment % segLength) + segLength) % segLength
+          : intoSegment)
+    );
+    const pitchFactor = Math.pow(2, this.semitones / 12);
+    const bypass = this.rate === 1 && this.semitones === 0;
+
+    if (bypass) {
+      // Caminho direto: cópia fiel das amostras originais.
+      for (let c = 0; c < this.channels.length; c++) {
+        const data = this.channels[c];
+        const q = this.queue[c];
+        for (let i = 0; i < 512; i++) {
+          q[i] = this.readSample(
+            data,
+            nominal + i,
+            segStart,
+            segEnd,
+            !!seg.infinite
+          );
+        }
+      }
+      this.queuePos = 0;
+      this.queueLength = 512;
+      this.elapsedSamples += 512;
+      if (this.elapsedSamples >= this.lastSegmentEnd()) this.ended = true;
+      return;
+    }
+
+    // Busca WSOLA: deslocamento que melhor alinha o grão candidato com
+    // a sobreposição já sintetizada (referência normalizada, como no
+    // caminho offline que preservou o fundamental do grave).
+    let offset = 0;
+    if (!this.firstFrame) {
+      const ref = new Float32Array(384);
+      let energyRef = 0;
+      for (let i = 0; i < 384; i++) {
+        const sum = this.windowSum[i];
+        const b = sum > 1e-4 ? this.monoOla[i] / sum : 0;
+        ref[i] = b;
+        energyRef += b * b;
+      }
+      if (energyRef > 1e-12) {
+        let bestOffset = 0;
+        let bestScore = -Infinity;
+        const stages = [
+          { range: 512, step: 16, sampleStep: 2 },
+          { range: 16, step: 4, sampleStep: 2 },
+          { range: 4, step: 1, sampleStep: 1 },
+        ];
+        let center = 0;
+        for (const stage of stages) {
+          for (
+            let candidate = center - stage.range;
+            candidate <= center + stage.range;
+            candidate += stage.step
+          ) {
+            if (candidate < -512 || candidate > 512)
+              continue;
+            const start = nominal + candidate;
+            let dot = 0;
+            // Caminho rápido da correlação: interpolação linear basta
+            // para alinhar a fase e custa uma fração da cúbica — é o
+            // laço mais quente do motor em tempo real.
+            for (let i = 0; i < 384; i += stage.sampleStep) {
+              let pos = start + i * pitchFactor;
+              if (seg.infinite) {
+                const length = segEnd - segStart;
+                pos =
+                  segStart + (((pos - segStart) % length) + length) % length;
+              } else if (pos < segStart || pos >= segEnd) {
+                continue;
+              }
+              const base = Math.floor(pos);
+              const frac = pos - base;
+              const a = this.mono[base] || 0;
+              const b = this.mono[base + 1] || 0;
+              dot += (a + (b - a) * frac) * ref[i];
+            }
+            // Energia do candidato pela soma prefixada do trecho
+            // percorrido (aproximação suficiente para normalizar).
+            const spanStart = Math.max(0, Math.floor(start));
+            const spanEnd = Math.min(
+              this.mono.length,
+              Math.ceil(start + 384 * pitchFactor)
+            );
+            const energyIn =
+              spanEnd > spanStart
+                ? (this.monoEnergy[spanEnd] - this.monoEnergy[spanStart]) /
+                  Math.max(1, pitchFactor)
+                : 0;
+            if (energyIn <= 1e-12) continue;
+            const score = dot / Math.sqrt(energyIn * energyRef);
+            if (score > bestScore) {
+              bestScore = score;
+              bestOffset = candidate;
+            }
+          }
+          center = bestOffset;
+        }
+        if (bestScore > -Infinity) offset = bestOffset;
+      }
+    }
+
+    const grainStart = nominal + offset;
+    const addGrain = (data: Float32Array, ola: Float32Array) => {
+      if (pitchFactor === 1 && !seg.infinite) {
+        // Sem mudança de tom: cópia direta das amostras do grão.
+        const from = Math.max(0, Math.ceil(segStart - grainStart));
+        const to = Math.min(2048, Math.floor(segEnd - grainStart));
+        for (let i = from; i < to; i++) {
+          ola[i] += (data[grainStart + i] || 0) * this.window[i];
+        }
+        return;
+      }
+      for (let i = 0; i < 2048; i++) {
+        ola[i] +=
+          this.readSample(
+            data,
+            grainStart + i * pitchFactor,
+            segStart,
+            segEnd,
+            !!seg.infinite
+          ) * this.window[i];
+      }
+    };
+    for (let c = 0; c < this.channels.length; c++) {
+      addGrain(this.channels[c], this.ola[c]);
+    }
+    addGrain(this.mono, this.monoOla);
+    for (let i = 0; i < 2048; i++) {
+      this.windowSum[i] += this.window[i];
+    }
+
+    // Entrega o salto de síntese normalizado e desloca a sobreposição.
+    for (let c = 0; c < this.channels.length; c++) {
+      const ola = this.ola[c];
+      const q = this.queue[c];
+      for (let i = 0; i < 512; i++) {
+        const sum = this.windowSum[i];
+        q[i] = sum > 1e-4 ? ola[i] / sum : 0;
+      }
+      ola.copyWithin(0, 512);
+      ola.fill(0, 2048 - 512);
+    }
+    this.monoOla.copyWithin(0, 512);
+    this.monoOla.fill(0, 2048 - 512);
+    this.windowSum.copyWithin(0, 512);
+    this.windowSum.fill(0, 2048 - 512);
+
+    this.queuePos = 0;
+    this.queueLength = 512;
+    this.firstFrame = false;
+    this.elapsedSamples += 512 * this.rate;
+    if (this.elapsedSamples >= this.lastSegmentEnd()) this.ended = true;
+  }
+
+  /**
+   * Preenche os canais de saída (bloco do worklet, tipicamente 128
+   * amostras). Canal mono alimenta os dois lados.
+   */
+  render(outputs: Float32Array[]): void {
+    if (outputs.length === 0) return;
+    const frames = outputs[0].length;
+    let written = 0;
+    while (written < frames) {
+      if (this.queuePos >= this.queueLength) {
+        if (this.ended && this.queueLength === 0) {
+          for (const out of outputs) out.fill(0, written);
+          return;
+        }
+        this.synthesizeFrame();
+      }
+      const available = Math.min(
+        frames - written,
+        this.queueLength - this.queuePos
+      );
+      for (let c = 0; c < outputs.length; c++) {
+        const source = this.queue[Math.min(c, this.queue.length - 1)];
+        outputs[c].set(
+          source.subarray(this.queuePos, this.queuePos + available),
+          written
+        );
+      }
+      this.queuePos += available;
+      written += available;
+      if (this.queuePos >= this.queueLength) {
+        this.queuePos = 0;
+        this.queueLength = 0;
+      }
+    }
+  }
+}
+
+export const REALTIME_PROCESSOR_NAME = "multimusic-realtime-stretch";
+
+/**
+ * Fonte do AudioWorklet (Blob, sem dependência): a mesma classe acima
+ * serializada + uma casca fina de mensagens. O alias cobre o nome
+ * minificado no build de produção.
+ */
+export function realtimeWorkletSource(): string {
+  return [
+    clampRateValue.toString(),
+    clampSemitonesValue.toString(),
+    RealtimeStretchEngine.toString(),
+    // Alias só quando o build minificou o nome; sem minificar, a
+    // declaração da classe já tem esse nome e redeclarar quebraria.
+    RealtimeStretchEngine.name === "RealtimeStretchEngine"
+      ? ""
+      : `var RealtimeStretchEngine = ${RealtimeStretchEngine.name};`,
+    `
+class MultimusicRealtimeStretch extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.engine = null;
+    this.playing = false;
+    this.startFrame = 0;
+    this.pendingParams = null;
+    this.endedPosted = false;
+    this.port.onmessage = (event) => {
+      const data = event.data || {};
+      try {
+        if (data.type === "data") {
+          const channels = (data.channels || []).map(
+            (b) => new Float32Array(b)
+          );
+          this.engine = new RealtimeStretchEngine(channels, sampleRate);
+          this.playing = false;
+        } else if (data.type === "start" && this.engine) {
+          this.engine.start(data.segments || [], data.rate, data.semitones);
+          this.startFrame = data.startFrame || 0;
+          this.playing = true;
+          this.endedPosted = false;
+          this.pendingParams = null;
+        } else if (data.type === "params" && this.engine) {
+          this.pendingParams = {
+            rate: data.rate,
+            semitones: data.semitones,
+            applyFrame: data.applyFrame || 0,
+          };
+        } else if (data.type === "stop") {
+          this.playing = false;
+          this.pendingParams = null;
+        }
+      } catch (error) {
+        this.port.postMessage({
+          type: "error",
+          message: String((error && error.message) || error),
+        });
+      }
+    };
+  }
+  process(inputs, outputs) {
+    const output = outputs[0];
+    if (!output || output.length === 0) return true;
+    if (
+      this.pendingParams &&
+      currentFrame >= this.pendingParams.applyFrame &&
+      this.engine
+    ) {
+      this.engine.setParams(
+        this.pendingParams.rate,
+        this.pendingParams.semitones
+      );
+      this.pendingParams = null;
+    }
+    if (!this.playing || !this.engine || currentFrame < this.startFrame) {
+      for (const channel of output) channel.fill(0);
+      return true;
+    }
+    this.engine.render(output);
+    if (this.engine.ended && !this.endedPosted) {
+      this.endedPosted = true;
+      this.port.postMessage({ type: "ended" });
+    }
+    return true;
+  }
+}
+registerProcessor("${REALTIME_PROCESSOR_NAME}", MultimusicRealtimeStretch);
+`,
+  ].join("\n");
+}
