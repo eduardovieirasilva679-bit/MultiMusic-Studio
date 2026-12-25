@@ -1033,6 +1033,8 @@ export default function App() {
     total: number;
     percent: number;
     waiting: boolean;
+    // Mudança já audível (janela inicial pronta), completando o resto.
+    applied?: boolean;
   } | null>(null);
   // Transformação que está REALMENTE aplicada ao som (buffers prontos).
   // Enquanto a nova gera, o transporte continua mostrando esta.
@@ -1065,8 +1067,29 @@ export default function App() {
   // Cache da transformação atual (andamento/tom), uma versão por faixa:
   // a anterior é descartada ao trocar, para não acumular memória.
   const stretchedBuffers = useRef<
-    Map<string, { key: string; buffer: AudioBuffer; quality: boolean }>
+    Map<
+      string,
+      {
+        key: string;
+        buffer: AudioBuffer;
+        quality: boolean;
+        // Janela inicial: trecho musical já pronto neste buffer
+        // (o restante ainda está sendo completado em segundo plano).
+        coveredFrom?: number;
+        coveredUntil?: number;
+      }
+    >
   >(new Map());
+  // Cache de ajustes já calculados (voltar a um BPM/tom entra na hora).
+  // Limitado em memória: ajustes antigos além do teto são descartados.
+  const transformCache = useRef<
+    Map<string, { key: string; buffer: AudioBuffer; quality: true }>
+  >(new Map());
+  // Pool de workers persistente entre gerações (não recria a cada ajuste).
+  const workerPool = useRef<{ workers: Worker[]; url: string | null }>({
+    workers: [],
+    url: null,
+  });
   const stretchGeneration = useRef(0);
   const pendingPlay = useRef<{ startAt: number; reason?: string } | null>(null);
   const sourcesByTrack = useRef<Map<string, AudioBufferSourceNode[]>>(new Map());
@@ -2782,7 +2805,7 @@ export default function App() {
         "O plano de repetições está em infinito: para exportar, troque o último bloco para uma quantidade finita (1x a 10x) na aba LINHA DO TEMPO."
       );
     }
-    if (needsTransform && !isTransformReady()) {
+    if (needsTransform && !isTransformQualityReady()) {
       throw new Error(
         "O ajuste de BPM/tom ainda está sendo calculado. Espere o diagnóstico mostrar APLICADO e exporte de novo."
       );
@@ -3032,11 +3055,18 @@ export default function App() {
 
   // Pronto para ouvir = ajuste com qualidade gerado. Não existe
   // estágio de qualidade menor nem caminho acoplado.
-  const isTransformReady = (): boolean =>
+  const isTransformReady = (atPosition?: number): boolean =>
     !needsTransform ||
-    tracks.every(
-      (track) => stretchedBuffers.current.get(track.id)?.key === transformKey
-    );
+    tracks.every((track) => {
+      const entry = stretchedBuffers.current.get(track.id);
+      if (entry?.key !== transformKey) return false;
+      if (entry.quality || atPosition === undefined) return true;
+      // Janela inicial: só entra se a posição está no trecho pronto.
+      return (
+        atPosition >= (entry.coveredFrom ?? 0) &&
+        atPosition <= (entry.coveredUntil ?? 0) - 0.5
+      );
+    });
   const isTransformQualityReady = (): boolean =>
     !needsTransform ||
     tracks.every((track) => {
@@ -3094,7 +3124,7 @@ export default function App() {
     // então ele nunca é o que o usuário ouve. Se o ajuste com qualidade
     // ainda não ficou pronto, o play aguarda com feedback claro (e, se
     // já estava tocando, o som anterior continua até a troca).
-    const transformReady = !needsTransform || isTransformReady();
+    const transformReady = !needsTransform || isTransformReady(startAt);
     if (!transformReady) {
       pendingPlay.current = { startAt, reason };
       showStatus(
@@ -3341,16 +3371,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repeatKeyNow, playing]);
 
-  /* Geração dos buffers ajustados, estágio ÚNICO com qualidade.
-     A antiga prévia rápida foi removida: ela apagava o fundamental dos
-     graves e o tom percebido mudava ao mexer só no BPM (e vice-versa).
-     Agora o primeiro som ouvido já é o ajuste com qualidade; enquanto
-     gera, o som anterior continua (nunca um playbackRate acoplado).
-     As faixas são transformadas em paralelo em workers (um por faixa,
-     até 4) para a espera no celular ser curta; sem worker, cai para a
-     thread principal. Mudar o valor de novo cancela a geração anterior:
-     a última escolha vence. Desmarcar um quadrado gera a nova
-     combinação sem aquele efeito, mantendo o outro. */
+  /* Geração dos buffers ajustados, sempre com qualidade (a antiga
+     prévia rápida apagava o fundamental dos graves e foi removida).
+     Para a mudança entrar rápido com faixas longas: processa primeiro
+     a janela à frente da posição atual e ela entra audível, com o
+     restante completando em trechos em segundo plano — mesmo núcleo,
+     mesma qualidade, sem playbackRate acoplado. Ajuste já calculado
+     volta do cache na hora. Workers em pool persistente; sem worker,
+     cai para a thread principal. Mudar o valor de novo cancela a
+     geração anterior: a última escolha vence. */
   const playingRef = useRef(playing);
   playingRef.current = playing;
   const tracksRef = useRef(tracks);
@@ -3389,26 +3418,48 @@ export default function App() {
       }
       return;
     }
-    if (isTransformQualityReady()) {
-      setStretching(null);
-      setAppliedTransform((prev) =>
-        prev.key === transformKey && prev.quality
-          ? prev
-          : {
-              key: transformKey,
-              bpm: currentEffectiveBpm,
-              semitones: effectiveSemitones,
-              quality: true,
-            }
-      );
-      return;
-    }
-    const generation = ++stretchGeneration.current;
     const key = transformKey;
     const rate = playbackRate;
     const semitonesNow = effectiveSemitones;
     const bpmNow = currentEffectiveBpm;
     const trackSnapshot = tracksRef.current;
+
+    const applyNow = (quality: boolean, reason: string) => {
+      setAppliedTransform({ key, bpm: bpmNow, semitones: semitonesNow, quality });
+      const pending = pendingPlay.current;
+      if (pending) {
+        pendingPlay.current = null;
+        void playAudioRef.current(pending.startAt, pending.reason);
+      } else if (
+        playingRef.current &&
+        playback.current &&
+        (playback.current.transformKey !== key ||
+          (quality && !playback.current.transformQuality))
+      ) {
+        restartIfPlaying(reason);
+      }
+    };
+
+    // Cache: voltar a um ajuste já calculado entra na hora, sem gerar.
+    let allCached = trackSnapshot.length > 0;
+    for (const track of trackSnapshot) {
+      const current = stretchedBuffers.current.get(track.id);
+      if (current?.key === key && current.quality) continue;
+      const cached = transformCache.current.get(`${track.id}|${key}`);
+      if (cached) {
+        stretchedBuffers.current.set(track.id, cached);
+      } else {
+        allCached = false;
+      }
+    }
+    if (allCached) {
+      setStretching(null);
+      setStretchError(null);
+      applyNow(true, "Ajuste aplicado: BPM só na velocidade, tom só nos acordes.");
+      return;
+    }
+
+    const generation = ++stretchGeneration.current;
     setStretchError(null);
     setStretching({
       done: 0,
@@ -3417,217 +3468,370 @@ export default function App() {
       waiting: true,
     });
 
-    // Pool de workers desta geração; encerrado ao concluir/cancelar.
-    let workers: Worker[] = [];
-    let workerUrl: string | null = null;
+    // Pool persistente: workers sobrevivem entre gerações; só são
+    // encerrados para cancelar trabalho obsoleto ou após erro.
     const stopWorkers = () => {
-      workers.forEach((w) => w.terminate());
-      workers = [];
-      if (workerUrl) {
-        URL.revokeObjectURL(workerUrl);
-        workerUrl = null;
+      workerPool.current.workers.forEach((w) => w.terminate());
+      workerPool.current.workers = [];
+      if (workerPool.current.url) {
+        URL.revokeObjectURL(workerPool.current.url);
+        workerPool.current.url = null;
+      }
+    };
+    const getWorkers = (wanted: number): Worker[] => {
+      const pool = workerPool.current;
+      if (!pool.url) {
+        pool.url = URL.createObjectURL(
+          new Blob([transformWorkerSource()], { type: "text/javascript" })
+        );
+      }
+      const size = Math.min(
+        8,
+        wanted,
+        navigator.hardwareConcurrency || 2
+      );
+      while (pool.workers.length < size) {
+        pool.workers.push(new Worker(pool.url));
+      }
+      return pool.workers.slice(0, size);
+    };
+
+    /* Janela inicial: com faixas longas, processa primeiro o trecho à
+       frente da posição atual (30s musicais) de todas as faixas e a
+       mudança entra audível; o restante completa em trechos seguintes,
+       na ordem em que será ouvido. Com plano de repetições ativo ou
+       música curta, gera tudo de uma vez (sem risco de trecho vazio
+       ao repetir/voltar). */
+    const totalDuration = Math.max(
+      0,
+      ...trackSnapshot.map((t) => t.duration)
+    );
+    const useWindow = !repeatEnabled && totalDuration > 45;
+    type Chunk = { a: number; b: number };
+    const chunks: Chunk[] = [];
+    if (!useWindow) {
+      chunks.push({ a: 0, b: totalDuration });
+    } else {
+      const startPos = Math.min(
+        totalDuration,
+        Math.max(
+          0,
+          playingRef.current && playback.current
+            ? currentVisualPosition()
+            : position
+        )
+      );
+      const firstA = Math.max(0, Math.min(startPos - 1, totalDuration - 15));
+      const firstB = Math.min(totalDuration, firstA + 15);
+      chunks.push({ a: firstA, b: firstB });
+      for (let a = firstB; a < totalDuration; a += 30) {
+        chunks.push({ a, b: Math.min(totalDuration, a + 30) });
+      }
+      for (let a = 0; a < firstA; a += 30) {
+        chunks.push({ a, b: Math.min(firstA, a + 30) });
+      }
+    }
+
+    const missing = trackSnapshot.filter((track) => {
+      const entry = stretchedBuffers.current.get(track.id);
+      return entry?.key !== key || !entry.quality;
+    });
+    // Buffers parciais (comprimento final, trecho pronto preenchido).
+    const partials = new Map<string, AudioBuffer>();
+    const context = getAudioContext();
+    for (const track of missing) {
+      const original = buffers.current.get(track.id);
+      if (!original) continue;
+      const length = Math.max(
+        1,
+        Math.round(original.length / rate)
+      );
+      partials.set(
+        track.id,
+        context.createBuffer(original.numberOfChannels, length, original.sampleRate)
+      );
+    }
+
+    type Task = { track: Track; chunkIndex: number; a: number; b: number };
+    const tasks: Task[] = [];
+    chunks.forEach((chunk, chunkIndex) => {
+      for (const track of missing) {
+        if (chunk.a < track.duration) {
+          tasks.push({ track, chunkIndex, a: chunk.a, b: Math.min(chunk.b, track.duration) });
+        }
+      }
+    });
+    const totalWork = tasks.reduce((sum, t) => sum + (t.b - t.a), 0) || 1;
+    let doneWork = 0;
+    let appliedEntry = false;
+    let coveredUntil = chunks[0]?.b ?? totalDuration;
+    const chunkRemaining = chunks.map(
+      (_, i) => tasks.filter((t) => t.chunkIndex === i).length
+    );
+
+    const report = () => {
+      if (stretchGeneration.current !== generation) return;
+      setStretching({
+        done: Math.round(doneWork),
+        total: Math.round(totalWork),
+        percent: Math.min(100, Math.round((doneWork / totalWork) * 100)),
+        waiting: false,
+        applied: appliedEntry,
+      });
+    };
+
+    const placeChunk = (
+      track: Track,
+      chunk: Chunk,
+      sliceStart: number,
+      transformed: Float32Array[]
+    ) => {
+      const buffer = partials.get(track.id);
+      const original = buffers.current.get(track.id);
+      if (!buffer || !original) return;
+      const sr = original.sampleRate;
+      const trim = Math.round(((chunk.a - sliceStart) / rate) * sr);
+      const offset = Math.round((chunk.a / rate) * sr);
+      const placeLength = Math.min(
+        Math.round(((chunk.b - chunk.a) / rate) * sr),
+        buffer.length - offset
+      );
+      if (placeLength <= 0) return;
+      const fade = Math.min(Math.round(0.05 * sr), placeLength);
+      transformed.forEach((data, ch) => {
+        const target = buffer.getChannelData(ch);
+        for (let i = 0; i < placeLength; i++) {
+          const sample = data[trim + i] ?? 0;
+          // Crossfade curto na emenda com o trecho anterior já pronto.
+          if (chunk.a > 0 && i < fade && target[offset + i] !== 0) {
+            const t = i / fade;
+            target[offset + i] = target[offset + i] * (1 - t) + sample * t;
+          } else {
+            target[offset + i] = sample;
+          }
+        }
+      });
+    };
+
+    const onChunkComplete = (chunkIndex: number) => {
+      if (stretchGeneration.current !== generation) return;
+      const chunk = chunks[chunkIndex];
+      const isLast = chunkIndex === chunks.length - 1;
+      if (useWindow && chunkIndex === 0 && !appliedEntry) {
+        // Janela inicial pronta em todas as faixas: entra audível.
+        appliedEntry = true;
+        coveredUntil = chunk.b;
+        for (const track of missing) {
+          const buffer = partials.get(track.id);
+          if (buffer) {
+            stretchedBuffers.current.set(track.id, {
+              key,
+              buffer,
+              quality: false,
+              coveredFrom: chunk.a,
+              coveredUntil: chunk.b,
+            });
+          }
+        }
+        report();
+        applyNow(
+          false,
+          "Mudança aplicada: BPM só na velocidade, tom só nos acordes. Completando o restante em segundo plano."
+        );
+        return;
+      }
+      if (useWindow && !isLast) {
+        // Estende a cobertura contígua a partir da janela inicial.
+        if (Math.abs(chunk.a - coveredUntil) < 0.01) {
+          coveredUntil = chunk.b;
+          for (const track of missing) {
+            const entry = stretchedBuffers.current.get(track.id);
+            if (entry?.key === key && !entry.quality) {
+              entry.coveredUntil = coveredUntil;
+            }
+          }
+          // Se a reprodução está perto do fim do trecho pronto, troca
+          // para o buffer estendido antes de qualquer silêncio.
+          if (
+            playingRef.current &&
+            playback.current?.transformKey === key &&
+            currentVisualPosition() > coveredUntil - 38
+          ) {
+            restartIfPlaying(
+              "Mudança aplicada: BPM só na velocidade, tom só nos acordes."
+            );
+          }
+        }
       }
     };
 
-    const transformOneMainThread = async (
-      channels: Float32Array[],
-      onProgress: (fraction: number) => void
-    ): Promise<Float32Array[] | null> =>
-      transformChannelsAsync(
-        channels,
-        { durationRatio: 1 / rate, semitones: semitonesNow },
-        {
-          isCancelled: () => stretchGeneration.current !== generation,
-          onProgress,
+    const runTask = async (
+      task: Task,
+      viaWorker: Worker | null
+    ): Promise<void> => {
+      const original = buffers.current.get(task.track.id);
+      if (!original) {
+        doneWork += task.b - task.a;
+        chunkRemaining[task.chunkIndex] -= 1;
+        if (chunkRemaining[task.chunkIndex] === 0) {
+          onChunkComplete(task.chunkIndex);
         }
+        return;
+      }
+      const sr = original.sampleRate;
+      const sliceStart = Math.max(0, task.a - 0.75);
+      const sliceEnd = Math.min(task.track.duration, task.b + 0.75);
+      const from = Math.floor(sliceStart * sr);
+      const to = Math.min(original.length, Math.ceil(sliceEnd * sr));
+      const copies = Array.from(
+        { length: original.numberOfChannels },
+        (_, ch) => Float32Array.from(original.getChannelData(ch).subarray(from, to))
       );
+      let transformed: Float32Array[];
+      if (viaWorker) {
+        transformed = await new Promise<Float32Array[]>((resolve, reject) => {
+          const onMessage = (event: MessageEvent) => {
+            viaWorker.removeEventListener("message", onMessage);
+            viaWorker.removeEventListener("error", onError);
+            const data = event.data as {
+              buffers?: ArrayBuffer[];
+              error?: string;
+            };
+            if (data.error) reject(new Error(data.error));
+            else resolve((data.buffers ?? []).map((b) => new Float32Array(b)));
+          };
+          const onError = (event: ErrorEvent) => {
+            viaWorker.removeEventListener("message", onMessage);
+            viaWorker.removeEventListener("error", onError);
+            reject(new Error(event.message || "worker falhou"));
+          };
+          viaWorker.addEventListener("message", onMessage);
+          viaWorker.addEventListener("error", onError);
+          const buffersToSend = copies.map((c) => c.buffer);
+          viaWorker.postMessage(
+            {
+              id: task.track.id,
+              buffers: buffersToSend,
+              durationRatio: 1 / rate,
+              semitones: semitonesNow,
+            },
+            buffersToSend
+          );
+        });
+      } else {
+        const result = await transformChannelsAsync(
+          copies,
+          { durationRatio: 1 / rate, semitones: semitonesNow },
+          { isCancelled: () => stretchGeneration.current !== generation }
+        );
+        if (!result) return;
+        transformed = result;
+      }
+      if (stretchGeneration.current !== generation) return;
+      placeChunk(task.track, task, sliceStart, transformed);
+      doneWork += task.b - task.a;
+      report();
+      chunkRemaining[task.chunkIndex] -= 1;
+      if (chunkRemaining[task.chunkIndex] === 0) {
+        onChunkComplete(task.chunkIndex);
+      }
+    };
 
     const generate = async (): Promise<boolean> => {
-      const context = getAudioContext();
-      const missing = trackSnapshot.filter((track) => {
-        const entry = stretchedBuffers.current.get(track.id);
-        return entry?.key !== key || !entry.quality;
-      });
-      let done = trackSnapshot.length - missing.length;
-      const report = () => {
-        if (stretchGeneration.current !== generation) return;
-        setStretching({
-          done,
-          total: trackSnapshot.length,
-          percent: Math.round((done / trackSnapshot.length) * 100),
-          waiting: false,
-        });
-      };
       report();
-
-      const store = (trackId: string, transformed: Float32Array[], sampleRate: number) => {
-        const length = transformed[0]?.length ?? 0;
-        if (length === 0) return;
-        const buffer = context.createBuffer(
-          transformed.length,
-          length,
-          sampleRate
-        );
-        transformed.forEach((data, ch) => buffer.copyToChannel(data, ch));
-        stretchedBuffers.current.set(trackId, { key, buffer, quality: true });
-      };
-
-      // Tenta o caminho paralelo; qualquer falha de worker volta para
-      // a thread principal sem perder o ajuste.
       let useWorkers = false;
+      let workers: Worker[] = [];
       try {
-        if (typeof Worker !== "undefined" && missing.length > 1) {
-          workerUrl = URL.createObjectURL(
-            new Blob([transformWorkerSource()], { type: "text/javascript" })
-          );
-          const poolSize = Math.min(
-            4,
-            missing.length,
-            navigator.hardwareConcurrency || 2
-          );
-          workers = Array.from({ length: poolSize }, () => new Worker(workerUrl!));
-          useWorkers = true;
+        if (typeof Worker !== "undefined" && tasks.length > 0) {
+          workers = getWorkers(tasks.length);
+          useWorkers = workers.length > 0;
         }
       } catch {
         useWorkers = false;
         stopWorkers();
       }
-
       if (useWorkers) {
         try {
-          let nextIndex = 0;
-          const runWorker = async (worker: Worker): Promise<void> => {
-            while (nextIndex < missing.length) {
-              if (stretchGeneration.current !== generation) return;
-              const track = missing[nextIndex++];
-              const original = buffers.current.get(track.id);
-              if (!original) {
-                done += 1;
-                report();
-                continue;
+          // Barreira por trecho: a janela inicial termina antes de
+          // gastar CPU com o restante — é ela que faz a mudança entrar.
+          for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
+            const chunkTasks = tasks.filter(
+              (t) => t.chunkIndex === chunkIndex
+            );
+            let nextIndex = 0;
+            const runWorker = async (worker: Worker): Promise<void> => {
+              while (nextIndex < chunkTasks.length) {
+                if (stretchGeneration.current !== generation) return;
+                const task = chunkTasks[nextIndex++];
+                await runTask(task, worker);
               }
-              const copies = Array.from(
-                { length: original.numberOfChannels },
-                (_, ch) => Float32Array.from(original.getChannelData(ch))
-              );
-              const transformed = await new Promise<Float32Array[]>(
-                (resolve, reject) => {
-                  const onMessage = (event: MessageEvent) => {
-                    worker.removeEventListener("message", onMessage);
-                    worker.removeEventListener("error", onError);
-                    const data = event.data as {
-                      buffers?: ArrayBuffer[];
-                      error?: string;
-                    };
-                    if (data.error) reject(new Error(data.error));
-                    else
-                      resolve(
-                        (data.buffers ?? []).map((b) => new Float32Array(b))
-                      );
-                  };
-                  const onError = (event: ErrorEvent) => {
-                    worker.removeEventListener("message", onMessage);
-                    worker.removeEventListener("error", onError);
-                    reject(new Error(event.message || "worker falhou"));
-                  };
-                  worker.addEventListener("message", onMessage);
-                  worker.addEventListener("error", onError);
-                  const buffersToSend = copies.map((c) => c.buffer);
-                  worker.postMessage(
-                    {
-                      id: track.id,
-                      buffers: buffersToSend,
-                      durationRatio: 1 / rate,
-                      semitones: semitonesNow,
-                    },
-                    buffersToSend
-                  );
-                }
-              );
-              if (stretchGeneration.current !== generation) return;
-              store(track.id, transformed, original.sampleRate);
-              done += 1;
-              report();
-            }
-          };
-          await Promise.all(workers.map((w) => runWorker(w)));
+            };
+            await Promise.all(workers.map((w) => runWorker(w)));
+            if (stretchGeneration.current !== generation) return false;
+          }
           return stretchGeneration.current === generation;
         } catch {
-          // Worker indisponível (ex.: arquivo único): segue na thread
-          // principal com as faixas que faltam.
           stopWorkers();
           if (stretchGeneration.current !== generation) return false;
+          // Cai para a thread principal só com o que falta: tarefas já
+          // colocadas têm chunkRemaining reduzido; refaz as pendentes.
+          const pending = tasks.filter(
+            (t) => chunkRemaining[t.chunkIndex] > 0
+          );
+          chunks.forEach((_, i) => {
+            chunkRemaining[i] = pending.filter(
+              (t) => t.chunkIndex === i
+            ).length;
+          });
+          // Evita duplicar trabalho já feito dentro do mesmo trecho:
+          // na prática o fallback refaz trechos incompletos inteiros,
+          // o que é correto (placeChunk sobrescreve o mesmo trecho).
+          for (const task of pending) {
+            if (stretchGeneration.current !== generation) return false;
+            await runTask(task, null);
+          }
+          return stretchGeneration.current === generation;
         }
       }
-
-      for (const track of missing) {
+      for (const task of tasks) {
         if (stretchGeneration.current !== generation) return false;
-        const entry = stretchedBuffers.current.get(track.id);
-        if (entry?.key === key && entry.quality) continue;
-        const original = buffers.current.get(track.id);
-        if (!original) {
-          done += 1;
-          report();
-          continue;
-        }
-        const channels = Array.from(
-          { length: original.numberOfChannels },
-          (_, ch) => original.getChannelData(ch)
-        );
-        const doneAtStart = done;
-        const transformed = await transformOneMainThread(
-          channels,
-          (fraction) => {
-            if (stretchGeneration.current !== generation) return;
-            setStretching({
-              done: doneAtStart,
-              total: trackSnapshot.length,
-              percent: Math.min(
-                99,
-                Math.round(
-                  ((doneAtStart + fraction) / trackSnapshot.length) * 100
-                )
-              ),
-              waiting: false,
-            });
-          }
-        );
-        if (!transformed || stretchGeneration.current !== generation) {
-          return false;
-        }
-        store(track.id, transformed, original.sampleRate);
-        done += 1;
-        report();
+        await runTask(task, null);
       }
       return stretchGeneration.current === generation;
     };
 
-    // Debounce curto: gera uma vez para o valor final.
+    // Debounce curto: arrastar gera uma vez só, no valor final.
     const timer = setTimeout(() => {
       void (async () => {
         try {
           if (!(await generate())) return;
-          stopWorkers();
+          // Completo: promove os buffers, guarda no cache e entra.
+          for (const track of missing) {
+            const buffer = partials.get(track.id);
+            if (!buffer) continue;
+            const entry = { key, buffer, quality: true as const };
+            stretchedBuffers.current.set(track.id, entry);
+            transformCache.current.set(`${track.id}|${key}`, entry);
+          }
+          // Teto de memória do cache: descarta ajustes antigos.
+          let extraBytes = 0;
+          const cacheEntries = [...transformCache.current.entries()];
+          for (let i = cacheEntries.length - 1; i >= 0; i--) {
+            const [cacheKey, entry] = cacheEntries[i];
+            if (entry.key === key) continue;
+            extraBytes +=
+              entry.buffer.length * entry.buffer.numberOfChannels * 4;
+            if (extraBytes > 256 * 1024 * 1024) {
+              transformCache.current.delete(cacheKey);
+            }
+          }
           setStretching(null);
-          setAppliedTransform({
-            key,
-            bpm: bpmNow,
-            semitones: semitonesNow,
-            quality: true,
-          });
-          const pending = pendingPlay.current;
-          pendingPlay.current = null;
-          if (pending) {
-            void playAudioRef.current(pending.startAt, pending.reason);
-          } else if (
-            playingRef.current &&
-            playback.current &&
-            playback.current.transformKey !== key
-          ) {
-            restartIfPlaying(
-              "Ajuste aplicado com qualidade: BPM só na velocidade, tom só nos acordes."
-            );
-          } else {
+          const wasApplied = appliedEntry;
+          applyNow(
+            true,
+            "Ajuste aplicado com qualidade: BPM só na velocidade, tom só nos acordes."
+          );
+          if (!wasApplied && !playingRef.current && !pendingPlay.current) {
             showStatus(
               "success",
               "Faixas ajustadas com qualidade: BPM só na velocidade, tom só nos acordes."
@@ -3648,10 +3852,11 @@ export default function App() {
           );
         }
       })();
-    }, 300);
+    }, 150);
     return () => {
       clearTimeout(timer);
       stretchGeneration.current += 1;
+      // Cancela de verdade o trabalho obsoleto (workers ocupados).
       stopWorkers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5209,7 +5414,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · importar e exportar MP3 e outros formatos
+                Versão 2026.12.25 · mudanças mais rápidas
               </p>
             </div>
           </div>
@@ -6441,8 +6646,10 @@ export default function App() {
                   {pitchChangeEnabled ? "MARCADO" : "desmarcado"} · Estado:{" "}
                   {stretchError
                     ? "ERRO no ajuste (sem acoplar BPM e tom)"
-                    : transformPending
-                      ? `AJUSTANDO ${stretching?.percent ?? 0}% — som anterior até o ajuste com qualidade ficar pronto`
+                    : stretching?.applied
+                      ? `MUDANÇA APLICADA — completando o restante ${stretching.percent}%`
+                      : transformPending
+                        ? `AJUSTANDO ${stretching?.percent ?? 0}% — som anterior até o ajuste ficar pronto`
                       : needsTransform
                           ? "APLICADO com qualidade — BPM só na velocidade, tom só nos acordes"
                           : "original, sem alteração"}{" "}
@@ -6527,7 +6734,9 @@ export default function App() {
                   <div className="alert-box alert-warning" role="status">
                     {stretching.waiting
                       ? "Você mexeu no valor — o ajuste começa assim que parar de mexer, para gerar uma vez só no valor final. Até ficar pronto, o som anterior continua, sem acoplar BPM e tom."
-                      : `Ajustando as faixas com qualidade… ${stretching.percent}% (${stretching.done}/${stretching.total} pronta(s)). Quando ficar pronto, o som novo entra sozinho: BPM só na velocidade, tom só nos acordes.`}
+                      : stretching.applied
+                        ? `✓ Mudança aplicada — completando o restante das faixas em segundo plano… ${stretching.percent}%. BPM só na velocidade, tom só nos acordes.`
+                        : `Ajustando as faixas… ${stretching.percent}%. A mudança entra assim que o trecho à frente ficar pronto: BPM só na velocidade, tom só nos acordes.`}
                   </div>
                 )}
                 {!stretching && bpmChangeEnabled && targetBpm !== originalBpm && !transformPending && tracks.length > 0 && (

@@ -282,3 +282,37 @@ buffer de 42,4 s com playbackRate 1. Selo: “Versão 2026.12.25 · BPM e
 tom independentes de verdade”. Limite honesto: com muitas faixas
 longas o ajuste leva alguns segundos (som anterior continua,
 diagnóstico mostra %); a confirmação final é no aparelho.
+
+## Mudanças de BPM/tom mais rápidas
+
+O usuário confirmou no aparelho que BPM e tom independentes funcionam
+e pediu que as mudanças carreguem mais rápido. Otimizações, sem
+voltar a acoplar nem apagar grave (mesmo núcleo, mesma qualidade):
+
+- **Janela inicial:** com música longa (>45 s) e sem plano de
+  repetições ativo, processa primeiro os 15 s musicais à frente da
+  posição atual de todas as faixas e a mudança entra audível; o
+  restante completa em trechos de 30 s em segundo plano, na ordem em
+  que será ouvido (diagnóstico: "MUDANÇA APLICADA — completando o
+  restante %"). Emendas com contexto de 0,75 s e crossfade de 50 ms.
+  Buscar além do trecho pronto aguarda a conclusão; exportar exige o
+  ajuste completo.
+- **Cache de ajustes:** voltar a um BPM/tom já calculado entra na
+  hora (teto de ~256 MB para ajustes antigos).
+- **Núcleo WSOLA ~40% mais rápido:** correlação subamostrada nos
+  estágios grossos da busca (estágio fino igual), sem sanitize
+  amostra a amostra no caminho normal, reamostragem sem chamadas por
+  amostra. Fundamental do grave continua preservado (testes verdes).
+- **Workers:** pool persistente entre gerações (até 8), também para
+  uma faixa só; debounce de 300→150 ms; cancelar encerra os workers
+  ocupados de verdade.
+
+Medições neste ambiente (antes → depois): núcleo sequencial
+6 faixas×60 s só BPM 3,40→2,19 s e só tom 4,07→2,33 s;
+12×180 s só BPM 16,5→9,1 s e só tom 24,9→14,0 s. No navegador
+(6 faixas estéreo de 60 s, play ligado): antes a mudança só entrava
+ao concluir tudo (~6 s); agora entra em ~2,2 s (só BPM 120→170 e só
+tom +5) e completa em 6,3 s / 7,6 s; voltar ao ajuste anterior pelo
+cache: ~0,1 s. Selo: "Versão 2026.12.25 · mudanças mais rápidas".
+Limite honesto: no celular os tempos variam com o aparelho e a
+quantidade/duração das faixas; a confirmação é no aparelho dele.

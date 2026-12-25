@@ -1003,3 +1003,30 @@ repetições programadas”.
   no celular/iPad dele — roteiro: importar um MP3 real no mixer e na
   biblioteca; exportar a mixagem em WAV e no comprimido liberado no
   aparelho e abrir o arquivo baixado.
+
+## Mudanças de BPM/tom mais rápidas
+
+- **Pedido:** usuário confirmou BPM/tom independentes no aparelho e
+  pediu carregamento mais rápido das mudanças.
+- **Otimizações:** janela inicial de 15 s musicais à frente da
+  posição (música >45 s, sem plano de repetições) com restante em
+  trechos de 30 s em segundo plano e diagnóstico "MUDANÇA APLICADA —
+  completando o restante %"; cache de ajustes já calculados (teto
+  ~256 MB); núcleo WSOLA com correlação subamostrada nos estágios
+  grossos e laços sem sanitize por amostra; pool de workers
+  persistente até 8 (também p/ 1 faixa); debounce 150 ms;
+  cancelamento encerrando workers. Exportar exige ajuste completo;
+  buscar além do trecho pronto aguarda.
+- **Antes → depois (este ambiente):** núcleo sequencial 6×60 s só
+  BPM 3,40→2,19 s, só tom 4,07→2,33 s; 12×180 s só BPM 16,5→9,1 s,
+  só tom 24,9→14,0 s. Navegador 412×915, 6 faixas estéreo de 60 s,
+  play ligado (`qa-shots/mudancas-rapidas.mjs`): entrada da mudança
+  ~6 s (só ao concluir) → 2,18 s (só BPM) / 2,27 s (só tom);
+  conclusão 6,30 s / 7,57 s; retorno pelo cache 0,10 s. Foto:
+  `mudancas-rapidas.png`.
+- **Regressão:** fundamental do grave e quatro estados verdes;
+  suíte completa 102/102, tsc e build sem warnings novos.
+- **Selo:** "Versão 2026.12.25 · mudanças mais rápidas".
+- **Limites honestos:** tempos no celular variam; com plano de
+  repetições ativo a geração é completa antes de entrar (sem janela)
+  para nunca repetir trecho vazio. Confirmação final no aparelho.
