@@ -85,3 +85,7 @@ escolha numa paleta de 16 cores nomeadas. A cor escolhida fica salva
 neste aparelho pelo nome do arquivo da faixa e volta ao reimportar um
 arquivo com o mesmo nome (o projeto ainda salva só o nome do projeto,
 não os arquivos WAV). O MASTER continua na cor do sistema.
+
+## Mixer com linha da música
+
+Na aba **MIXER**, a parte de cima mostra sempre a **linha da música**: forma de onda combinada real das faixas, playhead, marcadores/seções, região A/B e toque/arrasto para buscar a posição. Embaixo fica o banco de canais com faders mais baixos e o MASTER menor à direita. A aba **LINHA DO TEMPO** continua com as ferramentas completas de seções, marcadores e repetição A/B.

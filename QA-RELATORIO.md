@@ -632,3 +632,12 @@ mudança audível desde o primeiro instante pelo caminho imediato.
   Rosa salva para a faixa "voz". Nome da faixa compactado para não
   truncar com o novo botão.
 - Selo de versão atualizado: "Versão 2026.12.25 · mais cores".
+
+## Linha da música no mixer e faders mais baixos (2026-12-25)
+
+- Pedido a partir do print marcado: vermelho (cima) = linha da música; verde (baixo) = faders menores.
+- Retrato 412×915 medido: linha da música 378px, banco de canais 340px, cap do canal 38×60px e do master 30×52px, transporte inteiro embaixo.
+- Paisagem 915×412: linha 86px, canais 191px, caps 34×48px (master 27×42px). Paisagem 800×360: linha 68px, canais 167px, caps 30×44px (master 25×38px). Sem corte do banco/master; escala do mixer só com 0/−10/−40 para não amontoar.
+- Seek testado tocando a 75% da linha: posição foi para 00:04 de 00:06, sincronizada com o transporte.
+- Estado vazio compacto na área da linha, com importar; canais aparecem embaixo ao importar.
+- Selo: “Versão 2026.12.25 · linha da música no mixer”.

@@ -3500,3 +3500,148 @@ input[type="checkbox"] {
 .scribble-name { font-size: calc(13px * var(--font-scale)); }
 .channel-color-btn { width: 23px; }
 .channel-remove { width: 23px; }
+
+/* ---------- Mixer: linha da música em cima, faders baixos embaixo ----------
+   Print do usuário: vermelho (cima) = linha da música sempre visível;
+   verde (baixo) = banco de canais com faders mais curtos.
+   Retrato 412x915: painel ~735px -> linha ~390px, canais ~330px.
+   Paisagem 915x412: painel ~283px -> linha 86px, canais ~190px.
+   Paisagem 800x360: painel ~255px -> linha 68px, canais ~180px. */
+.panel-mixer { gap: 6px; }
+.mixer-songline {
+  flex: 1 1 0;
+  min-height: 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: linear-gradient(180deg, var(--panel), var(--panel-2));
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.mixer-songline-head {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--accent);
+  font-size: calc(13px * var(--font-scale));
+  letter-spacing: 0.08em;
+}
+.mixer-songline-head span {
+  color: var(--muted);
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mixer-songline-wave {
+  position: relative;
+  flex: 1;
+  min-height: 90px;
+  cursor: pointer;
+  touch-action: none;
+  border-radius: 10px;
+}
+.mixer-songline-wave:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.mixer-songline-wave .waveform {
+  height: 100%;
+  margin-top: 0;
+}
+.mixer-songline-marker-label {
+  position: absolute;
+  top: 4px;
+  transform: translateX(3px);
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 800;
+  color: var(--warning);
+  pointer-events: none;
+}
+.mixer-songline-empty {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  color: var(--muted);
+  overflow: hidden;
+}
+.mixer-songline-empty h2 { color: var(--text); margin: 0; }
+.mixer-songline-empty p { margin: 0; max-width: 420px; line-height: 1.45; }
+.mixer-songline-empty .empty-mixer-bars { height: 52px; flex: none; }
+.channel-bank {
+  flex: 0 0 43%;
+  min-height: 300px;
+}
+.mixer-bank-hint {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 14px;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  line-height: 1.45;
+}
+/* Caps do mixer mais baixos (BPM mantém o tamanho antigo). */
+.channel-bank .fader-thumb { width: 38px; height: 60px; }
+.app-shell { --master-cap-long: 52px; }
+.channel-strip { gap: 4px; }
+.scribble { min-height: 38px; }
+.channel-fader-row { min-height: 0; }
+
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .mixer-songline { flex: 0 0 150px; min-height: 0; }
+  .channel-bank { flex: 1 1 0; min-height: 0; }
+  .channel-bank .fader-thumb { width: 46px; height: 68px; }
+  .app-shell { --master-cap-long: 58px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .mixer-songline { flex: 0 0 86px; min-height: 0; padding: 6px 8px; gap: 3px; }
+  .mixer-songline-head { font-size: calc(11px * var(--font-scale)); }
+  .mixer-songline-wave { min-height: 0; }
+  .mixer-songline-empty { flex-direction: row; gap: 12px; text-align: left; }
+  .mixer-songline-empty .empty-mixer-bars { height: 34px; }
+  .mixer-songline-empty h2 { font-size: calc(17px * var(--font-scale)); white-space: nowrap; }
+  .mixer-songline-empty p { font-size: calc(12px * var(--font-scale)); }
+  .channel-bank { flex: 1 1 0; min-height: 0; }
+  .channel-strip > .channel-fader-row { min-height: 64px; }
+  .channel-bank .fader-thumb { width: 34px; height: 48px; }
+  .app-shell { --master-cap-long: 42px; }
+  .pan { height: 24px; }
+  .toggle-btn { min-height: 26px; }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .mixer-songline { flex-basis: 68px; }
+  .channel-strip > .channel-fader-row { min-height: 56px; }
+  .channel-bank .fader-thumb { width: 30px; height: 44px; }
+  .app-shell { --master-cap-long: 38px; }
+  .mixer-songline-empty p { display: none; }
+}
+/* Ajustes finos da foto: master menor que canais, escala sem amontoar
+   no fader curto e onda ocupando melhor a linha da música. */
+.channel-bank .channel-master .fader-thumb {
+  width: var(--master-cap-short);
+  height: var(--master-cap-long);
+}
+.channel-bank .fader-scale-mark:nth-child(2),
+.channel-bank .fader-scale-mark:nth-child(4),
+.channel-bank .fader-scale-mark:nth-child(5) { display: none; }
+.mixer-songline-wave .waveform-bars { inset: 12% 8px; }
+@media (orientation: portrait) {
+  .channel-bank { flex-basis: 46%; min-height: 340px; }
+}

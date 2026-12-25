@@ -289,7 +289,7 @@ interface FaderProps {
   onChange: (volume: number) => void;
   label: string;
   /** "master" usa cap um pouco menor e mais estreito que os canais. */
-  variant?: "channel" | "master";
+  variant?: "channel" | "master" | "bpm";
 }
 
 /**
@@ -298,34 +298,36 @@ interface FaderProps {
  * teclado, Home/End e duplo toque/clique para voltar a 0 dB.
  */
 /** Metade da altura do cap em cada orientação, casando com o CSS.
- *  Canais/BPM: retrato 84px, celular deitado 62px (54px se a altura
- *  for bem curta, para o fader caber inteiro sem corte) e
- *  iPad/desktop deitado 96px. Master: cap menor e mais estreito —
- *  retrato 72px, celular deitado 52px (48px bem baixo) e iPad
- *  deitado 80px. */
-function faderCapHalf(variant: "channel" | "master" = "channel"): number {
+ *  Mixer (faders mais baixos, abaixo da linha da música): canais
+ *  retrato 60px, celular deitado 48px (44px bem baixo), iPad deitado
+ *  68px; master retrato 52px, deitado 42px (38px bem baixo), iPad
+ *  58px. BPM mantém o cap antigo: 84/62/54/96px. */
+function faderCapHalf(
+  variant: "channel" | "master" | "bpm" = "channel"
+): number {
   const master = variant === "master";
-  if (typeof window === "undefined") return master ? 36 : 42;
+  const bpm = variant === "bpm";
+  if (typeof window === "undefined") return bpm ? 42 : master ? 26 : 30;
   if (
     window.matchMedia(
       "(orientation: landscape) and (min-height: 501px) and (min-width: 700px)"
     ).matches
   ) {
-    return master ? 40 : 48;
+    return bpm ? 48 : master ? 29 : 34;
   }
   if (
     window.matchMedia("(orientation: landscape) and (max-height: 380px)")
       .matches
   ) {
-    return master ? 24 : 27;
+    return bpm ? 27 : master ? 19 : 22;
   }
   if (
     window.matchMedia("(orientation: landscape) and (max-height: 500px)")
       .matches
   ) {
-    return master ? 26 : 31;
+    return bpm ? 31 : master ? 21 : 24;
   }
-  return master ? 36 : 42;
+  return bpm ? 42 : master ? 26 : 30;
 }
 
 function VerticalFader({ value, onChange, label, variant = "channel" }: FaderProps) {
@@ -448,9 +450,9 @@ function BpmFader({ value, originalBpm, onChange }: BpmFaderProps) {
   // Metade da largura do cap em cada orientação (retrato 84px, celular
   // deitado 62/54px, iPad/desktop deitado 96px), casando com o CSS e
   // com o fader de volume.
-  const [capHalf, setCapHalf] = useState(faderCapHalf);
+  const [capHalf, setCapHalf] = useState(() => faderCapHalf("bpm"));
   useEffect(() => {
-    const update = () => setCapHalf(faderCapHalf());
+    const update = () => setCapHalf(faderCapHalf("bpm"));
     window.addEventListener("resize", update);
     window.addEventListener("orientationchange", update);
     return () => {
@@ -2817,7 +2819,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · mais cores
+                Versão 2026.12.25 · linha da música no mixer
               </p>
             </div>
           </div>
@@ -2897,28 +2899,106 @@ export default function App() {
                 pode travar. Remova faixas ou use arquivos mais curtos se travar.
               </div>
             )}
-            {tracks.length === 0 ? (
-              <div className="channel-bank" aria-label="Canais do mixer">
-              <div className="empty-mixer">
-                <div className="empty-mixer-bars" aria-hidden="true">
-                  {Array.from({ length: 17 }).map((_, i) => (
-                    <span key={i} style={{ height: `${25 + ((i * 23) % 70)}%` }} />
+            <section className="mixer-songline" aria-label="Linha da música">
+              <div className="mixer-songline-head">
+                <strong>LINHA DA MÚSICA</strong>
+                <span>
+                  {formatTime(displayPosition)} / {formatTime(duration)}
+                  {repeatRegion
+                    ? ` · A/B ${formatTime(repeatRegion.start)}–${formatTime(repeatRegion.end)}`
+                    : ""}
+                </span>
+              </div>
+              {tracks.length === 0 ? (
+                <div className="mixer-songline-empty">
+                  <div className="empty-mixer-bars" aria-hidden="true">
+                    {Array.from({ length: 17 }).map((_, i) => (
+                      <span key={i} style={{ height: `${25 + ((i * 23) % 70)}%` }} />
+                    ))}
+                  </div>
+                  <h2>Sua mesa está vazia</h2>
+                  <p>
+                    Importe até {MAX_TRACKS} faixas WAV: a linha da música aparece
+                    aqui em cima e os faders ficam embaixo.
+                  </p>
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={!!importing}
+                  >
+                    {importButtonLabel}
+                  </button>
+                </div>
+              ) : (
+                <div
+                  className="mixer-songline-wave"
+                  role="slider"
+                  tabIndex={0}
+                  aria-label="Linha da música: toque para ir à posição"
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(duration)}
+                  aria-valuenow={Math.round(displayPosition)}
+                  aria-valuetext={`${formatTime(displayPosition)} de ${formatTime(duration)}`}
+                  onPointerDown={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+                    scrubRef.current = ratio * duration;
+                    setScrub(scrubRef.current);
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  }}
+                  onPointerMove={(e) => {
+                    if (scrubRef.current === null) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+                    scrubRef.current = ratio * duration;
+                    setScrub(scrubRef.current);
+                  }}
+                  onPointerUp={() => {
+                    if (scrubRef.current !== null) commitSeek(scrubRef.current);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowRight") {
+                      e.preventDefault();
+                      commitSeek(Math.min(duration, displayPosition + 5));
+                    } else if (e.key === "ArrowLeft") {
+                      e.preventDefault();
+                      commitSeek(Math.max(0, displayPosition - 5));
+                    } else if (e.key === "Home") {
+                      e.preventDefault();
+                      commitSeek(0);
+                    } else if (e.key === "End") {
+                      e.preventDefault();
+                      commitSeek(duration);
+                    }
+                  }}
+                >
+                  <OverallWaveform
+                    peaks={overallPeaks}
+                    progress={duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0}
+                    markers={markers}
+                    duration={duration}
+                    repeatRegion={repeatRegion}
+                  />
+                  {markers.map((marker) => (
+                    <span
+                      key={marker.id}
+                      className="mixer-songline-marker-label"
+                      style={{
+                        left: `${duration > 0 ? Math.min(96, (marker.time / duration) * 100) : 0}%`,
+                      }}
+                    >
+                      {marker.name}
+                    </span>
                   ))}
                 </div>
-                <h2>Sua mesa está vazia</h2>
-                <p>
-                  Importe até {MAX_TRACKS} faixas WAV e mixe como numa mesa digital:
-                  fader, pan, mute, solo e medidor por canal.
-                </p>
-                <button
-                  className="btn btn-primary btn-large"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={!!importing}
-                >
-                  {importButtonLabel}
-                </button>
-              </div>
-              {masterStrip}
+              )}
+            </section>
+            {tracks.length === 0 ? (
+              <div className="channel-bank" aria-label="Canais do mixer">
+                <div className="mixer-bank-hint" aria-hidden="true">
+                  Os canais aparecem aqui, com faders mais baixos e o MASTER à direita.
+                </div>
+                {masterStrip}
               </div>
             ) : (
               <div className="channel-bank" aria-label="Canais do mixer">
