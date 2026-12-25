@@ -298,36 +298,36 @@ interface FaderProps {
  * teclado, Home/End e duplo toque/clique para voltar a 0 dB.
  */
 /** Metade da altura do cap em cada orientação, casando com o CSS.
- *  Mixer (faders mais baixos, abaixo da linha da música): canais
- *  retrato 60px, celular deitado 48px (44px bem baixo), iPad deitado
- *  68px; master retrato 52px, deitado 42px (38px bem baixo), iPad
- *  58px. BPM mantém o cap antigo: 84/62/54/96px. */
+ *  Mixer (faders menores, abaixo da linha da música): canais
+ *  retrato 46px, celular deitado 40px (36px bem baixo), iPad deitado
+ *  56px; master retrato 40px, deitado 34px (30px bem baixo), iPad
+ *  48px. BPM mantém o cap antigo: 84/62/54/96px. */
 function faderCapHalf(
   variant: "channel" | "master" | "bpm" = "channel"
 ): number {
   const master = variant === "master";
   const bpm = variant === "bpm";
-  if (typeof window === "undefined") return bpm ? 42 : master ? 26 : 30;
+  if (typeof window === "undefined") return bpm ? 42 : master ? 20 : 23;
   if (
     window.matchMedia(
       "(orientation: landscape) and (min-height: 501px) and (min-width: 700px)"
     ).matches
   ) {
-    return bpm ? 48 : master ? 29 : 34;
+    return bpm ? 48 : master ? 24 : 28;
   }
   if (
     window.matchMedia("(orientation: landscape) and (max-height: 380px)")
       .matches
   ) {
-    return bpm ? 27 : master ? 19 : 22;
+    return bpm ? 27 : master ? 15 : 18;
   }
   if (
     window.matchMedia("(orientation: landscape) and (max-height: 500px)")
       .matches
   ) {
-    return bpm ? 31 : master ? 21 : 24;
+    return bpm ? 31 : master ? 17 : 20;
   }
-  return bpm ? 42 : master ? 26 : 30;
+  return bpm ? 42 : master ? 20 : 23;
 }
 
 function VerticalFader({ value, onChange, label, variant = "channel" }: FaderProps) {
@@ -2819,7 +2819,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · linha da música no mixer
+                Versão 2026.12.25 · faders menores
               </p>
             </div>
           </div>
@@ -2996,7 +2996,7 @@ export default function App() {
             {tracks.length === 0 ? (
               <div className="channel-bank" aria-label="Canais do mixer">
                 <div className="mixer-bank-hint" aria-hidden="true">
-                  Os canais aparecem aqui, com faders mais baixos e o MASTER à direita.
+                  Os canais aparecem aqui, com faders menores e o MASTER à direita.
                 </div>
                 {masterStrip}
               </div>

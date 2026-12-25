@@ -641,3 +641,17 @@ mudança audível desde o primeiro instante pelo caminho imediato.
 - Seek testado tocando a 75% da linha: posição foi para 00:04 de 00:06, sincronizada com o transporte.
 - Estado vazio compacto na área da linha, com importar; canais aparecem embaixo ao importar.
 - Selo: “Versão 2026.12.25 · linha da música no mixer”.
+
+## Faders menores (2026.12.25)
+
+Usuário: “o master e os faders ainda estão grandes”. Banco de canais e
+caps reduzidos em retrato e paisagem; altura liberada foi para a linha
+da música. Antes/depois medidos em foto com 4 faixas: retrato 412×915
+banco 340→253px, cap canal 38×60→34×46, master 30×52→27×40, linha
+378→465px; paisagem 915×412 banco 191→155px, caps 34×48→30×40,
+master 27×42→24×34, linha 86→122px; paisagem 800×360 banco
+167→143px, caps 30×44→28×36, master 25×38→22×30, linha 68→92px.
+Defeito visto e corrigido na foto: em paisagem o valor do canal ficava
+abaixo do banco; blocos secundários compactados (plaquinha 22px, pan
+18px sem rótulos, botões 20px) e valor inteiro dentro do banco nos
+três viewports. Curso do cap (capHalf) sincronizado no JS; BPM intacto.
