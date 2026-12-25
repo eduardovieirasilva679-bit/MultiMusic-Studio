@@ -85,6 +85,7 @@ import {
 import type { ExportFormat, ExportFormatId } from "./lib/exportAudio";
 import {
   AUDIO_FILE_ACCEPT,
+  fileExtension,
   isSupportedAudioFileName,
   trackBaseName,
   undecodableMessage,
@@ -92,6 +93,13 @@ import {
 } from "./lib/audioFormats";
 import type { CoverOption } from "./lib/coverSearch";
 import { importConcurrency, mapWithConcurrency } from "./lib/importTracks";
+import {
+  computeWavPeaks,
+  convertWavChunk,
+  parseWavHeader,
+  wavWorkerSource,
+} from "./lib/wavParser";
+import type { WavDecoded, WavError } from "./lib/wavParser";
 
 type Track = {
   id: string;
@@ -1105,6 +1113,16 @@ export default function App() {
     >
   >(new Map());
   const importCancelRef = useRef(false);
+  // Pool de workers do parser WAV rápido (WAV grandes sem passar pelo
+  // decodeAudioData, que reamostra e demora no Android).
+  const wavWorkerPool = useRef<{
+    workers: Worker[];
+    busy: Set<Worker>;
+    waiters: Array<(worker: Worker | null) => void>;
+    url: string | null;
+    failed: boolean;
+    nextId: number;
+  }>({ workers: [], busy: new Set(), waiters: [], url: null, failed: false, nextId: 1 });
   // Faixa ficou pronta durante o play: entra na reprodução em lote.
   const [joinPending, setJoinPending] = useState(0);
   // Cache da transformação atual (andamento/tom), uma versão por faixa:
@@ -1825,7 +1843,10 @@ export default function App() {
       (_, ch) => Float32Array.from(buffer.getChannelData(ch))
     );
     const transfer = copies.map((c) => c.buffer);
-    node.port.postMessage({ type: "data", channels: transfer }, transfer);
+    node.port.postMessage(
+      { type: "data", channels: transfer, sampleRate: buffer.sampleRate },
+      transfer
+    );
     realtimeNodes.current.set(trackId, { buffer, node });
     return node;
   };
@@ -2398,26 +2419,244 @@ export default function App() {
     setTracks((old) => old.map((t) => (t.id === id ? { ...t, ...changes } : t)));
   };
 
-  /** Decodifica um arquivo e mede duração/picos/memória. Sem cópia do
-   *  ArrayBuffer: o decodeAudioData consome o buffer e ele não é
-   *  reutilizado (a cópia antiga custava dezenas de MB por WAV). */
+  /** Motivo de recusa de um arquivo: específico quando o parser WAV
+   *  sabe o que houve (truncado, sem áudio), genérico nos demais. */
+  const decodeProblemMessage = (file: File, error: unknown): string => {
+    const userMessage = (error as WavError | null)?.userMessage;
+    return userMessage
+      ? `“${file.name}” recusado: ${userMessage}.`
+      : undecodableMessage(file.name);
+  };
+
+  /** Worker livre do pool do parser WAV, ou null sem worker no aparelho. */
+  const acquireWavWorker = (): Promise<Worker | null> => {
+    const pool = wavWorkerPool.current;
+    if (pool.failed || typeof Worker === "undefined") {
+      return Promise.resolve(null);
+    }
+    const free = pool.workers.find((w) => !pool.busy.has(w));
+    if (free) {
+      pool.busy.add(free);
+      return Promise.resolve(free);
+    }
+    const maxWorkers = Math.max(
+      1,
+      Math.min(4, navigator.hardwareConcurrency || 4)
+    );
+    if (pool.workers.length < maxWorkers) {
+      try {
+        if (!pool.url) {
+          pool.url = URL.createObjectURL(
+            new Blob([wavWorkerSource()], { type: "text/javascript" })
+          );
+        }
+        const worker = new Worker(pool.url);
+        pool.workers.push(worker);
+        pool.busy.add(worker);
+        return Promise.resolve(worker);
+      } catch {
+        pool.failed = true;
+        return Promise.resolve(null);
+      }
+    }
+    return new Promise((resolve) => pool.waiters.push(resolve));
+  };
+
+  const releaseWavWorker = (worker: Worker) => {
+    const pool = wavWorkerPool.current;
+    const waiter = pool.waiters.shift();
+    if (waiter) {
+      waiter(worker); // continua ocupado, agora para quem esperava
+      return;
+    }
+    pool.busy.delete(worker);
+  };
+
+  /** WAV pelo parser rápido num worker: lê o File em fatias, converte
+   *  para Float32 na taxa nativa e devolve os canais transferidos. */
+  const decodeWavInWorker = async (file: File): Promise<WavDecoded> => {
+    const worker = await acquireWavWorker();
+    if (!worker) throw new Error("sem worker para o parser WAV");
+    const pool = wavWorkerPool.current;
+    const id = pool.nextId++;
+    try {
+      return await new Promise<WavDecoded>((resolve, reject) => {
+        const onMessage = (event: MessageEvent) => {
+          const data = event.data as {
+            id?: number;
+            ok?: boolean;
+            sampleRate?: number;
+            frames?: number;
+            peaks?: number[];
+            buffers?: ArrayBuffer[];
+            code?: string;
+            message?: string;
+            userMessage?: string | null;
+          };
+          if (data.id !== id) return;
+          cleanup();
+          if (data.ok && data.buffers && data.sampleRate && data.frames) {
+            resolve({
+              channels: data.buffers.map((b) => new Float32Array(b)),
+              sampleRate: data.sampleRate,
+              frames: data.frames,
+              duration: data.frames / data.sampleRate,
+              peaks: data.peaks ?? [],
+            });
+          } else {
+            const error = new Error(
+              data.message ?? "parser WAV falhou"
+            ) as WavError;
+            error.code = (data.code as WavError["code"]) ?? "invalid";
+            if (data.userMessage) error.userMessage = data.userMessage;
+            reject(error);
+          }
+        };
+        const onError = (event: ErrorEvent) => {
+          cleanup();
+          pool.failed = true;
+          reject(new Error(event.message || "worker do parser WAV falhou"));
+        };
+        const cleanup = () => {
+          worker.removeEventListener("message", onMessage);
+          worker.removeEventListener("error", onError);
+        };
+        worker.addEventListener("message", onMessage);
+        worker.addEventListener("error", onError);
+        worker.postMessage({ id, file });
+      });
+    } finally {
+      releaseWavWorker(worker);
+    }
+  };
+
+  /** Mesmo parser rápido na thread principal, em fatias com respiro
+   *  entre elas — só quando o aparelho não tem worker. */
+  const decodeWavOnMainThread = async (file: File): Promise<WavDecoded> => {
+    let headerBytes = Math.min(file.size, 1024 * 1024);
+    let header = null as ReturnType<typeof parseWavHeader> | null;
+    for (;;) {
+      const head = new Uint8Array(
+        await file.slice(0, headerBytes).arrayBuffer()
+      );
+      try {
+        header = parseWavHeader(head, file.size);
+        break;
+      } catch (error) {
+        if (
+          (error as WavError).code === "need-more" &&
+          headerBytes < file.size &&
+          headerBytes < 16 * 1024 * 1024
+        ) {
+          headerBytes = Math.min(file.size, headerBytes * 4);
+          continue;
+        }
+        throw error;
+      }
+    }
+    const info = header!;
+    const channels = Array.from(
+      { length: info.channels },
+      () => new Float32Array(info.frames)
+    );
+    const sliceFrames = Math.max(
+      1,
+      Math.floor((8 * 1024 * 1024) / info.blockAlign)
+    );
+    let frame = 0;
+    while (frame < info.frames) {
+      const count = Math.min(sliceFrames, info.frames - frame);
+      const from = info.dataOffset + frame * info.blockAlign;
+      const chunk = new Uint8Array(
+        await file.slice(from, from + count * info.blockAlign).arrayBuffer()
+      );
+      const converted = convertWavChunk(chunk, info, channels, frame);
+      if (converted <= 0) {
+        const error = new Error("leitura curta no data") as WavError;
+        error.code = "truncated";
+        error.userMessage =
+          "o arquivo WAV está truncado (cortado antes do fim do áudio)";
+        throw error;
+      }
+      frame += converted;
+    }
+    return {
+      channels,
+      sampleRate: info.sampleRate,
+      frames: info.frames,
+      duration: info.frames / info.sampleRate,
+      peaks: computeWavPeaks(channels),
+    };
+  };
+
+  /** Decodifica um arquivo e mede duração/picos/memória. WAV vai pelo
+   *  parser rápido (workers, taxa nativa, sem reamostrar); os outros
+   *  formatos — e WAV fora da cobertura do parser — pelo
+   *  decodeAudioData, sem cópia do ArrayBuffer. */
   const decodeAudioFile = async (context: AudioContext, file: File) => {
     const cacheKey = `${file.name}|${file.size}|${file.lastModified}`;
     const cached = decodeCache.current.get(cacheKey);
     if (cached) return cached;
-    const data = await file.arrayBuffer();
-    const buffer = await context.decodeAudioData(data);
-    if (buffer.duration <= 0) throw new Error("duração zero");
-    const channels = Array.from(
-      { length: buffer.numberOfChannels },
-      (_, ch) => buffer.getChannelData(ch)
-    );
-    const entry = {
-      buffer,
-      duration: buffer.duration,
-      peaks: computePeaks(channels),
-      memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
-    };
+    let entry: {
+      buffer: AudioBuffer;
+      duration: number;
+      peaks: number[];
+      memoryBytes: number;
+    } | null = null;
+    if (fileExtension(file.name) === "wav") {
+      try {
+        let decoded: WavDecoded;
+        try {
+          decoded = await decodeWavInWorker(file);
+        } catch (workerError) {
+          const code = (workerError as WavError).code;
+          // Recusa definitiva ou fora da cobertura não tenta de novo
+          // na thread principal; falha de infraestrutura, tenta.
+          if (code) throw workerError;
+          decoded = await decodeWavOnMainThread(file);
+        }
+        const buffer = context.createBuffer(
+          decoded.channels.length,
+          decoded.frames,
+          decoded.sampleRate
+        );
+        decoded.channels.forEach((channel, ch) => {
+          buffer.copyToChannel(channel, ch);
+        });
+        entry = {
+          buffer,
+          duration: decoded.duration,
+          peaks: decoded.peaks,
+          memoryBytes: decodedMemoryBytes(
+            decoded.frames,
+            decoded.channels.length
+          ),
+        };
+      } catch (error) {
+        const wavError = error as WavError;
+        // WAV truncado/sem áudio: recusa com o motivo, sem salvamento
+        // silencioso pelo decodeAudioData.
+        if (wavError.userMessage) throw wavError;
+        // Codec fora da cobertura, arquivo renomeado ou taxa fora da
+        // faixa do createBuffer: o decodeAudioData ainda pode abrir.
+        entry = null;
+      }
+    }
+    if (!entry) {
+      const data = await file.arrayBuffer();
+      const buffer = await context.decodeAudioData(data);
+      if (buffer.duration <= 0) throw new Error("duração zero");
+      const channels = Array.from(
+        { length: buffer.numberOfChannels },
+        (_, ch) => buffer.getChannelData(ch)
+      );
+      entry = {
+        buffer,
+        duration: buffer.duration,
+        peaks: computePeaks(channels),
+        memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
+      };
+    }
     decodeCache.current.set(cacheKey, entry);
     // Teto ~512 MB no cache: descarta os mais antigos (os buffers em
     // uso na mesa continuam vivos pelas referências das faixas).
@@ -2566,8 +2805,8 @@ export default function App() {
           newTracks.push(track);
           if (playingRef.current) setJoinPending((n) => n + 1);
           return track;
-        } catch {
-          report.push(undecodableMessage(file.name));
+        } catch (error) {
+          report.push(decodeProblemMessage(file, error));
           dropPlaceholder();
           return null;
         } finally {
@@ -2586,7 +2825,8 @@ export default function App() {
           rest,
           importConcurrency(
             navigator.hardwareConcurrency,
-            rest.map((f) => f.size)
+            rest.map((f) => f.size),
+            rest.every((f) => fileExtension(f.name) === "wav")
           ),
           (file, i) => decodeOne(file, i + 1)
         );
@@ -2704,7 +2944,8 @@ export default function App() {
       files,
       importConcurrency(
         navigator.hardwareConcurrency,
-        files.map((f) => f.size)
+        files.map((f) => f.size),
+        files.every((f) => fileExtension(f.name) === "wav")
       ),
       async (file, index) => {
         const { baseName, name } = plannedNames[index];
@@ -2740,7 +2981,7 @@ export default function App() {
         newTracks.push(outcome.value.track);
         newBuffers.set(outcome.value.track.id, outcome.value.buffer);
       } else {
-        report.push(undecodableMessage(files[index].name));
+        report.push(decodeProblemMessage(files[index], outcome.error));
       }
     });
     return { tracks: newTracks, buffers: newBuffers, report };
@@ -2788,7 +3029,8 @@ export default function App() {
         files,
         importConcurrency(
           navigator.hardwareConcurrency,
-          files.map((f) => f.size)
+          files.map((f) => f.size),
+          files.every((f) => fileExtension(f.name) === "wav")
         ),
         async (file) => {
           const entry = await decodeAudioFile(context, file);
@@ -2939,7 +3181,8 @@ export default function App() {
       candidates,
       importConcurrency(
         navigator.hardwareConcurrency,
-        candidates.map((f) => f.size)
+        candidates.map((f) => f.size),
+        candidates.every((f) => fileExtension(f.name) === "wav")
       ),
       async (file) => {
         if (!isSupportedAudioFileName(file.name)) {
@@ -2955,8 +3198,8 @@ export default function App() {
             duration: entry.duration,
             memoryBytes: entry.memoryBytes,
           };
-        } catch {
-          return { file, problem: undecodableMessage(file.name) };
+        } catch (error) {
+          return { file, problem: decodeProblemMessage(file, error) };
         }
       }
     );
@@ -6177,7 +6420,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · importação ainda mais rápida
+                Versão 2026.12.25 · WAV grandes bem mais rápidos
               </p>
             </div>
           </div>

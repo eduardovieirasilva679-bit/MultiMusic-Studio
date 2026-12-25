@@ -384,3 +384,33 @@ describe("fonte do AudioWorklet", () => {
     expect(messages).toHaveLength(0);
   });
 });
+
+describe("faixa em taxa diferente da do contexto (WAV nativo)", () => {
+  // WAV importado na taxa nativa (48 kHz) tocando num contexto de
+  // 44,1 kHz: duração e tom têm que sair certos sem reamostrar na
+  // importação, nos quatro estados.
+  const inputRate = 48000;
+  const input = new Float32Array(inputRate * 8);
+  for (let i = 0; i < input.length; i++) {
+    input[i] = 0.5 * Math.sin((2 * Math.PI * 220 * i) / inputRate);
+  }
+  const cases = [
+    { rate: 1, semitones: 0, freq: 220, seconds: 8 },
+    { rate: 170 / 120, semitones: 0, freq: 220, seconds: 8 / (170 / 120) },
+    { rate: 1, semitones: 5, freq: 294, seconds: 8 },
+    { rate: 170 / 120, semitones: 5, freq: 294, seconds: 8 / (170 / 120) },
+  ];
+  cases.forEach(({ rate, semitones, freq, seconds }) => {
+    it(`rate=${rate.toFixed(2)} semitons=${semitones}: ${freq} Hz em ~${seconds.toFixed(2)}s`, () => {
+      const engine = new RealtimeStretchEngine(
+        [Float32Array.from(input)],
+        inputRate,
+        SAMPLE_RATE
+      );
+      engine.start(wholeTrack(8), rate, semitones);
+      const rendered = renderUntilEnded(engine, 12);
+      expect(rendered.seconds).toBeCloseTo(seconds, 1);
+      expect(Math.abs(spectralPeak(rendered.samples) - freq)).toBeLessThan(8);
+    });
+  });
+});

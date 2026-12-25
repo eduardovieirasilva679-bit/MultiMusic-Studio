@@ -1197,3 +1197,52 @@ repetições programadas”.
   reais e ver a mesa montada na hora, dar play assim que a primeira
   ficar pronta e ouvir as outras entrarem; testar cancelar uma
   importação grande; conferir o selo nas Configurações.
+
+## WAV grandes bem mais rápidos (2026-12-25)
+
+- **Pedido:** usuário confirmou que são WAV grandes, várias faixas, e
+  que no celular ainda demorava bastante mesmo após a importação
+  progressiva/paralela.
+- **Diagnóstico provado:** `decodeAudioData` em WAV grande reamostra
+  para a taxa do contexto e copia internamente. Baseline (Chrome
+  local 412×915, `qa-shots/wav-grandes/bench.mjs`, WAV estéreo de
+  4 min a 48 kHz/24 bits, ~69 MB cada): 12 faixas mesa/primeira
+  tocável/todas prontas = 0,12/1,65/13,5 s; 18 faixas =
+  0,06/1,62/27,2 s.
+- **Mudança:** leitor WAV próprio (`src/lib/wavParser.ts`): RIFF/RIFX/
+  RF64, fmt/data em qualquer ordem alcançável, PCM 8/16/24/32 e
+  float 32/64, mono/estéreo/multicanal (até 32), WAVE_FORMAT_
+  EXTENSIBLE, 8–96 kHz. Conversão em pool de workers (até 4) lendo o
+  File em fatias de ~16 MB e transferindo os canais Float32 — nunca
+  guarda o bruto inteiro; sem worker, mesmo parser na thread
+  principal em fatias. Faixa na taxa nativa: `AudioBuffer` nasce a
+  48 kHz, fontes reamostram na reprodução e o motor em tempo real
+  ganhou razão taxa-da-faixa/taxa-do-contexto (quatro estados
+  medidos a 48→44,1 kHz em `realtimeStretch.test.ts`). Paralelismo
+  de importação um nível maior para WAV pelo parser rápido
+  (`importTracks.ts`). Fallback para `decodeAudioData`: codec fora
+  da cobertura, taxa >96 kHz, arquivo renomeado/não-WAV. WAV válido
+  truncado/sem áudio: recusa com motivo específico no painel, sem
+  salvamento silencioso. Outros formatos inalterados.
+- **Depois** (duas rodadas): 12 faixas 0,08/0,72–0,89/7,0–7,3 s;
+  18 faixas 0,05/0,60–0,64/6,7–7,7 s — total ~2× (12) a ~3,7× (18)
+  mais rápido, primeira tocável ~2,4×. Memória decodificada igual
+  (~92 MB/faixa; 18 ≈ 1,66 GB, aviso mantido); transitório do bruto
+  caiu de arquivo inteiro para fatias de 16 MB por worker.
+- **Fidelidade:** testes do parser (16/24/32/8 bits, float 32/64,
+  mono/estéreo/4 canais, extensible, chunk ímpar, truncado,
+  unsupported, need-more) e erro máximo ≤1 passo de quantização em
+  24 bits com amostras pseudoaleatórias. No navegador: 2 WAV grandes
+  + 1 truncado — truncado recusado com o motivo, duração 04:00
+  correta, play e BPM 120→170 + tom +5 em tempo real com
+  diagnóstico "TEMPO REAL ATIVO · 170 BPM · Tom +5" a 48 kHz.
+- **Regressão:** tsc limpo, suíte completa 141/141, build sem
+  warnings novos (JS `main.749cf26f.js`). Selo: "Versão 2026.12.25 ·
+  WAV grandes bem mais rápidos".
+- **Limites honestos:** tempos variam com aparelho/arquivos; acima de
+  96 kHz ou codec exótico volta ao decode lento; 18 faixas grandes
+  seguem pesando ~1,66 GB decodificadas e o tempo real pode cair
+  para o cálculo prévio pelo teto de memória já existente. Nada
+  confirmado ainda no aparelho dele. Roteiro: importar os WAV reais
+  de uma vez, ver a primeira tocável em menos de 1 s e todas prontas
+  bem antes; conferir o selo nas Configurações.

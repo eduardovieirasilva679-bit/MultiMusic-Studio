@@ -385,3 +385,27 @@ Medido neste ambiente, faixas estéreo de 3 min, antes → depois
 até todas prontas continua limitado pelo decode do navegador (MP3
 mais lento que WAV); o ganho é a mesa e o play praticamente imediatos.
 Selo: "Versão 2026.12.25 · importação ainda mais rápida".
+
+## WAV grandes bem mais rápidos (2026-12-25)
+
+WAV grandes (várias faixas de dezenas de MB) ainda demoravam no
+celular: o `decodeAudioData` reamostra tudo para a taxa do contexto e
+faz cópias internas. Agora WAV entra por um leitor próprio
+(`src/lib/wavParser.ts`): parser RIFF direto (PCM 8/16/24/32 bits,
+float 32/64, mono/estéreo/multicanal, WAVE_FORMAT_EXTENSIBLE,
+RIFF/RIFX/RF64, 8–96 kHz) convertendo para Float32 em workers em
+paralelo, lendo o arquivo em fatias de ~16 MB sem guardar o bruto
+inteiro. A faixa fica na taxa nativa do arquivo (ex.: 48 kHz): as
+fontes do navegador reamostram na reprodução e o motor em tempo real
+recebe a taxa da faixa, então faixas de taxas diferentes tocam
+sincronizadas sem reamostrar na importação. Codec fora da cobertura
+(ADPCM etc.), taxa acima de 96 kHz e arquivo renomeado caem para o
+`decodeAudioData`; WAV truncado é recusado com o motivo. Outros
+formatos (MP3/M4A/OGG/FLAC/MP4) continuam pelo `decodeAudioData`.
+Medido neste ambiente com WAV estéreo de 4 min a 48 kHz/24 bits
+(~69 MB cada), antes → depois (mesa visível / primeira tocável /
+todas prontas): 12 faixas 0,12/1,65/13,5 s → 0,08/0,7–0,9/7,0–7,3 s;
+18 faixas 0,06/1,62/27,2 s → 0,05/0,6/6,7–7,7 s. A memória
+decodificada continua a mesma (~92 MB por faixa dessas; aviso
+mantido) — o ganho é não reamostrar nem copiar o bruto na importação.
+Selo: "Versão 2026.12.25 · WAV grandes bem mais rápidos".

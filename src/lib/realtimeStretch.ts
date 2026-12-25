@@ -53,6 +53,10 @@ export class RealtimeStretchEngine {
   private mono: Float32Array;
   private monoEnergy: Float64Array;
   private sampleRate: number;
+  /** Amostras da faixa por amostra de saída (taxa da faixa / taxa do
+   *  contexto). 1 quando as taxas são iguais; permite importar WAV na
+   *  taxa nativa sem reamostrar, mesmo com faixas de taxas diferentes. */
+  private rateRatio: number;
   private segments: RealtimeSegment[] = [];
   private rate = 1;
   private semitones = 0;
@@ -68,9 +72,18 @@ export class RealtimeStretchEngine {
   private firstFrame = true;
   ended = false;
 
-  constructor(channels: Float32Array[], sampleRate: number) {
+  constructor(
+    channels: Float32Array[],
+    sampleRate: number,
+    outputSampleRate?: number
+  ) {
     this.channels = channels.length ? channels : [new Float32Array(0)];
     this.sampleRate = sampleRate > 0 ? sampleRate : 44100;
+    const outRate =
+      outputSampleRate && outputSampleRate > 0
+        ? outputSampleRate
+        : this.sampleRate;
+    this.rateRatio = this.sampleRate / outRate;
     const length = this.channels[0].length;
     this.mono = new Float32Array(length);
     for (const ch of this.channels) {
@@ -213,7 +226,7 @@ export class RealtimeStretchEngine {
       for (const q of this.queue) q.fill(0);
       this.queuePos = 0;
       this.queueLength = 512;
-      this.elapsedSamples += 512 * this.rate;
+      this.elapsedSamples += 512 * this.rate * this.rateRatio;
       if (this.elapsedSamples >= this.lastSegmentEnd()) this.ended = true;
       return;
     }
@@ -229,7 +242,7 @@ export class RealtimeStretchEngine {
           ? ((intoSegment % segLength) + segLength) % segLength
           : intoSegment)
     );
-    const pitchFactor = Math.pow(2, this.semitones / 12);
+    const pitchFactor = Math.pow(2, this.semitones / 12) * this.rateRatio;
     const bypass = this.rate === 1 && this.semitones === 0;
 
     if (bypass) {
@@ -240,7 +253,7 @@ export class RealtimeStretchEngine {
         for (let i = 0; i < 512; i++) {
           q[i] = this.readSample(
             data,
-            nominal + i,
+            nominal + i * this.rateRatio,
             segStart,
             segEnd,
             !!seg.infinite
@@ -249,7 +262,7 @@ export class RealtimeStretchEngine {
       }
       this.queuePos = 0;
       this.queueLength = 512;
-      this.elapsedSamples += 512;
+      this.elapsedSamples += 512 * this.rateRatio;
       if (this.elapsedSamples >= this.lastSegmentEnd()) this.ended = true;
       return;
     }
@@ -378,7 +391,7 @@ export class RealtimeStretchEngine {
     this.queuePos = 0;
     this.queueLength = 512;
     this.firstFrame = false;
-    this.elapsedSamples += 512 * this.rate;
+    this.elapsedSamples += 512 * this.rate * this.rateRatio;
     if (this.elapsedSamples >= this.lastSegmentEnd()) this.ended = true;
   }
 
@@ -452,7 +465,11 @@ class MultimusicRealtimeStretch extends AudioWorkletProcessor {
           const channels = (data.channels || []).map(
             (b) => new Float32Array(b)
           );
-          this.engine = new RealtimeStretchEngine(channels, sampleRate);
+          this.engine = new RealtimeStretchEngine(
+            channels,
+            data.sampleRate || sampleRate,
+            sampleRate
+          );
           this.playing = false;
         } else if (data.type === "start" && this.engine) {
           this.engine.start(data.segments || [], data.rate, data.semitones);
