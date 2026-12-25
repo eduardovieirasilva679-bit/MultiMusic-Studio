@@ -1,6 +1,9 @@
 import {
+  clampBpm,
   clickEventsInWindow,
   effectiveBpm,
+  formatBpm,
+  parseBpmInput,
   musicalPosition,
   playbackRateFor,
   tapTempoBpm,
@@ -106,5 +109,31 @@ describe("visualPositionAtRate", () => {
   it("posição avança conforme a taxa", () => {
     expect(visualPositionAtRate(10, 0.75, 0, null)).toBeCloseTo(7.5);
     expect(visualPositionAtRate(10, 1.25, 0, null)).toBeCloseTo(12.5);
+  });
+});
+
+describe("BPM digitado", () => {
+  it("aceita inteiro, ponto e vírgula decimal", () => {
+    expect(parseBpmInput("128")).toBe(128);
+    expect(parseBpmInput("128.5")).toBe(128.5);
+    expect(parseBpmInput(" 128,5 ")).toBe(128.5);
+  });
+  it("recusa texto inválido", () => {
+    expect(parseBpmInput("")).toBeNull();
+    expect(parseBpmInput("abc")).toBeNull();
+    expect(parseBpmInput("12a8")).toBeNull();
+    expect(parseBpmInput("1.2.3")).toBeNull();
+    expect(parseBpmInput("-90")).toBeNull();
+  });
+  it("clamp mantém decimal e limita à faixa 30–300", () => {
+    expect(clampBpm(128.5)).toBe(128.5);
+    expect(clampBpm(500)).toBe(300);
+    expect(clampBpm(10)).toBe(30);
+    expect(playbackRateFor(120, 128.5)).toBeCloseTo(128.5 / 120);
+  });
+  it("formata em pt-BR sem zeros à toa", () => {
+    expect(formatBpm(128)).toBe("128");
+    expect(formatBpm(128.5)).toBe("128,5");
+    expect(formatBpm(128.25)).toBe("128,25");
   });
 });

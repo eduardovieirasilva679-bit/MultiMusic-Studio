@@ -1498,6 +1498,46 @@ input[type="checkbox"] {
   color: var(--accent);
 }
 
+/* Campo para digitar o BPM alvo, ao lado do botão Aplicar. */
+.bpm-input-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 4px 0 2px;
+}
+.bpm-input {
+  width: min(190px, 52vw);
+  min-height: 56px;
+  padding: 4px 10px;
+  border-radius: 10px;
+  border: 2px solid var(--accent);
+  background: var(--input-bg);
+  color: var(--accent);
+  font-size: calc(40px * var(--font-scale-display));
+  font-weight: 900;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.bpm-input:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.bpm-input-unit {
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.bpm-apply {
+  min-height: 56px;
+  padding: 10px 16px;
+}
+.bpm-input-help {
+  display: block;
+  margin-bottom: 4px;
+}
+
 /* Fader horizontal de BPM: mesmo cap realista do volume, girado 90° —
    botão LARGO grafite com cintura côncava, ranhuras verticais, linha
    central branca vertical, slot preto grosso e escala com tracinhos

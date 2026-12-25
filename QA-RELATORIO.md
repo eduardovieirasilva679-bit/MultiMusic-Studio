@@ -1246,3 +1246,33 @@ repetições programadas”.
   confirmado ainda no aparelho dele. Roteiro: importar os WAV reais
   de uma vez, ver a primeira tocável em menos de 1 s e todas prontas
   bem antes; conferir o selo nas Configurações.
+
+## Digitar o BPM (2026-12-25)
+
+- **Pedido:** além da barra/fader, a pessoa poder escrever o tempo
+  que quiser no BPM.
+- **Mudança:** campo numérico grande do BPM alvo na aba TEMPO/TOM
+  (`inputMode="decimal"`, botão APLICAR, Enter/blur confirma, Esc
+  cancela), aceitando inteiro e decimal com vírgula ou ponto
+  (`parseBpmInput`/`formatBpm` em `src/lib/tempo.ts`); `clampBpm`
+  passou a preservar decimal (duas casas) na faixa 30–300, tap tempo
+  continua inteiro. Fora da faixa: ajusta ao limite com aviso em
+  pt-BR; texto inválido: volta ao valor anterior com aviso. Campo,
+  fader, botões ±1/±5, ÷2/×2, tap e voltar ao original sincronizados
+  nos dois sentidos; quadrado marcado = valor digitado entra em
+  tempo real, desmarcado = só prepara. BPM original em Criar faixa
+  já era campo; só ganhou teclado decimal, sem duplicar.
+- **Prova no navegador** (`qa-shots/digitar-bpm.mjs`, 412×915 e
+  915×412, fotos `digitar-bpm-retrato.png`/`digitar-bpm-paisagem.png`
+  conferidas sem corte): digitar 128 (Enter) → campo/fader 128;
+  128,5 (blur) → 128,5/128.5; 500 (Aplicar) → 300 com aviso de
+  limite; "abc" → volta a 300 com aviso de inválido; seta no fader e
+  botão −5 atualizam o campo; quadrado marcado + digitar 150 →
+  diagnóstico "TEMPO REAL ATIVO · valendo 150 BPM". Testes novos de
+  parse/clamp/formato em `tempo.test.ts`.
+- **Regressão:** tsc limpo, suíte completa verde, build sem warnings
+  novos. Selo: "Versão 2026.12.25 · digitar o BPM".
+- **Limites honestos:** nada confirmado ainda no aparelho dele;
+  roteiro: digitar 128, depois 128,5, confirmar e ver o fader
+  acompanhar; arrastar o fader e ver o número acompanhar; com o
+  quadrado marcado, digitar outro valor e ouvir entrar na hora.

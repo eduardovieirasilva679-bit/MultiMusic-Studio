@@ -409,3 +409,17 @@ todas prontas): 12 faixas 0,12/1,65/13,5 s → 0,08/0,7–0,9/7,0–7,3 s;
 decodificada continua a mesma (~92 MB por faixa dessas; aviso
 mantido) — o ganho é não reamostrar nem copiar o bruto na importação.
 Selo: "Versão 2026.12.25 · WAV grandes bem mais rápidos".
+
+## Digitar o BPM (2026-12-25)
+
+Na aba TEMPO/TOM, além da barra/fader, a pessoa pode **digitar o BPM
+alvo** que quiser num campo grande com teclado numérico no celular:
+aceita inteiro e decimal com vírgula ou ponto (ex.: 128, 128,5),
+confirmando com Enter, saindo do campo ou no botão **APLICAR**. O
+fader acompanha o valor digitado e o campo acompanha fader, botões
+±1/±5, ÷2/×2, tap tempo e voltar ao original. Fora da faixa de 30 a
+300 o valor é ajustado ao limite com aviso; texto inválido volta ao
+valor anterior com aviso. Com o quadrado de BPM marcado, o valor
+digitado entra em tempo real; desmarcado, só prepara. O BPM original
+em Criar faixa já era campo e ganhou o mesmo teclado decimal.
+Selo: "Versão 2026.12.25 · digitar o BPM".

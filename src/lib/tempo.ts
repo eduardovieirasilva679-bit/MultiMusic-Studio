@@ -13,7 +13,23 @@ export const MAX_RATE = 2;
 
 export function clampBpm(bpm: number): number {
   if (!Number.isFinite(bpm)) return 120;
-  return clamp(Math.round(bpm), MIN_BPM, MAX_BPM);
+  // BPM alvo aceita decimal (ex.: 128,5 digitado); duas casas bastam
+  // para o valor ser exato sem ruído de ponto flutuante na tela.
+  return clamp(Math.round(bpm * 100) / 100, MIN_BPM, MAX_BPM);
+}
+
+/** Lê um BPM digitado ("128", "128.5" ou "128,5"); null se inválido. */
+export function parseBpmInput(text: string): number | null {
+  const cleaned = text.trim().replace(/\s+/g, "").replace(",", ".");
+  if (!/^\d+(\.\d+)?$/.test(cleaned)) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** Formata BPM para a tela em pt-BR, sem zeros à toa (128,5 / 128). */
+export function formatBpm(bpm: number): string {
+  const rounded = Math.round(bpm * 100) / 100;
+  return String(rounded).replace(".", ",");
 }
 
 /** Taxa de reprodução a partir do BPM original e do alvo, com clamp seguro. */
@@ -81,7 +97,7 @@ export function tapTempoBpm(tapTimesMs: number[]): number | null {
   for (let i = 1; i < taps.length; i++) intervals.push(taps[i] - taps[i - 1]);
   const avg = intervals.reduce((s, v) => s + v, 0) / intervals.length;
   if (avg <= 0) return null;
-  return clampBpm(60000 / avg);
+  return Math.round(clampBpm(60000 / avg));
 }
 
 export interface ClickEvent {

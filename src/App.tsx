@@ -13,7 +13,9 @@ import {
   clampBpm,
   clickEventsInWindow,
   effectiveBpm,
+  formatBpm,
   musicalPosition,
+  parseBpmInput,
   playbackRateFor,
   tapTempoBpm,
 } from "./lib/tempo";
@@ -634,7 +636,7 @@ function BpmFader({ value, originalBpm, onChange }: BpmFaderProps) {
         aria-valuemin={30}
         aria-valuemax={300}
         aria-valuenow={clampBpm(value)}
-        aria-valuetext={`${clampBpm(value)} BPM`}
+        aria-valuetext={`${formatBpm(clampBpm(value))} BPM`}
         title="Arraste para ajustar o BPM. Duplo toque/clique volta ao BPM original."
         onPointerDown={(e) => {
           dragging.current = true;
@@ -694,7 +696,7 @@ function BpmFader({ value, originalBpm, onChange }: BpmFaderProps) {
         ))}
       </div>
       <small className="muted bpm-fader-hint">
-        Arraste o fader · duplo toque volta ao original ({clampBpm(originalBpm)} BPM)
+        Arraste o fader · duplo toque volta ao original ({formatBpm(clampBpm(originalBpm))} BPM)
       </small>
     </div>
   );
@@ -1046,6 +1048,39 @@ export default function App() {
     String(initialTempo.originalBpm)
   );
   const [targetBpm, setTargetBpm] = useState(initialTempo.targetBpm);
+  // Campo para DIGITAR o BPM alvo (além do fader): texto livre enquanto
+  // a pessoa escreve; só vira valor ao confirmar (Enter, sair do campo
+  // ou botão Aplicar). Fora da edição, acompanha fader/botões/tap.
+  const [targetBpmInput, setTargetBpmInput] = useState(
+    formatBpm(initialTempo.targetBpm)
+  );
+  const targetBpmInputFocused = useRef(false);
+  const skipTargetBpmBlurCommit = useRef(false);
+  useEffect(() => {
+    if (!targetBpmInputFocused.current) {
+      setTargetBpmInput(formatBpm(targetBpm));
+    }
+  }, [targetBpm]);
+  const commitTargetBpmInput = () => {
+    const parsed = parseBpmInput(targetBpmInput);
+    if (parsed === null) {
+      setTargetBpmInput(formatBpm(targetBpm));
+      showStatus(
+        "info",
+        `BPM inválido; voltei para ${formatBpm(targetBpm)}. Digite um número entre 30 e 300, ex.: 128 ou 128,5.`
+      );
+      return;
+    }
+    const clamped = clampBpm(parsed);
+    setTargetBpm(clamped);
+    setTargetBpmInput(formatBpm(clamped));
+    if (clamped !== parsed) {
+      showStatus(
+        "info",
+        `BPM ajustado para ${formatBpm(clamped)}: o limite é de 30 a 300.`
+      );
+    }
+  };
   const [bpmChangeEnabled, setBpmChangeEnabled] = useState(
     initialTempo.bpmChangeEnabled
   );
@@ -1508,7 +1543,7 @@ export default function App() {
   const preparedRate = playbackRateFor(originalBpm, targetBpm);
   const playbackRate = bpmChangeEnabled ? preparedRate : 1;
   const currentEffectiveBpm = bpmChangeEnabled
-    ? Math.round(effectiveBpm(originalBpm, targetBpm))
+    ? Math.round(effectiveBpm(originalBpm, targetBpm) * 100) / 100
     : originalBpm;
   const effectiveSemitones = pitchChangeEnabled ? semitones : 0;
   const transformKey = `${playbackRate.toFixed(4)}|${effectiveSemitones}`;
@@ -5238,7 +5273,7 @@ export default function App() {
                       id="bpm-original"
                       className="text-input"
                       type="text"
-                      inputMode="numeric"
+                      inputMode="decimal"
                       value={originalBpmInput}
                       onChange={(e) => setOriginalBpmInput(e.target.value)}
                       onBlur={() => {
@@ -6420,7 +6455,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · WAV grandes bem mais rápidos
+                Versão 2026.12.25 · digitar o BPM
               </p>
             </div>
           </div>
@@ -7647,7 +7682,7 @@ export default function App() {
               <div className="card" role="status" aria-label="Diagnóstico de tempo e tom">
                 <h2>DIAGNÓSTICO</h2>
                 <p className="muted">
-                  BPM: {originalBpm} → {targetBpm} (
+                  BPM: {originalBpm} → {formatBpm(targetBpm)} (
                   {playbackRate >= 1 ? "+" : ""}
                   {Math.round((playbackRate - 1) * 100)}%, razão{" "}
                   {playbackRate.toFixed(2).replace(".", ",")}×) · Quadrado BPM:{" "}
@@ -7658,7 +7693,7 @@ export default function App() {
                   {stretchError
                     ? "ERRO no ajuste (sem acoplar BPM e tom)"
                     : realtimeActive && needsTransform
-                      ? `TEMPO REAL ATIVO — mudança imediata, sem carregamento · valendo ${currentEffectiveBpm} BPM · Tom ${effectiveSemitones > 0 ? "+" : ""}${effectiveSemitones}`
+                      ? `TEMPO REAL ATIVO — mudança imediata, sem carregamento · valendo ${formatBpm(currentEffectiveBpm)} BPM · Tom ${effectiveSemitones > 0 ? "+" : ""}${effectiveSemitones}`
                       : stretching?.applied
                         ? `MUDANÇA APLICADA — completando o restante ${stretching.percent}%`
                         : transformPending
@@ -7686,17 +7721,70 @@ export default function App() {
                   description={
                     bpmChangeEnabled
                       ? transformPending
-                        ? `Ajustando para ${currentEffectiveBpm} BPM… ainda tocando a ${appliedTransform.bpm} BPM até ficar pronto.`
+                        ? `Ajustando para ${formatBpm(currentEffectiveBpm)} BPM… ainda tocando a ${formatBpm(appliedTransform.bpm)} BPM até ficar pronto.`
                         : targetBpm === originalBpm
-                          ? `Ativado, mas o BPM alvo é igual ao original (${originalBpm}). Mude o valor no fader ou nos botões +5/−5 para ouvir diferença.`
-                          : `Valendo: ${currentEffectiveBpm} BPM, com o tom preservado.`
-                      : `Desativado: toca no andamento original (${originalBpm} BPM). O fader só prepara o valor.`
+                          ? `Ativado, mas o BPM alvo é igual ao original (${originalBpm}). Mude o valor digitando, no fader ou nos botões +5/−5 para ouvir diferença.`
+                          : `Valendo: ${formatBpm(currentEffectiveBpm)} BPM, com o tom preservado.`
+                      : `Desativado: toca no andamento original (${originalBpm} BPM). O campo e o fader só preparam o valor.`
                   }
                 />
-                <div className="bpm-label">BPM ALVO</div>
-                <div className="bpm-value" aria-live="polite">
-                  {targetBpm}
+                <label className="bpm-label" htmlFor="bpm-target-input">
+                  BPM ALVO — DIGITE OU ARRASTE
+                </label>
+                <div className="bpm-input-row">
+                  <input
+                    id="bpm-target-input"
+                    className="bpm-input"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    enterKeyHint="done"
+                    value={targetBpmInput}
+                    onFocus={(e) => {
+                      targetBpmInputFocused.current = true;
+                      e.currentTarget.select();
+                    }}
+                    onChange={(e) => setTargetBpmInput(e.target.value)}
+                    onBlur={() => {
+                      targetBpmInputFocused.current = false;
+                      if (skipTargetBpmBlurCommit.current) {
+                        skipTargetBpmBlurCommit.current = false;
+                        setTargetBpmInput(formatBpm(targetBpm));
+                        return;
+                      }
+                      commitTargetBpmInput();
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitTargetBpmInput();
+                        skipTargetBpmBlurCommit.current = true;
+                        e.currentTarget.blur();
+                      } else if (e.key === "Escape") {
+                        skipTargetBpmBlurCommit.current = true;
+                        setTargetBpmInput(formatBpm(targetBpm));
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    aria-label="Digitar o BPM alvo, de 30 a 300. Aceita decimal, ex.: 128,5"
+                    aria-describedby="bpm-target-help"
+                  />
+                  <span className="bpm-input-unit" aria-hidden="true">
+                    BPM
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-primary bpm-apply"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={commitTargetBpmInput}
+                  >
+                    APLICAR
+                  </button>
                 </div>
+                <small id="bpm-target-help" className="muted bpm-input-help">
+                  Digite o tempo que quiser (30 a 300, aceita 128,5) e
+                  confirme — ou arraste a barra abaixo.
+                </small>
                 <BpmFader
                   value={targetBpm}
                   originalBpm={originalBpm}
@@ -7732,7 +7820,7 @@ export default function App() {
                       <strong className="accent-text">
                         {playbackRate.toFixed(2).replace(".", ",")}×
                       </strong>{" "}
-                      (cerca de {currentEffectiveBpm} BPM
+                      (cerca de {formatBpm(currentEffectiveBpm)} BPM
                       {currentEffectiveBpm !== targetBpm
                         ? ", limitado a 0,5×–2×"
                         : ""}
@@ -7740,7 +7828,7 @@ export default function App() {
                     </>
                   ) : (
                     <>
-                      Preparado: {targetBpm} BPM (
+                      Preparado: {formatBpm(targetBpm)} BPM (
                       {preparedRate.toFixed(2).replace(".", ",")}×). Marque o
                       quadrado acima para valer — o tom é preservado, não muda
                       junto como numa fita.
@@ -7758,7 +7846,7 @@ export default function App() {
                 )}
                 {!stretching && bpmChangeEnabled && targetBpm !== originalBpm && !transformPending && tracks.length > 0 && (
                   <div className="alert-box alert-success" role="status">
-                    ✓ Ajuste aplicado: tocando a {currentEffectiveBpm} BPM com o tom preservado.
+                    ✓ Ajuste aplicado: tocando a {formatBpm(currentEffectiveBpm)} BPM com o tom preservado.
                   </div>
                 )}
               </div>
@@ -8117,11 +8205,11 @@ export default function App() {
         <button
           className="transport-chip"
           onClick={() => selectTab("tempo")}
-          aria-label={transformPending ? `Ajustando as faixas, ainda tocando a ${appliedTransform.bpm} BPM. Abrir painel de tempo e tom` : `Andamento valendo ${currentEffectiveBpm} BPM${effectiveSemitones !== 0 ? `, tom ${effectiveSemitones > 0 ? "mais" : "menos"} ${Math.abs(effectiveSemitones)} semitons` : ""}, compasso ${beatsPerBar} por 4${clickEnabled ? ", clique ligado" : ""}. Abrir painel de tempo e tom`}
+          aria-label={transformPending ? `Ajustando as faixas, ainda tocando a ${formatBpm(appliedTransform.bpm)} BPM. Abrir painel de tempo e tom` : `Andamento valendo ${formatBpm(currentEffectiveBpm)} BPM${effectiveSemitones !== 0 ? `, tom ${effectiveSemitones > 0 ? "mais" : "menos"} ${Math.abs(effectiveSemitones)} semitons` : ""}, compasso ${beatsPerBar} por 4${clickEnabled ? ", clique ligado" : ""}. Abrir painel de tempo e tom`}
         >
           {transformPending
-            ? `Ajustando… ${appliedTransform.bpm} BPM`
-            : `${currentEffectiveBpm} BPM`}
+            ? `Ajustando… ${formatBpm(appliedTransform.bpm)} BPM`
+            : `${formatBpm(currentEffectiveBpm)} BPM`}
           {!transformPending
             ? ` · Tom ${effectiveSemitones > 0 ? "+" : ""}${effectiveSemitones}`
             : ""}{" "}
