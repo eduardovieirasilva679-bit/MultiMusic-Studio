@@ -91,6 +91,7 @@ import {
   unsupportedFormatMessage,
 } from "./lib/audioFormats";
 import type { CoverOption } from "./lib/coverSearch";
+import { importConcurrency, mapWithConcurrency } from "./lib/importTracks";
 
 type Track = {
   id: string;
@@ -1020,9 +1021,9 @@ export default function App() {
   } | null>(null);
   const coverAttempts = useRef<Set<string>>(new Set());
   const [importing, setImporting] = useState<{
-    current: number;
+    done: number;
     total: number;
-    name: string;
+    ready: number;
   } | null>(null);
   const [importReport, setImportReport] = useState<string[]>([]);
   const [initialTempo] = useState<TempoSettings>(() => readTempoSettings());
@@ -2373,6 +2374,25 @@ export default function App() {
     setTracks((old) => old.map((t) => (t.id === id ? { ...t, ...changes } : t)));
   };
 
+  /** Decodifica um arquivo e mede duração/picos/memória. Sem cópia do
+   *  ArrayBuffer: o decodeAudioData consome o buffer e ele não é
+   *  reutilizado (a cópia antiga custava dezenas de MB por WAV). */
+  const decodeAudioFile = async (context: AudioContext, file: File) => {
+    const data = await file.arrayBuffer();
+    const buffer = await context.decodeAudioData(data);
+    if (buffer.duration <= 0) throw new Error("duração zero");
+    const channels = Array.from(
+      { length: buffer.numberOfChannels },
+      (_, ch) => buffer.getChannelData(ch)
+    );
+    return {
+      buffer,
+      duration: buffer.duration,
+      peaks: computePeaks(channels),
+      memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
+    };
+  };
+
   const importFiles = async (files: FileList | null) => {
     try {
       if (!files || files.length === 0) return;
@@ -2411,38 +2431,41 @@ export default function App() {
       }
 
       const context = getAudioContext();
-      const newTracks: Track[] = [];
+      const savedColors = readTrackColors();
+      const baseTrackCount = tracks.length;
+      // Nomes únicos definidos na ordem de seleção, mesmo decodificando
+      // em paralelo e terminando fora de ordem.
       const usedNames = new Set(tracks.map((t) => t.name.toLowerCase()));
+      const plannedNames = toImport.map((file) => {
+        const baseName = trackBaseName(file.name);
+        let name = baseName;
+        let suffix = 2;
+        while (usedNames.has(name.toLowerCase())) {
+          name = `${baseName} (${suffix})`;
+          suffix += 1;
+        }
+        usedNames.add(name.toLowerCase());
+        return { baseName, name };
+      });
+      const newTracks: Track[] = [];
+      const newOrder = new Map<string, number>();
+      let doneCount = 0;
+      setImporting({ done: 0, total: toImport.length, ready: 0 });
 
       // Decodifica já na importação: arquivo inválido é recusado aqui,
       // sem derrubar as faixas válidas nem falhar só na hora do play.
-      for (let i = 0; i < toImport.length; i++) {
-        const file = toImport[i];
-        setImporting({ current: i + 1, total: toImport.length, name: file.name });
+      // A primeira faixa vai sozinha para aparecer na mesa o quanto
+      // antes; o restante decodifica em paralelo com limite sensato e
+      // cada faixa entra na mesa assim que fica pronta, na ordem de
+      // seleção, sem esperar todas.
+      const decodeOne = async (file: File, index: number) => {
         if (file.size === 0) {
           report.push(`“${file.name}” recusado: arquivo vazio.`);
-          continue;
+          return null;
         }
         try {
-          const data = await file.arrayBuffer();
-          const buffer = await context.decodeAudioData(data.slice(0));
-          if (buffer.duration <= 0) {
-            report.push(`“${file.name}” recusado: duração zero.`);
-            continue;
-          }
-          const baseName = trackBaseName(file.name);
-          let name = baseName;
-          let suffix = 2;
-          while (usedNames.has(name.toLowerCase())) {
-            name = `${baseName} (${suffix})`;
-            suffix += 1;
-          }
-          usedNames.add(name.toLowerCase());
-          const channels = Array.from(
-            { length: buffer.numberOfChannels },
-            (_, ch) => buffer.getChannelData(ch)
-          );
-          const savedColors = readTrackColors();
+          const entry = await decodeAudioFile(context, file);
+          const { baseName, name } = plannedNames[index];
           const track: Track = {
             id: newId(),
             file,
@@ -2450,28 +2473,58 @@ export default function App() {
             sourceName: baseName,
             color:
               savedColors[baseName.toLowerCase()] ||
-              CHANNEL_COLORS[
-                (tracks.length + newTracks.length) % CHANNEL_COLORS.length
-              ],
+              CHANNEL_COLORS[(baseTrackCount + index) % CHANNEL_COLORS.length],
             volume: 1,
             pan: 0,
             mute: false,
             solo: false,
             repeat: false,
-            duration: buffer.duration,
-            peaks: computePeaks(channels),
-            memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
+            duration: entry.duration,
+            peaks: entry.peaks,
+            memoryBytes: entry.memoryBytes,
           };
-          buffers.current.set(track.id, buffer);
+          buffers.current.set(track.id, entry.buffer);
           newTracks.push(track);
+          newOrder.set(track.id, index);
+          setTracks((old) => {
+            const existing = old.filter((t) => !newOrder.has(t.id));
+            const fresh = old
+              .filter((t) => newOrder.has(t.id))
+              .concat(track)
+              .sort(
+                (a, b) => (newOrder.get(a.id) ?? 0) - (newOrder.get(b.id) ?? 0)
+              );
+            return [...existing, ...fresh].slice(0, MAX_TRACKS);
+          });
+          return track;
         } catch {
           report.push(undecodableMessage(file.name));
+          return null;
+        } finally {
+          doneCount += 1;
+          setImporting({
+            done: doneCount,
+            total: toImport.length,
+            ready: newTracks.length,
+          });
         }
+      };
+      await decodeOne(toImport[0], 0);
+      if (toImport.length > 1) {
+        const rest = toImport.slice(1);
+        await mapWithConcurrency(
+          rest,
+          importConcurrency(
+            navigator.hardwareConcurrency,
+            rest.map((f) => f.size)
+          ),
+          (file, i) => decodeOne(file, i + 1)
+        );
       }
+      newTracks.sort(
+        (a, b) => (newOrder.get(a.id) ?? 0) - (newOrder.get(b.id) ?? 0)
+      );
 
-      if (newTracks.length > 0) {
-        setTracks((old) => [...old, ...newTracks].slice(0, MAX_TRACKS));
-      }
       setImportReport(report);
       const totalMemory =
         tracks.reduce((sum, t) => sum + t.memoryBytes, 0) +
@@ -2559,39 +2612,32 @@ export default function App() {
     const cached = preloadCache.current.get(song.id);
     const saved = songSettings.current.get(song.id);
     const savedColors = readTrackColors();
-    const newTracks: Track[] = [];
-    const newBuffers = new Map<string, AudioBuffer>();
     const report: string[] = [];
+    const files = song.files.slice(0, MAX_TRACKS);
+    // Nomes únicos na ordem dos arquivos, mesmo decodificando em paralelo.
     const usedNames = new Set<string>();
-    for (const file of song.files.slice(0, MAX_TRACKS)) {
+    const plannedNames = files.map((file) => {
       const baseName = trackBaseName(file.name);
-      try {
-        let entry = cached?.get(baseName.toLowerCase());
-        if (!entry) {
-          const data = await file.arrayBuffer();
-          const buffer = await context.decodeAudioData(data.slice(0));
-          if (buffer.duration <= 0) throw new Error("duração zero");
-          const channels = Array.from(
-            { length: buffer.numberOfChannels },
-            (_, ch) => buffer.getChannelData(ch)
-          );
-          entry = {
-            buffer,
-            duration: buffer.duration,
-            peaks: computePeaks(channels),
-            memoryBytes: decodedMemoryBytes(
-              buffer.length,
-              buffer.numberOfChannels
-            ),
-          };
-        }
-        let name = baseName;
-        let suffix = 2;
-        while (usedNames.has(name.toLowerCase())) {
-          name = `${baseName} (${suffix})`;
-          suffix += 1;
-        }
-        usedNames.add(name.toLowerCase());
+      let name = baseName;
+      let suffix = 2;
+      while (usedNames.has(name.toLowerCase())) {
+        name = `${baseName} (${suffix})`;
+        suffix += 1;
+      }
+      usedNames.add(name.toLowerCase());
+      return { baseName, name };
+    });
+    const outcomes = await mapWithConcurrency(
+      files,
+      importConcurrency(
+        navigator.hardwareConcurrency,
+        files.map((f) => f.size)
+      ),
+      async (file, index) => {
+        const { baseName, name } = plannedNames[index];
+        const entry =
+          cached?.get(baseName.toLowerCase()) ??
+          (await decodeAudioFile(context, file));
         const preset = saved?.tracks[baseName.toLowerCase()];
         const track: Track = {
           id: newId(),
@@ -2601,7 +2647,7 @@ export default function App() {
           color:
             preset?.color ||
             savedColors[baseName.toLowerCase()] ||
-            CHANNEL_COLORS[newTracks.length % CHANNEL_COLORS.length],
+            CHANNEL_COLORS[index % CHANNEL_COLORS.length],
           volume: preset?.volume ?? 1,
           pan: preset?.pan ?? 0,
           mute: preset?.mute ?? false,
@@ -2611,12 +2657,19 @@ export default function App() {
           peaks: entry.peaks,
           memoryBytes: entry.memoryBytes,
         };
-        newBuffers.set(track.id, entry.buffer);
-        newTracks.push(track);
-      } catch {
-        report.push(undecodableMessage(file.name));
+        return { track, buffer: entry.buffer };
       }
-    }
+    );
+    const newTracks: Track[] = [];
+    const newBuffers = new Map<string, AudioBuffer>();
+    outcomes.forEach((outcome, index) => {
+      if (outcome.value) {
+        newTracks.push(outcome.value.track);
+        newBuffers.set(outcome.value.track.id, outcome.value.buffer);
+      } else {
+        report.push(undecodableMessage(files[index].name));
+      }
+    });
     return { tracks: newTracks, buffers: newBuffers, report };
   };
 
@@ -2657,21 +2710,18 @@ export default function App() {
           memoryBytes: number;
         }
       >();
-      for (const file of next.files.slice(0, MAX_TRACKS)) {
-        const baseName = trackBaseName(file.name);
-        const data = await file.arrayBuffer();
-        const buffer = await context.decodeAudioData(data.slice(0));
-        const channels = Array.from(
-          { length: buffer.numberOfChannels },
-          (_, ch) => buffer.getChannelData(ch)
-        );
-        cache.set(baseName.toLowerCase(), {
-          buffer,
-          duration: buffer.duration,
-          peaks: computePeaks(channels),
-          memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
-        });
-      }
+      const files = next.files.slice(0, MAX_TRACKS);
+      await mapWithConcurrency(
+        files,
+        importConcurrency(
+          navigator.hardwareConcurrency,
+          files.map((f) => f.size)
+        ),
+        async (file) => {
+          const entry = await decodeAudioFile(context, file);
+          cache.set(trackBaseName(file.name).toLowerCase(), entry);
+        }
+      );
       // Só guarda se continua sendo a próxima (a lista pode ter mudado).
       const now = liveRef.current;
       if (
@@ -2808,30 +2858,48 @@ export default function App() {
   /** Valida os áudios de uma música e mede duração/memória, sem reter buffers. */
   const measureSongFiles = async (files: File[]) => {
     const context = getAudioContext();
-    const valid: File[] = [];
     const report: string[] = [];
+    const candidates = files.slice(0, MAX_TRACKS);
+    // Valida decodificando de verdade, em paralelo com limite: é o
+    // mesmo decode da importação, sem reter os buffers.
+    const outcomes = await mapWithConcurrency(
+      candidates,
+      importConcurrency(
+        navigator.hardwareConcurrency,
+        candidates.map((f) => f.size)
+      ),
+      async (file) => {
+        if (!isSupportedAudioFileName(file.name)) {
+          return { file, problem: unsupportedFormatMessage(file.name) };
+        }
+        if (file.size === 0) {
+          return { file, problem: `“${file.name}” recusado: arquivo vazio.` };
+        }
+        try {
+          const entry = await decodeAudioFile(context, file);
+          return {
+            file,
+            duration: entry.duration,
+            memoryBytes: entry.memoryBytes,
+          };
+        } catch {
+          return { file, problem: undecodableMessage(file.name) };
+        }
+      }
+    );
+    const valid: File[] = [];
     let duration = 0;
     let memory = 0;
-    for (const file of files.slice(0, MAX_TRACKS)) {
-      if (!isSupportedAudioFileName(file.name)) {
-        report.push(unsupportedFormatMessage(file.name));
-        continue;
+    outcomes.forEach((outcome) => {
+      const result = outcome.value;
+      if (!result || result.problem) {
+        if (result?.problem) report.push(result.problem);
+        return;
       }
-      if (file.size === 0) {
-        report.push(`“${file.name}” recusado: arquivo vazio.`);
-        continue;
-      }
-      try {
-        const data = await file.arrayBuffer();
-        const buffer = await context.decodeAudioData(data.slice(0));
-        if (buffer.duration <= 0) throw new Error("duração zero");
-        valid.push(file);
-        duration = Math.max(duration, buffer.duration);
-        memory += decodedMemoryBytes(buffer.length, buffer.numberOfChannels);
-      } catch {
-        report.push(undecodableMessage(file.name));
-      }
-    }
+      valid.push(result.file);
+      duration = Math.max(duration, result.duration ?? 0);
+      memory += result.memoryBytes ?? 0;
+    });
     if (files.length > MAX_TRACKS) {
       report.push(
         `Limite de ${MAX_TRACKS} faixas por música: ${files.length - MAX_TRACKS} arquivo(s) ficaram de fora.`
@@ -3628,7 +3696,12 @@ export default function App() {
   tracksRef.current = tracks;
   // Só importação/remoção reinicia a geração; volume/pan/nome, não.
   const trackIdsKey = tracks.map((t) => t.id).join(",");
+  const importingActive = importing !== null;
   useEffect(() => {
+    // Durante a importação progressiva as faixas chegam uma a uma:
+    // gerar o ajuste a cada chegada desperdiçaria CPU e atrasaria o
+    // decode. Ao terminar, este efeito roda de novo (importingActive).
+    if (importingActive) return;
     const restartIfPlaying = (reason: string) => {
       if (playingRef.current && playback.current) {
         const pos = currentVisualPosition();
@@ -4196,7 +4269,7 @@ export default function App() {
       stopWorkers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [transformKey, trackIdsKey, realtimeMode]);
+  }, [transformKey, trackIdsKey, realtimeMode, importingActive]);
 
   /* Pré-carga do tempo real durante a reprodução direta: carrega o
      módulo do worklet e envia os dados das faixas aos nós aos poucos,
@@ -4701,7 +4774,7 @@ export default function App() {
   }, [screen]);
 
   const importButtonLabel = importing
-    ? `IMPORTANDO ${importing.current}/${importing.total}…`
+    ? `IMPORTANDO ${importing.done}/${importing.total}…`
     : tracks.length >= MAX_TRACKS
     ? `LIMITE ${MAX_TRACKS} FAIXAS`
     : "＋ IMPORTAR ÁUDIO";
@@ -4757,17 +4830,20 @@ export default function App() {
         role="progressbar"
         aria-valuemin={0}
         aria-valuemax={importing.total}
-        aria-valuenow={importing.current}
-        aria-label={`Importando ${importing.name}`}
+        aria-valuenow={importing.done}
+        aria-label={`Importando faixas: ${importing.done} de ${importing.total}`}
         className="progress-track"
       >
         <div
           className="progress-fill"
-          style={{ width: `${Math.round((importing.current / importing.total) * 100)}%` }}
+          style={{ width: `${Math.round((importing.done / importing.total) * 100)}%` }}
         />
       </div>
       <small>
-        Lendo “{importing.name}” ({importing.current} de {importing.total})…
+        Importando… {importing.done} de {importing.total} faixa(s)
+        {importing.ready > 0
+          ? ` · ${importing.ready} já na mesa, pode mexer nelas`
+          : ""}
       </small>
     </div>
   );
@@ -5982,7 +6058,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · compasso e clique em Criar faixa
+                Versão 2026.12.25 · importação mais rápida
               </p>
             </div>
           </div>

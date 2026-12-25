@@ -1,0 +1,60 @@
+import { importConcurrency, mapWithConcurrency } from "./importTracks";
+
+const MB = 1024 * 1024;
+
+describe("importConcurrency", () => {
+  it("limita o paralelo conforme os núcleos", () => {
+    const files = Array.from({ length: 12 }, () => 4 * MB);
+    expect(importConcurrency(8, files)).toBe(3);
+    expect(importConcurrency(6, files)).toBe(3);
+    expect(importConcurrency(4, files)).toBe(2);
+    expect(importConcurrency(2, files)).toBe(1);
+    expect(importConcurrency(undefined, files)).toBe(2);
+  });
+
+  it("reduz com arquivos brutos muito grandes e nunca passa do total", () => {
+    expect(importConcurrency(8, [50 * MB, 50 * MB, 50 * MB])).toBe(2);
+    expect(importConcurrency(8, [4 * MB])).toBe(1);
+    expect(importConcurrency(8, [])).toBe(1);
+  });
+});
+
+describe("mapWithConcurrency", () => {
+  it("respeita o limite, preserva a ordem e avisa cada término", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const doneOrder: number[] = [];
+    const outcomes = await mapWithConcurrency(
+      [30, 5, 20, 1, 10],
+      2,
+      async (ms, index) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, ms));
+        inFlight -= 1;
+        return index * 10;
+      },
+      (outcome) => doneOrder.push(outcome.index)
+    );
+    expect(maxInFlight).toBe(2);
+    expect(outcomes.map((o) => o.value)).toEqual([0, 10, 20, 30, 40]);
+    // O item rápido (índice 1) termina antes do lento (índice 0):
+    // é esse aviso que põe a faixa na mesa sem esperar as outras.
+    expect(doneOrder.indexOf(1)).toBeLessThan(doneOrder.indexOf(0));
+    expect(doneOrder).toHaveLength(5);
+  });
+
+  it("erro de um item não derruba os demais", async () => {
+    const outcomes = await mapWithConcurrency(
+      ["ok", "ruim", "ok2"],
+      3,
+      async (item) => {
+        if (item === "ruim") throw new Error("não decodifica");
+        return item;
+      }
+    );
+    expect(outcomes[0].value).toBe("ok");
+    expect(outcomes[1].error).toBeInstanceOf(Error);
+    expect(outcomes[2].value).toBe("ok2");
+  });
+});

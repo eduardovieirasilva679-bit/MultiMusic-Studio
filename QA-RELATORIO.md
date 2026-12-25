@@ -1112,3 +1112,41 @@ repetições programadas”.
 - **Regressão:** tsc limpo, suíte completa 123/123, build sem
   warnings novos (JS `main.5ad03e62.js`, CSS `main.6c96609c.css`).
 - **Selo:** "Versão 2026.12.25 · compasso e clique em Criar faixa".
+
+## Importação mais rápida (2026-12-25)
+
+- **Pergunta:** "conseguimos acelerar o processo de importar as faixas?"
+- **Onde o tempo ia** (Chrome local, faixas estéreo sintéticas de
+  3 min geradas com ffmpeg, `qa-shots/importbench/`): decode domina
+  (12 WAV: leitura ~1,3 s somados, decode ~3,6 s, picos ~0,07 s;
+  12 MP3: leitura ~0,5 s, decode ~6,3 s, picos ~0,08 s). Picos já eram
+  leves (passo amostral). O app decodificava uma faixa por vez, com
+  cópia do ArrayBuffer (`data.slice(0)`) e só mostrava a mesa no fim:
+  primeira faixa utilizável = tempo total.
+- **Otimizações:** primeira faixa sozinha (aparece rápido), restante
+  em paralelo com limite 2–3 (`src/lib/importTracks.ts`, testes em
+  `importTracks.test.ts`), cada faixa entra na mesa ao ficar pronta
+  na ordem de seleção, progresso real por faixa, sem cópia do buffer
+  bruto, geração de ajuste pausada durante a importação progressiva
+  (não competir CPU com o decode). Mesmo pool na biblioteca do ao
+  vivo (medir/adicionar, carregar música, pré-carga da próxima).
+- **Antes → depois no app** (primeira faixa / metade / total):
+  12 WAV 4,70/4,70/4,70 s → 0,49/2,73/4,49 s;
+  12 MP3 7,08/7,08/7,08 s → 0,74/3,48/5,86 s;
+  18 WAV 19,19/19,19/19,19 s → 0,36/2,71/9,92 s.
+  MP3 importa mais devagar que WAV da mesma duração (decode do codec
+  custa mais que ler o WAV maior); depois de decodificado, a memória
+  é a mesma. Paralelo acima de 3 não ajudou nas medições e só aumenta
+  memória em voo, por isso o teto.
+- **Prova:** foto `importbench/importando-progresso.png` (1 de 7, faixa
+  já na mesa); ordem preservada faixa01–06; `quebrado.mp3` recusado
+  com motivo; play + BPM 120→170 em tempo real imediato após importar
+  (diagnóstico "TEMPO REAL ATIVO · 170 BPM · Tom 0"); biblioteca ao
+  vivo aceitou música de 6 MP3 de 3 min em 2,9 s (medição paralela).
+- **Regressão:** tsc limpo, suíte completa 127/127, build sem warnings
+  novos. Selo: "Versão 2026.12.25 · importação mais rápida".
+- **Limites honestos:** tempos variam com aparelho e arquivos reais;
+  18 faixas longas continuam pesando ~1,1 GB decodificadas (aviso de
+  memória mantido). Roteiro para ele: importar as faixas reais de uma
+  vez e ver a primeira já na mesa em menos de 1 s, mexendo nela
+  enquanto o restante entra; conferir o selo nas Configurações.

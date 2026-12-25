@@ -345,3 +345,22 @@ com o motivo no diagnóstico — nunca para som acoplado. Exportar
 continua offline: gera os buffers ajustados sob demanda na exportação.
 Selo: "Versão 2026.12.25 · BPM e tom em tempo real". Confirmação da
 velocidade continua sendo no aparelho dele.
+
+## Importação de faixas mais rápida
+
+Importar muitas faixas longas era sequencial e a mesa só aparecia
+quando tudo terminava. Agora a primeira faixa decodifica sozinha para
+aparecer na mesa o quanto antes e o restante decodifica em paralelo
+com limite sensato (2–3 por vez conforme núcleos/tamanho, para não
+estourar a memória do celular), cada faixa entrando na mesa assim que
+fica pronta, na ordem de seleção, com progresso real ("X de Y faixas
+· Z já na mesa, pode mexer nelas"). A cópia desnecessária do arquivo
+bruto antes do decode foi removida. Vale para o mixer e para a
+biblioteca do Modo ao vivo (adicionar, reimportar, carregar e
+pré-carregar a próxima música). Medido neste ambiente com faixas
+estéreo de 3 min: 12 WAV — primeira faixa 4,7 s → 0,5 s, total
+4,7 s → 4,5 s; 12 MP3 — primeira 7,1 s → 0,7 s, total 7,1 s → 5,9 s;
+18 WAV — primeira 19,2 s → 0,4 s, total 19,2 s → 9,9 s. O decode é
+quem manda no tempo (picos da waveform ≈1%); MP3 decodifica mais
+devagar que WAV da mesma duração, apesar de o arquivo ser menor.
+Selo: "Versão 2026.12.25 · importação mais rápida".
