@@ -17,30 +17,32 @@
 export const MIN_DURATION_RATIO = 0.5;
 export const MAX_DURATION_RATIO = 2;
 
-/** Prévia rápida desacoplada: janela maior, salto maior e busca de
- * similaridade limitada. Muda só a duração (ou só o tom, via
- * compensação) desde o primeiro instante, com o pico espectral no tom
- * certo; o WSOLA completo refina a qualidade depois, sem trocar o
- * efeito. (OLA sem busca gerava bandas laterais que deslocavam o tom
- * percebido — medido nos testes.) */
+/** Parâmetros de qualidade do WSOLA (os mesmos do padrão). A antiga
+ * "prévia rápida" (janela 4096, salto 2048, busca ±128) foi removida:
+ * a tolerância de busca era menor que o período dos graves e o
+ * fundamental do baixo sumia (55 Hz: magnitude 0,400 -> 0,026 ao mudar
+ * só o BPM), então o tom percebido mudava junto. Não existe mais
+ * estágio de qualidade menor: o primeiro som ouvido já é este. */
 export const PREVIEW_TRANSFORM_OPTIONS: TimeStretchOptions = {
-  windowSize: 4096,
-  synthesisHop: 2048,
-  searchTolerance: 128,
+  windowSize: 2048,
+  synthesisHop: 512,
+  searchTolerance: 512,
 };
 
 export interface TimeStretchOptions {
   /** Tamanho da janela de análise em amostras (padrão ~46 ms a 44,1 kHz). */
   windowSize?: number;
-  /** Salto de síntese em amostras (padrão janela/2). */
+  /** Salto de síntese em amostras (padrão 512). */
   synthesisHop?: number;
-  /** Tolerância da busca de similaridade em amostras (padrão janela/8). */
+  /** Tolerância da busca de similaridade em amostras (padrão 512). */
   searchTolerance?: number;
 }
 
 function clampRatio(ratio: number): number {
   if (!Number.isFinite(ratio) || ratio <= 0) return 1;
-  return Math.min(MAX_DURATION_RATIO, Math.max(MIN_DURATION_RATIO, ratio));
+  // Literais (não as constantes) para a função poder ser serializada
+  // para o worker de transformação sem depender de nomes do módulo.
+  return Math.min(2, Math.max(0.5, ratio));
 }
 
 function hannWindow(size: number): Float32Array {
@@ -84,11 +86,11 @@ function* stretchFrames(
   );
   const synthesisHop = Math.max(
     64,
-    Math.min(options.synthesisHop ?? Math.floor(windowSize / 2), windowSize - 1)
+    Math.min(options.synthesisHop ?? 512, windowSize - 1)
   );
   const tolerance = Math.max(
     0,
-    Math.min(options.searchTolerance ?? Math.floor(windowSize / 8), windowSize)
+    Math.min(options.searchTolerance ?? 512, windowSize)
   );
   const overlap = windowSize - synthesisHop;
   const window = hannWindow(windowSize);
@@ -113,7 +115,7 @@ function* stretchFrames(
 
   // Trecho de correlação: parte da sobreposição basta para alinhar a fase
   // e mantém o custo baixo mesmo em faixas longas.
-  const corrLength = Math.min(overlap, 64);
+  const corrLength = Math.min(overlap, 384);
   // Energia da entrada por soma prefixada: a busca avalia só o produto
   // escalar, sem recalcular energias a cada candidato (faixas longas).
   const monoEnergy = new Float64Array(tolerance > 0 ? inputLength + 1 : 0);
@@ -136,9 +138,16 @@ function* stretchFrames(
       const refStart = outPos;
       const refLength = Math.min(corrLength, outputLength - refStart);
       if (refLength > 16) {
+        // Referência = sinal já sintetizado na sobreposição, normalizado
+        // pela soma das janelas. Comparar com o monoOut cru (ponderado
+        // pela janela) desalinhava a fase dos graves e o fundamental do
+        // baixo sumia — o tom percebido mudava ao mexer só no BPM.
+        const ref = new Float32Array(refLength);
         let energyRef = 0;
         for (let i = 0; i < refLength; i++) {
-          const b = monoOut[refStart + i];
+          const sum = windowSum[refStart + i];
+          const b = sum > 1e-4 ? monoOut[refStart + i] / sum : 0;
+          ref[i] = b;
           energyRef += b * b;
         }
         if (energyRef > 1e-12) {
@@ -149,7 +158,7 @@ function* stretchFrames(
             if (start < 0 || start + refLength > inputLength) return -Infinity;
             let dot = 0;
             for (let i = 0; i < refLength; i++) {
-              dot += mono[start + i] * monoOut[refStart + i];
+              dot += mono[start + i] * ref[i];
             }
             const energyIn =
               monoEnergy[start + refLength] - monoEnergy[start];
@@ -159,9 +168,9 @@ function* stretchFrames(
           // Busca em estágios: grossa, média e fina. Alinha a fase com
           // uma fração do custo de varrer amostra a amostra.
           const stages: { range: number; step: number }[] = [
-            { range: tolerance, step: 32 },
-            { range: 32, step: 8 },
-            { range: 8, step: 2 },
+            { range: tolerance, step: 16 },
+            { range: 16, step: 4 },
+            { range: 4, step: 1 },
           ];
           let center = 0;
           for (const stage of stages) {
@@ -285,6 +294,46 @@ export async function timeStretchChannelsAsync(
   return step.value as Float32Array[];
 }
 
+/* ---------- Worker de transformação (paralelo por faixa) ----------
+   O código do worker é montado a partir das próprias funções deste
+   módulo (toString), então não existe uma segunda implementação para
+   divergir. As funções usadas são autossuficientes (literais em vez de
+   constantes do módulo). Se o worker não puder ser criado (arquivo
+   único, navegador antigo), quem chama cai para a thread principal. */
+export function transformWorkerSource(): string {
+  return [
+    sanitize.toString(),
+    hannWindow.toString(),
+    clampRatio.toString(),
+    clampSemitones.toString(),
+    pitchFactorFor.toString(),
+    resampleChannel.toString(),
+    stretchFrames.toString(),
+    timeStretchChannels.toString(),
+    transformChannels.toString(),
+    // No build minificado o nome da função muda; o alias garante que o
+    // onmessage abaixo encontre transformChannels em qualquer build.
+    `var transformChannels = ${transformChannels.name};`,
+    `self.onmessage = function (event) {
+      var data = event.data;
+      try {
+        var channels = data.buffers.map(function (b) { return new Float32Array(b); });
+        var out = transformChannels(channels, {
+          durationRatio: data.durationRatio,
+          semitones: data.semitones,
+        });
+        var buffers = out.map(function (ch) { return ch.buffer; });
+        self.postMessage({ id: data.id, buffers: buffers }, buffers);
+      } catch (error) {
+        self.postMessage({
+          id: data.id,
+          error: String((error && error.message) || error),
+        });
+      }
+    };`,
+  ].join("\n");
+}
+
 /* ---------- Alteração de tom (pitch shift) ----------
    Reamostrar por um fator p muda o tom (frequência × p) e a duração
    (÷ p), como acelerar uma fita. Para mudar SÓ o tom, compensamos a
@@ -300,7 +349,8 @@ export const MAX_SEMITONES = 12;
 
 export function clampSemitones(semitones: number): number {
   if (!Number.isFinite(semitones)) return 0;
-  return Math.min(MAX_SEMITONES, Math.max(MIN_SEMITONES, Math.round(semitones)));
+  // Literais pelo mesmo motivo de clampRatio (serialização p/ worker).
+  return Math.min(12, Math.max(-12, Math.round(semitones)));
 }
 
 /** Fator de frequência de um deslocamento em semitons (12 = oitava = ×2). */

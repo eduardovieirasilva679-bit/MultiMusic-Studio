@@ -1,6 +1,6 @@
 # MultiMusic Studio
 
-Mixer multitrack de arquivos WAV que roda direto no navegador (celular, iPad/tablet e computador), com **introdução, menu principal** e interface compacta de **mesa de som digital**: canais lado a lado com fader vertical, pan, mute/solo e medidor de LEDs, navegação por abas e temas de cores no estilo de mesas digitais (azul, laranja, amarelo e verde). Importe até 18 faixas e use marcadores de seção (intro, verso, refrão...), detecção automática de seções, repetição A/B, mudança de BPM com metrônomo e clique sincronizado para ensaiar trechos — sem rolagem de página.
+Mixer multitrack de arquivos de áudio (WAV, MP3, M4A, OGG e outros) que roda direto no navegador (celular, iPad/tablet e computador), com **introdução, menu principal** e interface compacta de **mesa de som digital**: canais lado a lado com fader vertical, pan, mute/solo e medidor de LEDs, navegação por abas e temas de cores no estilo de mesas digitais (azul, laranja, amarelo e verde). Importe até 18 faixas e use marcadores de seção (intro, verso, refrão...), detecção automática de seções, repetição A/B, mudança de BPM com metrônomo e clique sincronizado para ensaiar trechos — sem rolagem de página.
 
 Feito com React 18 + TypeScript (Create React App / react-scripts 5) e Web Audio API. Sem backend: nenhum áudio sai do seu dispositivo.
 
@@ -25,13 +25,14 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 
 ## O que funciona
 
-- Importação de até 18 arquivos `.wav`, com validação na hora: arquivo corrompido, vazio, de outro formato ou acima do limite é recusado com o motivo, sem derrubar os válidos.
+- Importação de até 18 arquivos de áudio — **WAV, MP3, M4A/AAC, OGG, FLAC e o áudio de MP4/MOV** (e outros que o navegador decodifique) — no mixer e na biblioteca do Modo ao vivo, com validação por decodificação real: arquivo corrompido, vazio, renomeado, de formato não aceito ou acima do limite é recusado com o motivo, sem derrubar os válidos. O suporte a cada formato depende do navegador/aparelho; formato comprimido mantém a qualidade do arquivo original e, decodificado, ocupa a mesma memória que um WAV da mesma duração.
+- **Exportar/salvar no aparelho** (aba PROJETO): baixa a mixagem do jeito que você ouve (volume, pan, mute/solo, master, BPM/tom aplicados e repetições programadas finitas) ou cada faixa separada, com nome editável e formato à escolha — **WAV sempre** (codificado pelo app) e **MP3/M4A/OGG/WEBM somente quando o navegador consegue gerá-los de verdade** (MediaRecorder; o que o aparelho não gera aparece desabilitado com o motivo). Comprimido é gerado em tempo real a ~192 kbps.
 - Reprodução com tocar / pausar / retomar da posição / parar, linha do tempo com busca (arrastar e soltar) e marcadores clicáveis.
 - Volume, pan, mute e solo por faixa — tudo ao vivo durante a reprodução, inclusive no trecho depois do ponto B.
 - Repetição A/B: trecho, quantidade de repetições adicionais (ou infinito), repetir só faixas selecionadas e continuar depois do B ou parar no B. Configurações inválidas são explicadas na tela.
 - Waveform e meters reais (picos do áudio decodificado e nível via `AnalyserNode`).
 - **Detecção automática de seções**: botão na linha do tempo analisa a energia e as faixas ativas e sugere marcadores de intro/verso/pré-refrão/refrão/ponte/final. É uma estimativa editável, não uma certeza — confira e ajuste.
-- **Tempo/Tom e metrônomo**: BPM original e alvo (fader horizontal realista estilo mesa, igual ao fader de volume girado, com escala 30–300 e duplo toque para voltar ao original; botões −5/−1/+1/+5/÷2/×2 e tap tempo) e tom em semitons (−12 a +12). **As alterações só entram no som quando os quadrados “Ativar alteração de BPM” e “Ativar alteração de tom” estão marcados** (padrão: desmarcados; mexer nos controles só prepara o valor). Com o quadrado marcado, mudar o BPM **preserva o tom** e mudar o tom **preserva o andamento** (time-stretch WSOLA + reamostragem, gerado em segundo plano com aviso “ajustando…”); BPM e tom são independentes e combináveis. Compasso de 1/4 a 16/4, subdivisões do clique (1–4 por tempo), clique sincronizado acompanhando o BPM que está valendo para as faixas, e metrônomo independente no BPM alvo. O transporte mostra o BPM que está valendo (e “Tom +N” quando ativo). Preferências salvas neste dispositivo.
+- **Tempo/Tom e metrônomo**: BPM original e alvo (fader horizontal realista estilo mesa, igual ao fader de volume girado, com escala 30–300 e duplo toque para voltar ao original; botões −5/−1/+1/+5/÷2/×2 e tap tempo) e tom em semitons (−12 a +12). **As alterações só entram no som quando os quadrados “Ativar alteração de BPM” e “Ativar alteração de tom” estão marcados** (padrão: desmarcados; mexer nos controles só prepara o valor). Com o quadrado marcado, mudar o BPM **preserva o tom** e mudar o tom **preserva o andamento** (time-stretch WSOLA + reamostragem, gerado em segundo plano com aviso “ajustando…”); BPM e tom são independentes e combináveis. Compasso de 1/4 a 16/4, subdivisões do clique (1–4 por tempo), clique sincronizado acompanhando o BPM que está valendo para as faixas, e metrônomo independente no BPM alvo. O transporte mostra sempre o BPM e o tom que estão valendo (ex.: “170 BPM · Tom 0”). Os valores preparados ficam salvos neste dispositivo, mas os quadrados sempre começam desmarcados ao abrir o app — nada interfere sem um clique novo. A geração do ajuste roda em paralelo por faixa (workers, com fallback) e o primeiro som ouvido já é o ajuste com qualidade; enquanto gera, o som anterior continua e o diagnóstico mostra a porcentagem.
 - **Introdução e menu principal**: o app abre numa capa em tela cheia no tema escolhido, com animação de equalizador e um único botão, “TOQUE PARA ENTRAR”, que entra com som curto de abertura. O menu principal tem **Novo projeto**, **Projetos salvos**, **Criar faixa**, **Conhecer MultiMusic Pro** e **Configurações**; com faixas carregadas, também aparece **Continuar projeto atual**. Da mesa, o botão MENU no cabeçalho volta ao menu sem apagar as faixas (pausando a reprodução).
 - **Interface de mesa digital compacta, sem rolagem de página**: cabeçalho enxuto (projeto, configurações, importar), abas **MIXER | LINHA DO TEMPO | TEMPO/TOM | PROJETO** (trocar de aba não interrompe a reprodução) e transporte fixo embaixo com play/pause/stop, posição, BPM/compasso e master. Rolagem só dentro do painel ou do banco de canais.
 - **Mixer como mesa**: cada faixa é um canal vertical (channel strip) com etiqueta colorida e nome editável, pan arrastável (duplo toque centraliza), botões MUTE/SOLO/RPT que acendem, medidor de LEDs vertical, fader vertical igual ao cap de mesa da referência — botão alto grafite com cintura côncava, ranhuras fortes e linha central branca, slot preto e escala em dB densa com tracinhos dos dois lados (duplo toque volta a 0 dB, setas do teclado funcionam) e canal MASTER destacado fixo à direita, um pouco menor e mais estreito que os canais (faixa e cap de fader menores, mesmo desenho realista; caps estreitos: canais 38px e master 30px de largura no retrato, alturas 84px/72px). No celular os canais rolam na horizontal; no iPad/desktop cabem mais canais de uma vez.
@@ -42,10 +43,10 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 
 ## Limitações conhecidas (honestas)
 
-- **Salvar projeto guarda só o nome**, no `localStorage` deste navegador/dispositivo. Os arquivos WAV, mixagem, marcadores e repetição **não** são salvos — ao abrir um projeto, importe as faixas de novo.
+- **Salvar projeto guarda só o nome**, no `localStorage` deste navegador/dispositivo. Os arquivos de áudio, mixagem, marcadores e repetição **não** são salvos — ao abrir um projeto, importe as faixas de novo.
 - **Gravação de faixas ainda não existe** (a opção em Criar faixa é um aviso de “em desenvolvimento”) e **não há versão Pro** para comprar ou assinar; a tela do Pro só apresenta recursos planejados, sem preço.
-- Só arquivos WAV. MP3/OGG/M4A são recusados na importação.
-- As faixas são decodificadas inteiras na memória: 18 WAVs longos podem pesar em celulares fracos; o app mostra a memória estimada e avisa quando o projeto fica pesado.
+- Importação/exportação de formatos comprimidos dependem do navegador/aparelho: o que ele não decodifica é recusado com o motivo, e o que ele não gera aparece desabilitado na exportação (WAV sempre funciona). Exportar comprimido leva o tempo da música (tempo real) e o plano de repetições em infinito precisa virar finito para exportar.
+- As faixas são decodificadas inteiras na memória: 18 faixas longas (de qualquer formato) podem pesar em celulares fracos; o app mostra a memória estimada e avisa quando o projeto fica pesado.
 - Pausar/retomar ou buscar posição dentro de uma repetição A/B reinicia a contagem de repetições a partir dali.
 - Trocar de app/aba no celular pode pausar o áudio (comportamento do sistema/navegador).
 - Mudar a configuração de repetição ou de tempo durante a reprodução reinicia o play da posição atual (com aviso na tela).
@@ -168,7 +169,7 @@ Projetos salvos, Criar faixa, Conhecer MultiMusic Pro e Configurações).
   faixas longas pesam — o limite prático é a memória do aparelho.
 - Os WAV não são salvos: a setlist guarda só os nomes das músicas e
   dos arquivos; ao reabrir, reimporte os WAV de cada música
-  (botão REIMPORTAR WAV). Ajustes de mixer e marcadores de cada música
+  (botão REIMPORTAR ÁUDIO). Ajustes de mixer e marcadores de cada música
   são lembrados durante a sessão ao trocar de música.
 
 Selo: “Versão 2026.12.25 · repetições e modo ao vivo”.
@@ -184,7 +185,7 @@ Selo: “Versão 2026.12.25 · repetições e modo ao vivo”.
 - Só aparecem as músicas já salvas no programa: a biblioteca persiste
   no aparelho (`multimusic-setlist`) e reaparece ao reabrir. Os WAV
   continuam não salvos — cada música mostra “Pronta para tocar” ou
-  “Salva no programa · precisa reimportar os WAV”, com REIMPORTAR WAV.
+  “Salva no programa · precisa reimportar os áudios”, com REIMPORTAR ÁUDIO.
 - A biblioteca já é a **Sequência do show**: número da posição em cada
   música, subir/descer (↑ ↓) bem visíveis, ordem salva no aparelho e
   respeitada no avanço automático.
@@ -242,3 +243,42 @@ Selo: “Versão 2026.12.25 · rotação e varredura completa”.
 Limitação honesta: varredura local com faixas sintéticas curtas;
 a confirmação final é girar celular e iPad reais nas telas
 principais (mixer tocando, TEMPO/TOM, palco do ao vivo).
+
+## BPM e tom independentes de verdade (2026-12-25)
+
+Relato no aparelho, depois da correção anterior: “quando usamos a
+velocidade ele está subindo de tom e não está acelerando” (referência
+de comportamento: Music Speed Changer — velocidade só muda o
+andamento, tom só muda a altura, audível na hora).
+
+Causa provada com material musical (baixo/acordes/voz/percussão): a
+“prévia rápida” WSOLA (janela 4096, salto 2048, busca de similaridade
+±128 amostras, correlação de 64 amostras contra a referência crua)
+apagava o fundamental dos graves — nota de 55 Hz caía de magnitude
+0,400 para 0,026 e 82,4 Hz para 0,010 ao mudar só o BPM 120→170; a
+nota do baixo sumia e o tom percebido mudava junto. A senoide de
+220 Hz dos testes anteriores não revelava isso. Como a prévia era o
+que tocava por mais tempo com faixas longas, era esse o som ouvido.
+Agravante: os quadrados voltavam marcados da sessão anterior — tom
+ligado com semitons ≠ 0 sem a pessoa perceber fazia o BPM parecer
+acoplado.
+
+Correção: prévia removida (estágio único com qualidade); núcleo WSOLA
+com janela 2048, salto 512, busca ±512, correlação de 384 amostras
+contra a referência normalizada pela soma das janelas e busca fina
+até 1 amostra — fundamental preservado (0,400 em 55/82,4/110 Hz, só
+BPM e só tom); faixas transformadas em paralelo em workers (fallback
+para a thread principal); quadrados sempre desmarcados ao abrir;
+transporte mostrando sempre BPM e tom valendo.
+
+Prova no caminho completo do app (Chrome local, 6 faixas estéreo de
+60 s nomeadas teclado/baixo/bateria/voz/violão/guitarra, play ligado,
+medindo o buffer que realmente toca): original 60,00 s com
+fundamental do baixo em 82,4 Hz (mag 0,28); só BPM 120→170 → buffer
+42,35 s, fundamental intacto em 82,4 Hz (0,28), playbackRate 1;
+só tom +5 → buffer 60,00 s, fundamental em 110 Hz (0,28). Com plano
+de repetições ativo (A/B 0–10 s, 3x), as fontes agendadas usam o
+buffer de 42,4 s com playbackRate 1. Selo: “Versão 2026.12.25 · BPM e
+tom independentes de verdade”. Limite honesto: com muitas faixas
+longas o ajuste leva alguns segundos (som anterior continua,
+diagnóstico mostra %); a confirmação final é no aparelho.

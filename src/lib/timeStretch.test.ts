@@ -172,8 +172,8 @@ describe("transformação combinada andamento + tom", () => {
 });
 
 import {
-  PREVIEW_TRANSFORM_OPTIONS,
   transformChannels as transformForMeasure,
+  transformWorkerSource,
 } from "./timeStretch";
 
 /** Cliques isolados a cada 0,5 s (120 BPM) para medir o ritmo. */
@@ -276,9 +276,9 @@ describe("BPM e tom desacoplados — medição nos quatro estados", () => {
       interval: 0.5 * (120 / 170),
     },
   ];
+  // Estágio único: o primeiro som ouvido já é o ajuste com qualidade.
   for (const stage of [
-    { name: "prévia rápida (primeiro som ouvido)", options: PREVIEW_TRANSFORM_OPTIONS },
-    { name: "qualidade WSOLA (buffer final)", options: {} },
+    { name: "qualidade WSOLA (único som ouvido)", options: {} },
   ]) {
     for (const c of cases) {
       it(`${stage.name}: ${c.name}`, () => {
@@ -304,4 +304,103 @@ describe("BPM e tom desacoplados — medição nos quatro estados", () => {
       });
     }
   }
+});
+
+/** Nota grave com harmônicos, como um baixo sustentado. */
+function bassNote(freq: number, seconds: number): Float32Array {
+  const out = new Float32Array(Math.round(SAMPLE_RATE * seconds));
+  const harmonics = [1, 0.5, 0.25, 0.12];
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SAMPLE_RATE;
+    let s = 0;
+    harmonics.forEach((amp, h) => {
+      s += amp * Math.sin(2 * Math.PI * freq * (h + 1) * t);
+    });
+    out[i] = s * 0.4;
+  }
+  return out;
+}
+
+/** Magnitude numa frequência exata (Goertzel, trecho central de 4 s). */
+function magnitudeAt(samples: Float32Array, freq: number): number {
+  const start = Math.floor(samples.length / 2) - 2 * SAMPLE_RATE;
+  const len = 4 * SAMPLE_RATE;
+  let re = 0;
+  let im = 0;
+  for (let i = 0; i < len; i++) {
+    const a = (2 * Math.PI * freq * i) / SAMPLE_RATE;
+    re += samples[start + i] * Math.cos(a);
+    im -= samples[start + i] * Math.sin(a);
+  }
+  return (Math.hypot(re, im) / len) * 2;
+}
+
+describe("fundamental do grave não some (defeito relatado no aparelho)", () => {
+  // A antiga prévia rápida apagava o fundamental: 55 Hz caía de 0,400
+  // para 0,026 ao mudar só o BPM, e o tom percebido mudava junto.
+  for (const freq of [55, 82.4, 110]) {
+    it(`só BPM 120→170 preserva o fundamental de ${freq} Hz`, () => {
+      const input = bassNote(freq, 12);
+      const out = transformForMeasure([input], {
+        durationRatio: 120 / 170,
+        semitones: 0,
+      })[0];
+      expect(magnitudeAt(out, freq)).toBeGreaterThan(0.32);
+      expect(magnitudeAt(out, freq * 2)).toBeGreaterThan(0.14);
+    });
+    it(`só BPM 120→85 preserva o fundamental de ${freq} Hz`, () => {
+      const input = bassNote(freq, 12);
+      const out = transformForMeasure([input], {
+        durationRatio: 120 / 85,
+        semitones: 0,
+      })[0];
+      expect(magnitudeAt(out, freq)).toBeGreaterThan(0.32);
+    });
+    it(`só tom +5 move o fundamental de ${freq} Hz sem apagar`, () => {
+      const input = bassNote(freq, 12);
+      const out = transformForMeasure([input], {
+        durationRatio: 1,
+        semitones: 5,
+      })[0];
+      const target = freq * pitchFactorFor(5);
+      expect(magnitudeAt(out, target)).toBeGreaterThan(0.32);
+      expect(out.length).toBe(input.length);
+    });
+  }
+});
+
+describe("fonte do worker de transformação", () => {
+  it("executa e transforma igual à thread principal", () => {
+    const source = transformWorkerSource();
+    const messages: { buffers?: ArrayBuffer[]; error?: string }[] = [];
+    const self: {
+      onmessage: ((event: { data: unknown }) => void) | null;
+      postMessage: (msg: { buffers?: ArrayBuffer[]; error?: string }) => void;
+    } = {
+      onmessage: null,
+      postMessage: (msg) => messages.push(msg),
+    };
+    // eslint-disable-next-line no-new-func
+    new Function("self", source)(self);
+    expect(typeof self.onmessage).toBe("function");
+    const input = bassNote(82.4, 12);
+    const copy = Float32Array.from(input);
+    self.onmessage!({
+      data: {
+        id: "t1",
+        buffers: [copy.buffer],
+        durationRatio: 120 / 170,
+        semitones: 0,
+      },
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0].error).toBeUndefined();
+    const out = new Float32Array(messages[0].buffers![0]);
+    const expected = transformForMeasure([input], {
+      durationRatio: 120 / 170,
+      semitones: 0,
+    })[0];
+    expect(out.length).toBe(expected.length);
+    expect(magnitudeAt(out, 82.4)).toBeGreaterThan(0.3);
+  });
 });

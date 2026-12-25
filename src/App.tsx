@@ -20,8 +20,8 @@ import {
 import { detectSections } from "./lib/sectionDetection";
 import {
   clampSemitones,
-  PREVIEW_TRANSFORM_OPTIONS,
   transformChannelsAsync,
+  transformWorkerSource,
 } from "./lib/timeStretch";
 import {
   dbToFaderPosition,
@@ -69,6 +69,22 @@ import {
 } from "./lib/setlist";
 import type { LiveTransition } from "./lib/setlist";
 import { coverSearchUrl, parseCoverResults } from "./lib/coverSearch";
+import {
+  EXPORT_FORMATS,
+  encodeWav,
+  estimatedExportBytes,
+  exportFileName,
+  exportFormatById,
+  supportedExportMime,
+} from "./lib/exportAudio";
+import type { ExportFormat, ExportFormatId } from "./lib/exportAudio";
+import {
+  AUDIO_FILE_ACCEPT,
+  isSupportedAudioFileName,
+  trackBaseName,
+  undecodableMessage,
+  unsupportedFormatMessage,
+} from "./lib/audioFormats";
 import type { CoverOption } from "./lib/coverSearch";
 
 type Track = {
@@ -135,7 +151,7 @@ type Playback = {
   rate: number;
   /** Chave da transformação (andamento+tom) usada nesta reprodução. */
   transformKey: string;
-  /** false = tocando a prévia rápida desacoplada, qualidade ainda gerando. */
+  /** true = buffer com qualidade (único estágio que existe). */
   transformQuality: boolean;
   originalBpm: number;
   beatsPerBar: number;
@@ -194,7 +210,7 @@ type FontSizeId = "pequena" | "normal" | "grande" | "muito-grande";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
 type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa" | "aovivo";
 
-/** Música da setlist: conjunto de faixas WAV, como um projeto. */
+/** Música da setlist: conjunto de faixas de áudio, como um projeto. */
 type LiveSong = {
   id: string;
   name: string;
@@ -203,7 +219,7 @@ type LiveSong = {
   fileNames: string[];
   duration: number | null;
   memoryBytes: number | null;
-  /** Estrutura restaurada sem os WAV: precisa reimportar. */
+  /** Estrutura restaurada sem os áudios: precisa reimportar. */
   needsImport: boolean;
   /** URL da capa (automática pelo nome ou escolhida pela pessoa). */
   coverUrl: string | null;
@@ -861,8 +877,13 @@ function readTempoSettings(): TempoSettings {
     return {
       originalBpm: clampBpm(num(parsed.originalBpm, DEFAULT_TEMPO.originalBpm)),
       targetBpm: clampBpm(num(parsed.targetBpm, DEFAULT_TEMPO.targetBpm)),
-      bpmChangeEnabled: parsed.bpmChangeEnabled === true,
-      pitchChangeEnabled: parsed.pitchChangeEnabled === true,
+      // Os quadrados NÃO voltam marcados de uma sessão anterior: se o
+      // tom ficasse ligado com semitons != 0 sem a pessoa perceber,
+      // mexer no BPM manteria o tom alterado e pareceria acoplamento.
+      // Os valores preparados voltam; a ativação é sempre um clique
+      // novo nesta sessão.
+      bpmChangeEnabled: false,
+      pitchChangeEnabled: false,
       semitones: clampSemitones(num(parsed.semitones, 0)),
       beatsPerBar: Math.min(16, Math.max(1, Math.floor(num(parsed.beatsPerBar, 4)))),
       subdivision: Math.min(4, Math.max(1, Math.floor(num(parsed.subdivision, 1)))),
@@ -927,6 +948,9 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
   const [paused, setPaused] = useState(false);
   const [volumeMaster, setVolumeMaster] = useState(1);
+  const [exportFormatId, setExportFormatId] = useState<ExportFormatId>("wav");
+  const [exportName, setExportName] = useState("");
+  const [exporting, setExporting] = useState<string | null>(null);
   const [masterMeter, setMasterMeter] = useState(0);
   const [trackMeters, setTrackMeters] = useState<Record<string, number>>({});
   const [markers, setMarkers] = useState<Marker[]>([]);
@@ -1009,7 +1033,6 @@ export default function App() {
     total: number;
     percent: number;
     waiting: boolean;
-    stage: "preview" | "quality";
   } | null>(null);
   // Transformação que está REALMENTE aplicada ao som (buffers prontos).
   // Enquanto a nova gera, o transporte continua mostrando esta.
@@ -1431,7 +1454,7 @@ export default function App() {
   };
 
   // Persiste só a estrutura da setlist (nomes das músicas e dos
-  // arquivos) e a transição. Os WAV não são salvos: ao reabrir, cada
+  // arquivos) e a transição. Os áudios não são salvos: ao reabrir, cada
   // música pede para reimportar os arquivos dela.
   useEffect(() => {
     try {
@@ -2191,19 +2214,19 @@ export default function App() {
         return;
       }
 
-      const wavFiles = all.filter((f) => f.name.toLowerCase().endsWith(".wav"));
+      const audioFiles = all.filter((f) => isSupportedAudioFileName(f.name));
       all
-        .filter((f) => !f.name.toLowerCase().endsWith(".wav"))
-        .forEach((f) => report.push(`“${f.name}” recusado: não é um arquivo .wav.`));
-      const toImport = wavFiles.slice(0, available);
-      wavFiles
+        .filter((f) => !isSupportedAudioFileName(f.name))
+        .forEach((f) => report.push(unsupportedFormatMessage(f.name)));
+      const toImport = audioFiles.slice(0, available);
+      audioFiles
         .slice(available)
         .forEach((f) =>
           report.push(`“${f.name}” não importado: limite de ${MAX_TRACKS} faixas.`)
         );
       if (toImport.length === 0) {
         setImportReport(report);
-        showStatus("error", "Nenhum arquivo WAV válido foi selecionado. Veja os motivos no painel de importação.");
+        showStatus("error", "Nenhum arquivo de áudio válido foi selecionado. Veja os motivos no painel de importação.");
         return;
       }
 
@@ -2235,7 +2258,7 @@ export default function App() {
             report.push(`“${file.name}” recusado: duração zero.`);
             continue;
           }
-          const baseName = file.name.replace(/\.[^/.]+$/, "") || "Faixa";
+          const baseName = trackBaseName(file.name);
           let name = baseName;
           let suffix = 2;
           while (usedNames.has(name.toLowerCase())) {
@@ -2270,9 +2293,7 @@ export default function App() {
           buffers.current.set(track.id, buffer);
           newTracks.push(track);
         } catch {
-          report.push(
-            `“${file.name}” recusado: não foi possível decodificar (arquivo corrompido ou formato interno não suportado pelo navegador).`
-          );
+          report.push(undecodableMessage(file.name));
         }
       }
 
@@ -2336,9 +2357,9 @@ export default function App() {
   };
 
   /* ---------- Modo ao vivo / setlist ----------
-     Cada música é um conjunto de faixas WAV, como um projeto. Só a
+     Cada música é um conjunto de faixas de áudio, como um projeto. Só a
      música atual fica decodificada (e a próxima pré-carregada, se a
-     memória permitir); a anterior é liberada ao avançar. Os WAV não
+     memória permitir); a anterior é liberada ao avançar. Os áudios não
      são salvos no aparelho: persiste só a estrutura da setlist. */
 
   const saveCurrentSongSettings = () => {
@@ -2371,7 +2392,7 @@ export default function App() {
     const report: string[] = [];
     const usedNames = new Set<string>();
     for (const file of song.files.slice(0, MAX_TRACKS)) {
-      const baseName = file.name.replace(/\.[^/.]+$/, "") || "Faixa";
+      const baseName = trackBaseName(file.name);
       try {
         let entry = cached?.get(baseName.toLowerCase());
         if (!entry) {
@@ -2421,9 +2442,7 @@ export default function App() {
         newBuffers.set(track.id, entry.buffer);
         newTracks.push(track);
       } catch {
-        report.push(
-          `“${file.name}” recusado: não foi possível decodificar o WAV.`
-        );
+        report.push(undecodableMessage(file.name));
       }
     }
     return { tracks: newTracks, buffers: newBuffers, report };
@@ -2467,7 +2486,7 @@ export default function App() {
         }
       >();
       for (const file of next.files.slice(0, MAX_TRACKS)) {
-        const baseName = file.name.replace(/\.[^/.]+$/, "") || "Faixa";
+        const baseName = trackBaseName(file.name);
         const data = await file.arrayBuffer();
         const buffer = await context.decodeAudioData(data.slice(0));
         const channels = Array.from(
@@ -2505,7 +2524,7 @@ export default function App() {
     if (song.needsImport || song.files.length === 0) {
       showStatus(
         "error",
-        `A música “${song.name}” precisa reimportar os arquivos WAV dela (${song.fileNames.join(", ") || "sem arquivos salvos"}). Toque em REIMPORTAR na biblioteca.`
+        `A música “${song.name}” precisa reimportar os arquivos de áudio dela (${song.fileNames.join(", ") || "sem arquivos salvos"}). Toque em REIMPORTAR na biblioteca.`
       );
       return false;
     }
@@ -2614,7 +2633,7 @@ export default function App() {
     );
   };
 
-  /** Valida os WAV de uma música e mede duração/memória, sem reter buffers. */
+  /** Valida os áudios de uma música e mede duração/memória, sem reter buffers. */
   const measureSongFiles = async (files: File[]) => {
     const context = getAudioContext();
     const valid: File[] = [];
@@ -2622,8 +2641,12 @@ export default function App() {
     let duration = 0;
     let memory = 0;
     for (const file of files.slice(0, MAX_TRACKS)) {
-      if (!file.name.toLowerCase().endsWith(".wav")) {
-        report.push(`“${file.name}” recusado: não é um arquivo .wav.`);
+      if (!isSupportedAudioFileName(file.name)) {
+        report.push(unsupportedFormatMessage(file.name));
+        continue;
+      }
+      if (file.size === 0) {
+        report.push(`“${file.name}” recusado: arquivo vazio.`);
         continue;
       }
       try {
@@ -2634,7 +2657,7 @@ export default function App() {
         duration = Math.max(duration, buffer.duration);
         memory += decodedMemoryBytes(buffer.length, buffer.numberOfChannels);
       } catch {
-        report.push(`“${file.name}” recusado: WAV inválido ou corrompido.`);
+        report.push(undecodableMessage(file.name));
       }
     }
     if (files.length > MAX_TRACKS) {
@@ -2666,7 +2689,7 @@ export default function App() {
       if (measured.valid.length === 0) {
         showStatus(
           "error",
-          `Nenhum WAV válido selecionado. ${measured.report.join(" ")}`
+          `Nenhum áudio válido selecionado. ${measured.report.join(" ")}`
         );
         return;
       }
@@ -2714,8 +2737,301 @@ export default function App() {
     }
   };
 
-  // Pronto para ouvir = prévia rápida desacoplada OU qualidade, nas duas
-  // o efeito já é só BPM ou só tom. Nunca existe caminho acoplado.
+
+  /* ---------- Exportar mixagem / faixas ----------
+     Renderiza offline exatamente o que a pessoa ouve: volume, pan,
+     mute/solo, master, BPM/tom aplicados (buffers transformados) e o
+     plano de repetições finito. WAV é codificado pelo app; formato
+     comprimido só entra se o MediaRecorder do aparelho gerar de
+     verdade aquele mimeType (gravado em tempo real a ~192 kbps). */
+
+  const exportMimeFor = (format: ExportFormat): string | null =>
+    supportedExportMime(
+      format,
+      (mime) =>
+        typeof MediaRecorder !== "undefined" &&
+        MediaRecorder.isTypeSupported(mime)
+    );
+
+  const downloadBlob = (blob: Blob, fileName: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  /** Duração musical exportada (com repetições), ou null se infinito. */
+  const exportMusicalDuration = (): number | null => {
+    if (!repeatEnabled) return duration;
+    if (hasInfiniteBlock) return null;
+    return buildRepeatProgram(0, duration, orderedBlocks, repeatFinish)
+      .totalElapsed;
+  };
+
+  const renderExportBuffer = async (
+    onlyTrackId: string | null,
+    onProgress: (label: string) => void
+  ): Promise<AudioBuffer> => {
+    const musical = exportMusicalDuration();
+    if (musical === null) {
+      throw new Error(
+        "O plano de repetições está em infinito: para exportar, troque o último bloco para uma quantidade finita (1x a 10x) na aba LINHA DO TEMPO."
+      );
+    }
+    if (needsTransform && !isTransformReady()) {
+      throw new Error(
+        "O ajuste de BPM/tom ainda está sendo calculado. Espere o diagnóstico mostrar APLICADO e exporte de novo."
+      );
+    }
+    const rate = playbackRate;
+    const sampleRate = getAudioContext().sampleRate;
+    const seconds = Math.max(0.1, musical / rate);
+    const offline = new OfflineAudioContext(
+      2,
+      Math.ceil(seconds * sampleRate),
+      sampleRate
+    );
+    const master = offline.createGain();
+    master.gain.value = onlyTrackId ? 1 : volumeMaster;
+    master.connect(offline.destination);
+    const program = repeatEnabled
+      ? buildRepeatProgram(0, duration, orderedBlocks, repeatFinish)
+      : null;
+    const plan: PlaybackPlan | null = program
+      ? {
+          program,
+          finish: repeatFinish,
+          trackKeys: Object.fromEntries(
+            tracks.map((t) => [t.id, t.sourceName.toLowerCase()])
+          ),
+          trackNames: Object.fromEntries(tracks.map((t) => [t.id, t.name])),
+          applies: {},
+        }
+      : null;
+    const hasSolo = tracks.some((t) => t.solo && !t.mute);
+    tracks
+      .filter((t) => !onlyTrackId || t.id === onlyTrackId)
+      .forEach((track) => {
+        const originalBuffer = buffers.current.get(track.id);
+        if (!originalBuffer) return;
+        const buffer = needsTransform
+          ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
+          : originalBuffer;
+        const planGain = offline.createGain();
+        const gain = offline.createGain();
+        const pan = offline.createStereoPanner();
+        const audible =
+          onlyTrackId !== null || (!track.mute && (!hasSolo || track.solo));
+        gain.gain.value = audible ? track.volume : 0;
+        pan.pan.value = track.pan;
+        planGain.connect(gain);
+        gain.connect(pan);
+        pan.connect(master);
+        const executed = program?.executedBlocks ?? [];
+        const appliesBlocks = executed.map(
+          (block) =>
+            (!repeatSelectedOnly || track.repeat) &&
+            block.region.end <= track.duration
+        );
+        if (plan && program) {
+          plan.applies[track.id] = appliesBlocks;
+          planGain.gain.value = planGainValue(
+            plan,
+            track.id,
+            programPhaseAtElapsed(program, 0)
+          );
+          program.segments.forEach((seg) => {
+            if (seg.elapsedStart <= 0) return;
+            const phase =
+              seg.blockIndex === null || seg.pass === null
+                ? null
+                : {
+                    blockIndex: seg.blockIndex,
+                    pass: seg.pass,
+                    patternIndex: seg.patternIndex,
+                  };
+            const at = seg.elapsedStart / rate;
+            const value = planGainValue(plan, track.id, phase);
+            planGain.gain.setValueAtTime(
+              planGainValue(
+                plan,
+                track.id,
+                programPhaseAtElapsed(program, Math.max(0, seg.elapsedStart - 0.001))
+              ),
+              Math.max(0, at - 0.02)
+            );
+            planGain.gain.linearRampToValueAtTime(value, at + 0.02);
+          });
+        }
+        const makeSource = () => {
+          const source = offline.createBufferSource();
+          source.buffer = buffer;
+          source.playbackRate.value = 1;
+          source.connect(planGain);
+          return source;
+        };
+        if (!program) {
+          makeSource().start(0, 0, track.duration / rate);
+        } else {
+          const trackProgram = buildRepeatProgram(
+            0,
+            track.duration,
+            executed.filter((_, i) => appliesBlocks[i]),
+            "continue"
+          );
+          trackProgram.segments.forEach((seg) => {
+            if (seg.infinite || seg.elapsedStart >= musical) return;
+            const cappedEnd = Math.min(seg.elapsedEnd, musical);
+            const musicalEnd = Math.min(
+              seg.musicalStart + (cappedEnd - seg.elapsedStart),
+              track.duration
+            );
+            if (musicalEnd <= seg.musicalStart) return;
+            makeSource().start(
+              seg.elapsedStart / rate,
+              seg.musicalStart / rate,
+              (musicalEnd - seg.musicalStart) / rate
+            );
+          });
+        }
+      });
+    onProgress("Renderizando a mixagem…");
+    return offline.startRendering();
+  };
+
+  const encodeExportBlob = async (
+    rendered: AudioBuffer,
+    format: ExportFormat,
+    onProgress: (label: string) => void
+  ): Promise<Blob> => {
+    if (format.id === "wav") {
+      onProgress("Codificando o WAV…");
+      const channels = Array.from(
+        { length: rendered.numberOfChannels },
+        (_, ch) => rendered.getChannelData(ch)
+      );
+      return new Blob([encodeWav(channels, rendered.sampleRate)], {
+        type: "audio/wav",
+      });
+    }
+    const mime = exportMimeFor(format);
+    if (!mime) {
+      throw new Error(
+        `Este aparelho não consegue gerar ${format.label}. Escolha WAV, que funciona em todo aparelho.`
+      );
+    }
+    // Comprimido: grava a renderização em tempo real pelo
+    // MediaRecorder do navegador, sem tocar nos alto-falantes.
+    const context = getAudioContext();
+    await context.resume();
+    const destination = context.createMediaStreamDestination();
+    const recorder = new MediaRecorder(destination.stream, {
+      mimeType: mime,
+      audioBitsPerSecond: 192_000,
+    });
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+    const done = new Promise<Blob>((resolve, reject) => {
+      recorder.onstop = () =>
+        resolve(new Blob(chunks, { type: mime.split(";")[0] }));
+      recorder.onerror = () =>
+        reject(new Error(`Falha ao gerar ${format.label} neste aparelho.`));
+    });
+    const source = context.createBufferSource();
+    source.buffer = rendered;
+    source.connect(destination);
+    const startedAt = performance.now();
+    const timer = window.setInterval(() => {
+      const pct = Math.min(
+        99,
+        Math.round(((performance.now() - startedAt) / 1000 / rendered.duration) * 100)
+      );
+      onProgress(
+        `Gerando ${format.label} em tempo real… ${pct}% (mantenha a tela aberta)`
+      );
+    }, 500);
+    recorder.start(250);
+    source.start();
+    source.onended = () => {
+      window.setTimeout(() => recorder.stop(), 150);
+    };
+    try {
+      return await done;
+    } finally {
+      window.clearInterval(timer);
+    }
+  };
+
+  const exportMix = async (separateTracks: boolean) => {
+    if (exporting) return;
+    if (tracks.length === 0) {
+      showStatus("error", "Importe pelo menos uma faixa para exportar.");
+      return;
+    }
+    if (repeatEnabled && repeatValidation.errors.length > 0) {
+      showStatus(
+        "error",
+        `Plano de repetições inválido: ${repeatValidation.errors[0]}`
+      );
+      return;
+    }
+    const format = exportFormatById(exportFormatId);
+    if (!exportMimeFor(format)) {
+      showStatus(
+        "error",
+        `Este aparelho não consegue gerar ${format.label}. Escolha WAV, que funciona em todo aparelho.`
+      );
+      return;
+    }
+    const baseName = exportName.trim() || projectName;
+    try {
+      if (!separateTracks) {
+        setExporting("Renderizando a mixagem…");
+        const rendered = await renderExportBuffer(null, setExporting);
+        const blob = await encodeExportBlob(rendered, format, setExporting);
+        const fileName = exportFileName(baseName, format);
+        downloadBlob(blob, fileName);
+        showStatus(
+          "success",
+          `Mixagem exportada: ${fileName} (${formatMemory(blob.size)}, ${formatTime(rendered.duration)}). Veja nos Downloads/arquivos do aparelho.`
+        );
+      } else {
+        for (let i = 0; i < tracks.length; i++) {
+          const track = tracks[i];
+          setExporting(
+            `Exportando faixa ${i + 1} de ${tracks.length}: ${track.name}…`
+          );
+          const rendered = await renderExportBuffer(track.id, setExporting);
+          const blob = await encodeExportBlob(rendered, format, setExporting);
+          downloadBlob(blob, exportFileName(track.name, format));
+          // Pausa curta entre downloads para o navegador não bloquear.
+          await new Promise((resolve) => window.setTimeout(resolve, 600));
+        }
+        showStatus(
+          "success",
+          `${tracks.length} faixa(s) exportada(s) em ${format.label}, uma por arquivo. Se o navegador pedir, permita vários downloads.`
+        );
+      }
+    } catch (error) {
+      showStatus(
+        "error",
+        error instanceof Error
+          ? error.message
+          : "Não foi possível exportar neste aparelho."
+      );
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  // Pronto para ouvir = ajuste com qualidade gerado. Não existe
+  // estágio de qualidade menor nem caminho acoplado.
   const isTransformReady = (): boolean =>
     !needsTransform ||
     tracks.every(
@@ -2733,7 +3049,7 @@ export default function App() {
     reason?: string
   ): Promise<void> => {
     if (tracks.length === 0) {
-      showStatus("error", "Importe pelo menos uma faixa WAV para tocar.");
+      showStatus("error", "Importe pelo menos uma faixa de áudio para tocar.");
       return;
     }
     if (repeatEnabled && repeatValidation.errors.length > 0) {
@@ -2775,8 +3091,8 @@ export default function App() {
       : Math.max(0, longest - startAt);
 
     // Sem caminho acoplado: playbackRate muda velocidade E tom juntos,
-    // então ele nunca é o que o usuário ouve. Se a prévia desacoplada
-    // ainda não ficou pronta, o play aguarda com feedback claro (e, se
+    // então ele nunca é o que o usuário ouve. Se o ajuste com qualidade
+    // ainda não ficou pronto, o play aguarda com feedback claro (e, se
     // já estava tocando, o som anterior continua até a troca).
     const transformReady = !needsTransform || isTransformReady();
     if (!transformReady) {
@@ -2844,7 +3160,7 @@ export default function App() {
 
       const sources: AudioBufferSourceNode[] = [];
       if (startAt < track.duration) {
-        // Buffer já transformado (prévia ou qualidade): playbackRate
+        // Buffer já transformado com qualidade: playbackRate
         // sempre 1 e posições musicais divididas pela taxa do BPM.
         // O tom já vem no buffer; nada acopla velocidade e tom aqui.
         const posDivisor = rate;
@@ -3025,13 +3341,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repeatKeyNow, playing]);
 
-  /* Geração dos buffers ajustados em dois estágios, sempre desacoplados:
-     1) prévia rápida (OLA sem busca) — só BPM muda a velocidade, só tom
-        muda os acordes, desde o primeiro instante em que o efeito entra;
-     2) qualidade (WSOLA) em segundo plano, trocando na posição atual.
-     Enquanto a prévia não fica pronta, o som anterior continua (nunca um
-     playbackRate acoplado). Mudar o valor de novo cancela a geração
-     anterior: a última escolha vence. Desmarcar um quadrado gera a nova
+  /* Geração dos buffers ajustados, estágio ÚNICO com qualidade.
+     A antiga prévia rápida foi removida: ela apagava o fundamental dos
+     graves e o tom percebido mudava ao mexer só no BPM (e vice-versa).
+     Agora o primeiro som ouvido já é o ajuste com qualidade; enquanto
+     gera, o som anterior continua (nunca um playbackRate acoplado).
+     As faixas são transformadas em paralelo em workers (um por faixa,
+     até 4) para a espera no celular ser curta; sem worker, cai para a
+     thread principal. Mudar o valor de novo cancela a geração anterior:
+     a última escolha vence. Desmarcar um quadrado gera a nova
      combinação sem aquele efeito, mantendo o outro. */
   const playingRef = useRef(playing);
   playingRef.current = playing;
@@ -3097,116 +3415,199 @@ export default function App() {
       total: trackSnapshot.length,
       percent: 0,
       waiting: true,
-      stage: "preview",
     });
 
-    const generateStage = async (
-      stage: "preview" | "quality"
-    ): Promise<boolean> => {
+    // Pool de workers desta geração; encerrado ao concluir/cancelar.
+    let workers: Worker[] = [];
+    let workerUrl: string | null = null;
+    const stopWorkers = () => {
+      workers.forEach((w) => w.terminate());
+      workers = [];
+      if (workerUrl) {
+        URL.revokeObjectURL(workerUrl);
+        workerUrl = null;
+      }
+    };
+
+    const transformOneMainThread = async (
+      channels: Float32Array[],
+      onProgress: (fraction: number) => void
+    ): Promise<Float32Array[] | null> =>
+      transformChannelsAsync(
+        channels,
+        { durationRatio: 1 / rate, semitones: semitonesNow },
+        {
+          isCancelled: () => stretchGeneration.current !== generation,
+          onProgress,
+        }
+      );
+
+    const generate = async (): Promise<boolean> => {
       const context = getAudioContext();
       const missing = trackSnapshot.filter((track) => {
         const entry = stretchedBuffers.current.get(track.id);
-        return stage === "preview"
-          ? entry?.key !== key
-          : entry?.key !== key || !entry.quality;
+        return entry?.key !== key || !entry.quality;
       });
       let done = trackSnapshot.length - missing.length;
-      setStretching({
-        done,
-        total: trackSnapshot.length,
-        percent: Math.round((done / trackSnapshot.length) * 100),
-        waiting: false,
-        stage,
-      });
-      for (const track of missing) {
-        if (stretchGeneration.current !== generation) return false;
-        const original = buffers.current.get(track.id);
-        if (!original) continue;
-        const channels = Array.from(
-          { length: original.numberOfChannels },
-          (_, ch) => original.getChannelData(ch)
-        );
-        const doneAtStart = done;
-        const transformed = await transformChannelsAsync(
-          channels,
-          { durationRatio: 1 / rate, semitones: semitonesNow },
-          {
-            options:
-              stage === "preview" ? PREVIEW_TRANSFORM_OPTIONS : undefined,
-            isCancelled: () => stretchGeneration.current !== generation,
-            onProgress: (fraction) => {
-              if (stretchGeneration.current !== generation) return;
-              setStretching({
-                done: doneAtStart,
-                total: trackSnapshot.length,
-                percent: Math.min(
-                  99,
-                  Math.round(
-                    ((doneAtStart + fraction) / trackSnapshot.length) * 100
-                  )
-                ),
-                waiting: false,
-                stage,
-              });
-            },
-          }
-        );
-        if (!transformed || stretchGeneration.current !== generation) {
-          return false;
-        }
-        const length = transformed[0]?.length ?? 0;
-        if (length === 0) continue;
-        const buffer = context.createBuffer(
-          transformed.length,
-          length,
-          original.sampleRate
-        );
-        transformed.forEach((data, ch) => buffer.copyToChannel(data, ch));
-        stretchedBuffers.current.set(track.id, {
-          key,
-          buffer,
-          quality: stage === "quality",
-        });
-        done += 1;
+      const report = () => {
+        if (stretchGeneration.current !== generation) return;
         setStretching({
           done,
           total: trackSnapshot.length,
           percent: Math.round((done / trackSnapshot.length) * 100),
           waiting: false,
-          stage,
         });
+      };
+      report();
+
+      const store = (trackId: string, transformed: Float32Array[], sampleRate: number) => {
+        const length = transformed[0]?.length ?? 0;
+        if (length === 0) return;
+        const buffer = context.createBuffer(
+          transformed.length,
+          length,
+          sampleRate
+        );
+        transformed.forEach((data, ch) => buffer.copyToChannel(data, ch));
+        stretchedBuffers.current.set(trackId, { key, buffer, quality: true });
+      };
+
+      // Tenta o caminho paralelo; qualquer falha de worker volta para
+      // a thread principal sem perder o ajuste.
+      let useWorkers = false;
+      try {
+        if (typeof Worker !== "undefined" && missing.length > 1) {
+          workerUrl = URL.createObjectURL(
+            new Blob([transformWorkerSource()], { type: "text/javascript" })
+          );
+          const poolSize = Math.min(
+            4,
+            missing.length,
+            navigator.hardwareConcurrency || 2
+          );
+          workers = Array.from({ length: poolSize }, () => new Worker(workerUrl!));
+          useWorkers = true;
+        }
+      } catch {
+        useWorkers = false;
+        stopWorkers();
+      }
+
+      if (useWorkers) {
+        try {
+          let nextIndex = 0;
+          const runWorker = async (worker: Worker): Promise<void> => {
+            while (nextIndex < missing.length) {
+              if (stretchGeneration.current !== generation) return;
+              const track = missing[nextIndex++];
+              const original = buffers.current.get(track.id);
+              if (!original) {
+                done += 1;
+                report();
+                continue;
+              }
+              const copies = Array.from(
+                { length: original.numberOfChannels },
+                (_, ch) => Float32Array.from(original.getChannelData(ch))
+              );
+              const transformed = await new Promise<Float32Array[]>(
+                (resolve, reject) => {
+                  const onMessage = (event: MessageEvent) => {
+                    worker.removeEventListener("message", onMessage);
+                    worker.removeEventListener("error", onError);
+                    const data = event.data as {
+                      buffers?: ArrayBuffer[];
+                      error?: string;
+                    };
+                    if (data.error) reject(new Error(data.error));
+                    else
+                      resolve(
+                        (data.buffers ?? []).map((b) => new Float32Array(b))
+                      );
+                  };
+                  const onError = (event: ErrorEvent) => {
+                    worker.removeEventListener("message", onMessage);
+                    worker.removeEventListener("error", onError);
+                    reject(new Error(event.message || "worker falhou"));
+                  };
+                  worker.addEventListener("message", onMessage);
+                  worker.addEventListener("error", onError);
+                  const buffersToSend = copies.map((c) => c.buffer);
+                  worker.postMessage(
+                    {
+                      id: track.id,
+                      buffers: buffersToSend,
+                      durationRatio: 1 / rate,
+                      semitones: semitonesNow,
+                    },
+                    buffersToSend
+                  );
+                }
+              );
+              if (stretchGeneration.current !== generation) return;
+              store(track.id, transformed, original.sampleRate);
+              done += 1;
+              report();
+            }
+          };
+          await Promise.all(workers.map((w) => runWorker(w)));
+          return stretchGeneration.current === generation;
+        } catch {
+          // Worker indisponível (ex.: arquivo único): segue na thread
+          // principal com as faixas que faltam.
+          stopWorkers();
+          if (stretchGeneration.current !== generation) return false;
+        }
+      }
+
+      for (const track of missing) {
+        if (stretchGeneration.current !== generation) return false;
+        const entry = stretchedBuffers.current.get(track.id);
+        if (entry?.key === key && entry.quality) continue;
+        const original = buffers.current.get(track.id);
+        if (!original) {
+          done += 1;
+          report();
+          continue;
+        }
+        const channels = Array.from(
+          { length: original.numberOfChannels },
+          (_, ch) => original.getChannelData(ch)
+        );
+        const doneAtStart = done;
+        const transformed = await transformOneMainThread(
+          channels,
+          (fraction) => {
+            if (stretchGeneration.current !== generation) return;
+            setStretching({
+              done: doneAtStart,
+              total: trackSnapshot.length,
+              percent: Math.min(
+                99,
+                Math.round(
+                  ((doneAtStart + fraction) / trackSnapshot.length) * 100
+                )
+              ),
+              waiting: false,
+            });
+          }
+        );
+        if (!transformed || stretchGeneration.current !== generation) {
+          return false;
+        }
+        store(track.id, transformed, original.sampleRate);
+        done += 1;
+        report();
       }
       return stretchGeneration.current === generation;
     };
 
-    // Debounce curto: gera uma vez para o valor final, sem esperar tanto
-    // que pareça que nada mudou.
+    // Debounce curto: gera uma vez para o valor final.
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          if (!isTransformReady()) {
-            if (!(await generateStage("preview"))) return;
-            setAppliedTransform({
-              key,
-              bpm: bpmNow,
-              semitones: semitonesNow,
-              quality: false,
-            });
-            const pending = pendingPlay.current;
-            pendingPlay.current = null;
-            if (pending) {
-              void playAudioRef.current(pending.startAt, pending.reason);
-            } else if (
-              playingRef.current &&
-              playback.current &&
-              playback.current.transformKey !== key
-            ) {
-              restartIfPlaying(
-                "BPM e tom independentes aplicados — refinando a qualidade em segundo plano."
-              );
-            }
-          }
-          if (!(await generateStage("quality"))) return;
+          if (!(await generate())) return;
+          stopWorkers();
           setStretching(null);
           setAppliedTransform({
             key,
@@ -3221,11 +3622,10 @@ export default function App() {
           } else if (
             playingRef.current &&
             playback.current &&
-            (playback.current.transformKey !== key ||
-              !playback.current.transformQuality)
+            playback.current.transformKey !== key
           ) {
             restartIfPlaying(
-              "Ajuste com qualidade aplicado: BPM só na velocidade, tom só nos acordes."
+              "Ajuste aplicado com qualidade: BPM só na velocidade, tom só nos acordes."
             );
           } else {
             showStatus(
@@ -3234,23 +3634,17 @@ export default function App() {
             );
           }
         } catch (error) {
+          stopWorkers();
           if (stretchGeneration.current !== generation) return;
           setStretching(null);
           const message =
             error instanceof Error ? error.message : "erro desconhecido";
-          const previewReady = trackSnapshot.every(
-            (track) => stretchedBuffers.current.get(track.id)?.key === key
-          );
           setStretchError(
-            previewReady
-              ? `Não consegui refinar a qualidade (${message}). O som continua desacoplado na prévia rápida: BPM só na velocidade e tom só nos acordes.`
-              : `Não consegui gerar o ajuste (${message}). Mantive o som anterior, sem acoplar BPM e tom. Tente com menos faixas ou feche outros aplicativos.`
+            `Não consegui gerar o ajuste (${message}). Mantive o som anterior, sem acoplar BPM e tom. Tente com menos faixas ou feche outros aplicativos.`
           );
           showStatus(
             "error",
-            previewReady
-              ? "Qualidade falhou; mantive a prévia desacoplada. Veja o aviso em TEMPO/TOM."
-              : "Ajuste falhou; mantive o som anterior. Veja o aviso em TEMPO/TOM."
+            "Ajuste falhou; mantive o som anterior. Veja o aviso em TEMPO/TOM."
           );
         }
       })();
@@ -3258,6 +3652,7 @@ export default function App() {
     return () => {
       clearTimeout(timer);
       stretchGeneration.current += 1;
+      stopWorkers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transformKey, trackIdsKey]);
@@ -3435,7 +3830,7 @@ export default function App() {
     setProjectName(name);
     showStatus(
       "success",
-      `Nome “${name}” salvo neste dispositivo. Atenção: só o nome é salvo — os arquivos WAV não são guardados e precisam ser importados de novo ao abrir.`
+      `Nome “${name}” salvo neste dispositivo. Atenção: só o nome é salvo — os arquivos de áudio não são guardados e precisam ser importados de novo ao abrir.`
     );
   };
 
@@ -3657,7 +4052,7 @@ export default function App() {
       "info",
       tracks.length > 0
         ? `Nome “${name}” carregado. As faixas do mixer foram mantidas.`
-        : `Nome “${name}” carregado. Importe os arquivos WAV do projeto.`
+        : `Nome “${name}” carregado. Importe os arquivos de áudio do projeto.`
     );
   };
 
@@ -3736,7 +4131,7 @@ export default function App() {
     ? `IMPORTANDO ${importing.current}/${importing.total}…`
     : tracks.length >= MAX_TRACKS
     ? `LIMITE ${MAX_TRACKS} FAIXAS`
-    : "＋ IMPORTAR WAV";
+    : "＋ IMPORTAR ÁUDIO";
 
   const importReportBox = importReport.length > 0 && (
     <div className="report-box" role="alert">
@@ -3838,19 +4233,19 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".wav,audio/wav,audio/x-wav"
+        accept={AUDIO_FILE_ACCEPT}
         multiple
         style={{ display: "none" }}
-        aria-label="Selecionar arquivos WAV"
+        aria-label="Selecionar arquivos de áudio (WAV, MP3, M4A, OGG e outros)"
         onChange={(e) => void importFiles(e.target.files)}
       />
       <input
         ref={liveFileInputRef}
         type="file"
-        accept=".wav,audio/wav,audio/x-wav"
+        accept={AUDIO_FILE_ACCEPT}
         multiple
         style={{ display: "none" }}
-        aria-label="Selecionar arquivos WAV da música da setlist"
+        aria-label="Selecionar arquivos de áudio da música da setlist"
         onChange={(e) => void handleSongFiles(e.target.files)}
       />
       <input
@@ -3889,7 +4284,7 @@ export default function App() {
             </span>
             <span className="intro-slogan">Seu estúdio no seu bolso.</span>
             <span className="intro-features" aria-hidden="true">
-              <span>Até {MAX_TRACKS} faixas WAV</span>
+              <span>Até {MAX_TRACKS} faixas · WAV, MP3 e mais</span>
               <span>BPM e compasso</span>
               <span>Seções automáticas</span>
             </span>
@@ -4015,7 +4410,7 @@ export default function App() {
             <div className="card screen-card">
               <div className="alert-box alert-warning screen-note" role="note">
                 Por enquanto, salvar guarda <strong>só o nome do projeto</strong> neste
-                aparelho — os arquivos WAV não são guardados. Ao abrir, importe as
+                aparelho — os arquivos de áudio não são guardados. Ao abrir, importe as
                 faixas de novo na mesa.
               </div>
               {projects.length === 0 ? (
@@ -4127,7 +4522,7 @@ export default function App() {
                         />
                       )}
                       {next
-                        ? `Próxima: ${next.name}${next.needsImport ? " (reimportar WAV)" : ""}`
+                        ? `Próxima: ${next.name}${next.needsImport ? " (reimportar áudio)" : ""}`
                         : current
                         ? "Última música da lista"
                         : "Adicione músicas prontas abaixo para montar a biblioteca."}
@@ -4263,7 +4658,7 @@ export default function App() {
                     liveFileInputRef.current?.click();
                   }}
                 >
-                  ＋ ADICIONAR MÚSICA PRONTA (WAV)
+                  ＋ ADICIONAR MÚSICA PRONTA
                 </button>
               </div>
               <p className="muted live-note">
@@ -4273,10 +4668,10 @@ export default function App() {
                 música tem suas faixas separadas, igual a um projeto. Para
                 não pesar no celular, só a música atual fica decodificada
                 na memória (a próxima é pré-carregada se couber; a anterior
-                é liberada). Os arquivos WAV não são salvos neste aparelho:
+                é liberada). Os arquivos de áudio não são salvos neste aparelho:
                 a biblioteca guarda só os nomes das músicas e dos arquivos;
                 ao reabrir, cada música aparece salva aqui e pede para
-                reimportar os WAV dela antes de tocar.
+                reimportar os áudios dela antes de tocar.
               </p>
               {!canAddToLiveLibrary(liveSongs.length) && (
                 <p className="warning-text live-library-full" role="alert">
@@ -4296,7 +4691,7 @@ export default function App() {
               {liveSongs.length === 0 ? (
                 <p className="muted">
                   Nenhuma música pronta ainda (0 de {MAX_LIVE_LIBRARY_SONGS}).
-                  Toque em ADICIONAR MÚSICA PRONTA e escolha os WAV dela
+                  Toque em ADICIONAR MÚSICA PRONTA e escolha os áudios dela (WAV, MP3, M4A, OGG…)
                   (teclado, bateria, baixo, violão…).
                 </p>
               ) : (
@@ -4365,7 +4760,7 @@ export default function App() {
                           />
                           <small className="muted">
                             {song.needsImport
-                              ? `Salva no programa · precisa reimportar os WAV: ${song.fileNames.join(", ") || "arquivos não salvos"}`
+                              ? `Salva no programa · precisa reimportar os áudios: ${song.fileNames.join(", ") || "arquivos não salvos"}`
                               : `Pronta para tocar · ${song.files.length} faixa(s)${song.duration !== null ? ` · ${formatTime(song.duration)}` : ""}${song.memoryBytes !== null ? ` · ~${formatMemory(song.memoryBytes)} decodificada` : ""}`}
                             {isCurrent ? " · na mesa agora" : ""}
                           </small>
@@ -4382,7 +4777,7 @@ export default function App() {
                                   liveFileInputRef.current?.click();
                                 }}
                               >
-                                REIMPORTAR WAV
+                                REIMPORTAR ÁUDIO
                               </button>
                             ) : (
                               <button
@@ -4666,7 +5061,7 @@ export default function App() {
                 será desenvolvida depois.
               </p>
               <p className="muted">
-                Para importar faixas WAV e usar o mixer, BPM e o restante da mesa,
+                Para importar faixas de áudio (WAV, MP3, M4A, OGG…) e usar o mixer, BPM e o restante da mesa,
                 entre em <strong>Novo projeto</strong> ou em{" "}
                 <strong>Projetos salvos</strong>.
               </p>
@@ -4814,7 +5209,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · BPM e tom independentes
+                Versão 2026.12.25 · importar e exportar MP3 e outros formatos
               </p>
             </div>
           </div>
@@ -4912,7 +5307,7 @@ export default function App() {
                   </div>
                   <h2>Sua mesa está vazia</h2>
                   <p>
-                    Importe até {MAX_TRACKS} faixas WAV: a linha da música aparece
+                    Importe até {MAX_TRACKS} faixas de áudio (WAV, MP3, M4A, OGG…): a linha da música aparece
                     aqui em cima e os faders ficam embaixo.
                   </p>
                   <button
@@ -5714,7 +6109,7 @@ export default function App() {
                           </h3>
                           {tracks.length === 0 ? (
                             <p className="muted">
-                              Importe as faixas WAV para escolher quais tocam
+                              Importe as faixas de áudio para escolher quais tocam
                               em cada passagem. Por padrão, todas tocam em
                               todas.
                             </p>
@@ -6047,10 +6442,8 @@ export default function App() {
                   {stretchError
                     ? "ERRO no ajuste (sem acoplar BPM e tom)"
                     : transformPending
-                      ? `AJUSTANDO ${stretching?.percent ?? 0}% — som anterior até a prévia desacoplada ficar pronta`
-                      : stretching?.stage === "quality"
-                        ? `APLICADO desacoplado, refinando qualidade ${stretching.percent}%`
-                        : needsTransform
+                      ? `AJUSTANDO ${stretching?.percent ?? 0}% — som anterior até o ajuste com qualidade ficar pronto`
+                      : needsTransform
                           ? "APLICADO com qualidade — BPM só na velocidade, tom só nos acordes"
                           : "original, sem alteração"}{" "}
                   · Faixas: {tracks.length}
@@ -6134,9 +6527,7 @@ export default function App() {
                   <div className="alert-box alert-warning" role="status">
                     {stretching.waiting
                       ? "Você mexeu no valor — o ajuste começa assim que parar de mexer, para gerar uma vez só no valor final. Até ficar pronto, o som anterior continua, sem acoplar BPM e tom."
-                      : stretching.stage === "preview"
-                        ? `Ajustando as faixas… ${stretching.percent}% (${stretching.done}/${stretching.total} pronta(s)). Quando a prévia ficar pronta, o som novo entra sozinho já desacoplado: BPM só na velocidade, tom só nos acordes.`
-                        : `Som novo já valendo desacoplado. Refinando a qualidade em segundo plano… ${stretching.percent}% (${stretching.done}/${stretching.total} pronta(s)).`}
+                      : `Ajustando as faixas com qualidade… ${stretching.percent}% (${stretching.done}/${stretching.total} pronta(s)). Quando ficar pronto, o som novo entra sozinho: BPM só na velocidade, tom só nos acordes.`}
                   </div>
                 )}
                 {!stretching && bpmChangeEnabled && targetBpm !== originalBpm && !transformPending && tracks.length > 0 && (
@@ -6395,7 +6786,7 @@ export default function App() {
                   <button className="btn btn-danger btn-small" onClick={newProject}>NOVO PROJETO</button>
                 </div>
                 <p className="muted">
-                  Salvar guarda <strong>só o nome</strong>, neste dispositivo. Os WAV não
+                  Salvar guarda <strong>só o nome</strong>, neste dispositivo. Os áudios não
                   são salvos: ao abrir depois, importe as faixas de novo.
                 </p>
                 <h3>Projetos salvos ({projects.length})</h3>
@@ -6428,6 +6819,95 @@ export default function App() {
                 )}
               </div>
 
+
+              <div className="card">
+                <h2>EXPORTAR / SALVAR NO APARELHO</h2>
+                <p className="muted">
+                  Baixa a mixagem do jeito que você ouve (volume, pan,
+                  mute/solo, master, BPM/tom aplicados e repetições
+                  programadas), no formato que você escolher. WAV funciona
+                  em todo aparelho; os comprimidos só aparecem liberados
+                  quando este aparelho consegue gerá-los de verdade.
+                </p>
+                <label htmlFor="export-name">Nome do arquivo</label>
+                <input
+                  id="export-name"
+                  className="text-input"
+                  value={exportName}
+                  placeholder={projectName}
+                  maxLength={80}
+                  onChange={(e) => setExportName(e.target.value)}
+                />
+                <div className="chip-row" role="radiogroup" aria-label="Formato de exportação">
+                  {EXPORT_FORMATS.map((format) => {
+                    const supported = exportMimeFor(format) !== null;
+                    const selected = exportFormatId === format.id;
+                    return (
+                      <button
+                        key={format.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`btn btn-small ${selected ? "btn-primary" : "btn-ghost"}`}
+                        disabled={!supported || !!exporting}
+                        title={
+                          supported
+                            ? format.hint
+                            : `Este aparelho não consegue gerar ${format.label}`
+                        }
+                        onClick={() => setExportFormatId(format.id)}
+                      >
+                        {format.label}
+                        {supported ? "" : " (indisponível)"}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="muted">
+                  {exportFormatById(exportFormatId).hint}
+                  {tracks.length > 0 && exportMusicalDuration() !== null
+                    ? ` Duração exportada: ${formatTime(
+                        (exportMusicalDuration() ?? 0) / playbackRate
+                      )} · tamanho estimado: ${formatMemory(
+                        estimatedExportBytes(
+                          exportFormatById(exportFormatId),
+                          (exportMusicalDuration() ?? 0) / playbackRate,
+                          44100
+                        )
+                      )}.`
+                    : ""}
+                  {hasInfiniteBlock && repeatEnabled
+                    ? " O plano está em infinito: troque o último bloco para uma quantidade finita para exportar."
+                    : ""}
+                </p>
+                {exporting && (
+                  <p className="muted" role="status">
+                    {exporting}
+                  </p>
+                )}
+                <div className="chip-row">
+                  <button
+                    className="btn btn-primary"
+                    disabled={!!exporting || tracks.length === 0}
+                    onClick={() => void exportMix(false)}
+                  >
+                    ⬇ EXPORTAR MIXAGEM
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!!exporting || tracks.length === 0}
+                    onClick={() => void exportMix(true)}
+                  >
+                    EXPORTAR FAIXAS SEPARADAS
+                  </button>
+                </div>
+                <p className="muted">
+                  O arquivo vai para os Downloads/arquivos do aparelho.
+                  Formato comprimido é gerado em tempo real (leva o tempo
+                  da música) — mantenha a tela aberta até terminar.
+                </p>
+              </div>
+
               <div className="card">
                 <h2>FAIXAS E APARELHO</h2>
                 <button
@@ -6444,7 +6924,7 @@ export default function App() {
                   {tracks.length > 0
                     ? ` · memória estimada: ${formatMemory(totalMemory)}`
                     : ""}
-                  . Só arquivos WAV; inválidos são recusados com o motivo.
+                  . WAV, MP3, M4A/AAC, OGG, FLAC e o áudio de MP4/MOV, conforme o aparelho decodifica; inválidos são recusados com o motivo. Formato comprimido (MP3 etc.) mantém a qualidade do arquivo original, e depois de decodificado ocupa a mesma memória que um WAV da mesma duração.
                 </p>
                 {totalMemory > MEMORY_WARN_BYTES && (
                   <div className="alert-box alert-warning" role="alert">
@@ -6455,7 +6935,7 @@ export default function App() {
                 <details className="help-details">
                   <summary>Limites e ajuda rápida</summary>
                   <ul>
-                    <li>Até {MAX_TRACKS} faixas WAV por projeto; outros formatos são recusados.</li>
+                    <li>Até {MAX_TRACKS} faixas por projeto: WAV, MP3, M4A/AAC, OGG, FLAC e áudio de MP4/MOV, quando o navegador do aparelho decodifica; o que não decodifica é recusado com o motivo.</li>
                     <li>Salvar guarda só o nome do projeto neste dispositivo — nenhum áudio sai do aparelho.</li>
                     <li>Alteração de BPM e de tom só valem com os quadrados marcados na aba TEMPO/TOM; o BPM preserva o tom e o tom preserva o andamento. Mudanças extremas podem gerar artefatos leves.</li>
                     <li>Seções automáticas são sugestões pela energia: confira os marcadores.</li>
@@ -6495,7 +6975,7 @@ export default function App() {
                 </p>
                 <p className="muted">
                   A ideia futura é gravar voz e instrumentos (com cabo P10, via interface
-                  de áudio). Por enquanto, grave em outro app, exporte em WAV e importe
+                  de áudio). Por enquanto, grave em outro app, exporte o áudio (WAV, MP3…) e importe
                   no mixer.
                 </p>
                 <button className="btn btn-ghost btn-block" disabled aria-disabled="true">
@@ -6593,7 +7073,7 @@ export default function App() {
           {transformPending
             ? `Ajustando… ${appliedTransform.bpm} BPM`
             : `${currentEffectiveBpm} BPM`}
-          {!transformPending && effectiveSemitones !== 0
+          {!transformPending
             ? ` · Tom ${effectiveSemitones > 0 ? "+" : ""}${effectiveSemitones}`
             : ""}{" "}
           · {beatsPerBar}/4{clickEnabled ? " · CLIQUE" : ""}

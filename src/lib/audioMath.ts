@@ -172,6 +172,7 @@ export function decodedMemoryBytes(frames: number, channels: number): number {
 export function formatMemory(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
   const mb = bytes / (1024 * 1024);
+  if (mb < 1) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   if (mb < 1024) return `${Math.round(mb)} MB`;
   return `${(mb / 1024).toFixed(1).replace(".", ",")} GB`;
 }

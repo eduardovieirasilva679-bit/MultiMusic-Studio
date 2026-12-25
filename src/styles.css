@@ -1971,9 +1971,14 @@ input[type="checkbox"] {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   padding: 0 4px;
+  /* Quem encolhe é o relógio; o chip "BPM · Tom" fica sempre inteiro. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .transport-chip {
+  flex: none;
   align-self: center;
   min-height: 44px;
   border-radius: 999px;
@@ -2007,6 +2012,7 @@ input[type="checkbox"] {
   }
   .transport-time {
     flex: 1;
+    justify-content: flex-start;
     font-size: calc(14px * var(--font-scale));
   }
   .transport-master {

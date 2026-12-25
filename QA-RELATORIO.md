@@ -909,3 +909,97 @@ repetições programadas”.
 - **Limite honesto:** com muitas faixas longas, a prévia leva alguns
   segundos (o som anterior continua e o diagnóstico mostra o %); a prova
   final é o ouvido no aparelho com as faixas reais.
+
+## BPM sobe o tom e não acelera — causa e correção (2026-12-25)
+
+- **Relato:** “O problema está no som, quando usamos a velocidade ele
+  está subindo de tom e não está acelerando” (referência de
+  comportamento: Music Speed Changer 14.2.2-pl — velocidade só no
+  andamento, tom só na altura, independente e audível na hora).
+- **Investigação:** parâmetros App.tsx → timeStretch conferidos sem
+  troca/inversão (`durationRatio = 1/rate`, `semitones` separados;
+  `playbackRate` das fontes sempre 1, inclusive nos segmentos do
+  plano de repetições). O defeito estava no estágio ouvido: a prévia
+  rápida WSOLA (4096/2048, busca ±128, correlação de 64 amostras
+  contra referência não normalizada) destruía o fundamental dos
+  graves em material musical — magnitudes medidas (original 0,400):
+  55 Hz → 0,026 (só BPM 120→170), 0,013 (120→85), 0,010 (só tom +5);
+  82,4 Hz → 0,010/0,000/0,027; 110 Hz → 0,002 (só BPM 170). Tremulação
+  de 21,5 Hz (taxa de quadros) na voz. A senoide de 220 Hz não
+  revelava. Agravante de estado: quadrados restaurados marcados da
+  sessão anterior podiam manter o tom alterado sem a pessoa perceber.
+- **Correção:** prévia removida, estágio único com qualidade; núcleo
+  WSOLA janela 2048/salto 512/busca ±512, correlação de 384 amostras
+  contra referência normalizada pela soma das janelas, busca fina até
+  1 amostra; geração em paralelo por faixa em workers inline (fonte
+  montada das próprias funções, com alias para o build minificado;
+  fallback para thread principal provado); quadrados sempre
+  desmarcados ao abrir (valores preparados persistem); transporte
+  sempre mostrando “BPM · Tom N”.
+- **Prova:** testes novos de fundamental do grave (55/82,4/110 Hz, só
+  BPM 170/85 e só tom +5, magnitude > 0,32) e da fonte do worker;
+  medição nos quatro estados mantida. Caminho completo no Chrome
+  local com 6 faixas estéreo de 60 s (teclado/baixo/bateria/voz/
+  violão/guitarra), play ligado, medindo o buffer que toca: original
+  60,00 s, mag@82,4 Hz = 0,28; só BPM 120→170 → 42,35 s, mag@82,4 =
+  0,28, rate 1 (aplicado em ~6 s neste ambiente); só tom +5 → 60,00 s,
+  mag@110 Hz = 0,28. Com plano de repetições ativo (0–10 s, 3x):
+  fontes com buffer de 42,4 s e rate 1. Quadrados salvos marcados não
+  voltaram ligados (diagnóstico inicial: ambos desmarcados, Tom 0).
+- **Selo:** “Versão 2026.12.25 · BPM e tom independentes de verdade”.
+- **Limite honesto:** ajuste de muitas faixas longas leva segundos
+  (som anterior continua, % no diagnóstico); nada confirmado ainda no
+  aparelho — roteiro: marcar só BPM 120→170 (diagnóstico: quadrado
+  tom desmarcado, Tom 0; transporte “170 BPM · Tom 0”; só acelera),
+  desmarcar, marcar só tom +12/−12 (transporte “120 BPM · Tom +12”;
+  só os acordes mudam).
+
+## Importação de MP3/M4A/OGG/outros + exportação com formato à escolha (2026-12-25)
+
+- **Importação:** WAV, MP3, M4A/AAC, OGG/OGA, FLAC, áudio de MP4/MOV
+  (e WEBM/OPUS/AIFF/CAF) tentados em todos os seletores (mixer e
+  biblioteca do ao vivo, adicionar/reimportar), com `accept` amplo
+  (`audio/*` + extensões) e validação por decodificação real
+  (`decodeAudioData`): extensão não aceita, arquivo vazio e arquivo
+  que o aparelho não decodifica são recusados com motivo em pt-BR no
+  relatório, sem travar os demais. Nome da faixa sem extensão;
+  persistência por nome (cores/plano/biblioteca) vale para as novas
+  extensões. Textos “WAV” viraram “áudio” com a lista de formatos e
+  os avisos honestos (qualidade do comprimido = a do original;
+  memória decodificada igual à de um WAV da mesma duração).
+- **Exportação (aba PROJETO, cartão EXPORTAR / SALVAR NO APARELHO):**
+  mixagem renderizada offline como a pessoa ouve (volume/pan/
+  mute/solo/master, BPM/tom aplicados, plano de repetições finito;
+  infinito pede troca para finito com aviso) ou faixas separadas
+  (um arquivo por faixa), nome editável (padrão: nome do projeto),
+  duração e tamanho estimados, progresso e download para
+  Downloads/arquivos. **WAV sempre** (PCM 16 bits codificado pelo
+  app, `src/lib/exportAudio.ts`); **MP3/M4A/OGG/WEBM só quando o
+  MediaRecorder do aparelho declara o mimeType** — o resto aparece
+  desabilitado “(indisponível)”, sem fingir formato pela extensão.
+  Comprimido é gravado em tempo real a ~192 kbps (leva o tempo da
+  música; aviso para manter a tela aberta).
+- **Prova local:** arquivos reais gerados com ffmpeg (MP3, M4A/AAC,
+  OGG/Vorbis, FLAC, MP4 com AAC) importados misturados no Chrome
+  local: 5 faixas entraram (teclado/bateria/baixo/violão/voz),
+  tocaram, e `quebrado.mp3`/`letra.txt` foram recusados com os
+  motivos certos; biblioteca do ao vivo aceitou música em MP3+OGG.
+  Exportação no Chrome local: formatos liberados WAV/M4A/WEBM,
+  MP3 e OGG desabilitados com motivo; “Meu projeto.wav” baixado
+  (1.058.444 bytes, 6,000 s, decodifica de volta) e
+  “Meu projeto.m4a” (147.341 bytes, ~5,96 s, container
+  mov/mp4/m4a, decodifica de volta). Fotos:
+  `formatos-mixer-retrato.png`, `exportar-projeto-retrato.png`,
+  `exportar-projeto-paisagem.png` em `~/workspace/qa-shots/`.
+- **Testes:** novos `audioFormats.test.ts` (aceitação/extensões/
+  mensagens) e `exportAudio.test.ts` (cabeçalho WAV, clipping,
+  suporte por aparelho, nome/tamanho). Suíte completa verde sem
+  regressão de BPM/tom.
+- **Selo:** “Versão 2026.12.25 · importar e exportar MP3 e outros
+  formatos”.
+- **Limites honestos:** suporte real a cada formato varia por
+  aparelho/navegador (ex.: neste Chrome, importar OGG funciona mas
+  gerar OGG/MP3 não; gerar M4A/WEBM funciona). Nada confirmado ainda
+  no celular/iPad dele — roteiro: importar um MP3 real no mixer e na
+  biblioteca; exportar a mixagem em WAV e no comprimido liberado no
+  aparelho e abrir o arquivo baixado.
