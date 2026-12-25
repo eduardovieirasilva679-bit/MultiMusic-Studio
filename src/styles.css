@@ -4205,3 +4205,36 @@ html, body { background: #10151d; color-scheme: dark; }
 h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 /* Abas sempre iguais e inteiras, mesmo com fonte muito grande. */
 .tab { min-width: 0; padding-inline: 2px; font-size: clamp(10px, calc(13px * var(--font-scale)), 15px); letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Compasso e clique em Criar faixa */
+.create-tempo-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0;
+  margin-bottom: 10px;
+}
+
+.create-tempo-layout .card {
+  margin-bottom: 10px;
+}
+
+@media (min-width: 900px) {
+  .create-tempo-layout {
+    grid-template-columns: 1.25fr 1fr;
+    gap: 10px;
+  }
+  .create-tempo-layout .card {
+    margin-bottom: 0;
+  }
+}
+
+.tempo-moved-note p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+@media (min-width: 900px) {
+  .create-tempo-layout .metronome-card {
+    grid-column: auto;
+  }
+}

@@ -1977,7 +1977,7 @@ export default function App() {
     if (playing) {
       showStatus(
         "info",
-        "As faixas estão tocando: use o clique sincronizado na aba TEMPO/TOM, ou pause para usar o metrônomo sozinho."
+        "As faixas estão tocando: use o clique sincronizado junto com elas, ou pause para usar o metrônomo sozinho."
       );
       return;
     }
@@ -1989,7 +1989,7 @@ export default function App() {
       return;
     }
     stopMetronome();
-    const bpm = targetBpm;
+    const bpm = originalBpm;
     const beats = beatsPerBar;
     const sub = subdivision;
     const startCtxTime = context.currentTime + 0.06;
@@ -4235,7 +4235,7 @@ export default function App() {
       if (metronomePlayingRef.current) void startMetronomeRef.current();
     }, 700);
     return () => clearTimeout(timer);
-  }, [targetBpm, beatsPerBar, subdivision]);
+  }, [originalBpm, beatsPerBar, subdivision]);
 
   const handleTapTempo = () => {
     const now = performance.now();
@@ -4602,6 +4602,9 @@ export default function App() {
   };
 
   const goToDesk = (tab: TabId = "mixer") => {
+    // O metrônomo independente mora em Criar faixa: ao entrar na mesa
+    // ele para, para não ficar tocando sem botão de parar na tela.
+    if (metronomePlayingRef.current) stopMetronome();
     setActiveTab(tab);
     setScreen("mesa");
   };
@@ -4782,6 +4785,201 @@ export default function App() {
     </div>
   );
 
+  // Compasso, clique e metrônomo moram em Criar faixa (pedido do
+  // usuário): é lá que se prepara a gravação. As configurações são as
+  // mesmas do projeto — clique sincronizado e transporte na mesa
+  // continuam refletindo o que for escolhido aqui.
+  const compassoCliqueCards = () => (
+    <div className="create-tempo-layout">
+              <div className="card">
+                <h2>COMPASSO E CLIQUE</h2>
+                <div className="form-grid">
+                  <div>
+                    <label htmlFor="bpm-original">BPM original da música</label>
+                    <input
+                      id="bpm-original"
+                      className="text-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={originalBpmInput}
+                      onChange={(e) => setOriginalBpmInput(e.target.value)}
+                      onBlur={() => {
+                        if (!originalBpmValid) {
+                          setOriginalBpmInput("120");
+                          showStatus("info", "BPM original inválido; voltei para 120. Use um valor entre 30 e 300.");
+                        } else {
+                          setOriginalBpmInput(String(originalBpm));
+                        }
+                      }}
+                      aria-describedby="bpm-original-help"
+                    />
+                    <small id="bpm-original-help" className="muted">
+                      {originalBpmValid ? "Andamento em que as faixas foram gravadas." : "Use um valor entre 30 e 300."}
+                    </small>
+                  </div>
+                  <div>
+                    <span id="time-signature-label">Compasso</span>
+                    <button
+                      className="btn btn-primary btn-block"
+                      onClick={() => setTimeSignatureOpen((open) => !open)}
+                      aria-expanded={timeSignatureOpen}
+                      aria-labelledby="time-signature-label"
+                      aria-label={`Compasso atual ${beatsPerBar} por 4. Toque para escolher outro compasso`}
+                    >
+                      {beatsPerBar}/4 {timeSignatureOpen ? "▲" : "▼"}
+                    </button>
+                    <small className="muted">Tempos por compasso: 3/4, 4/4, 5/4, 6/4…</small>
+                  </div>
+                  <div>
+                    <span id="subdivision-label">Subdivisão do clique</span>
+                    <div className="segmented" role="group" aria-labelledby="subdivision-label">
+                      {[
+                        { value: 1, label: "1", name: "semínima, um clique por tempo" },
+                        { value: 2, label: "2", name: "colcheias, dois cliques por tempo" },
+                        { value: 3, label: "3", name: "tercina, três cliques por tempo" },
+                        { value: 4, label: "4", name: "semicolcheias, quatro cliques por tempo" },
+                      ].map((option) => (
+                        <button
+                          key={option.value}
+                          className={`segmented-btn${subdivision === option.value ? " segmented-on" : ""}`}
+                          aria-pressed={subdivision === option.value}
+                          aria-label={`Subdivisão ${option.name}`}
+                          onClick={() => setSubdivision(option.value)}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                    <small className="muted">Cliques por tempo: 1, 2, 3 ou 4.</small>
+                  </div>
+                  <div>
+                    <label htmlFor="first-beat-offset">Primeiro tempo em (segundos)</label>
+                    <input
+                      id="first-beat-offset"
+                      className="text-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={offsetInput}
+                      onChange={(e) => setOffsetInput(e.target.value)}
+                      onBlur={() => setOffsetInput(String(offsetSeconds))}
+                    />
+                    <small className="muted">Se há introdução antes do tempo 1.</small>
+                  </div>
+                </div>
+
+                {timeSignatureOpen && (
+                  <div className="time-signature-box">
+                    <div className="card-head">
+                      <strong>Escolha o compasso</strong>
+                      <button
+                        className="btn btn-ghost btn-small"
+                        onClick={() => setTimeSignatureOpen(false)}
+                        aria-label="Fechar seleção de compasso"
+                      >
+                        FECHAR ✕
+                      </button>
+                    </div>
+                    <div className="time-signature-grid" role="group" aria-label="Compassos de 1 por 4 até 16 por 4">
+                      {Array.from({ length: 16 }, (_, i) => i + 1).map((beats) => (
+                        <button
+                          key={beats}
+                          className={`segmented-btn${beatsPerBar === beats ? " segmented-on" : ""}`}
+                          aria-pressed={beatsPerBar === beats}
+                          aria-label={`Compasso ${beats} por 4`}
+                          onClick={() => {
+                            setBeatsPerBar(beats);
+                            setTimeSignatureOpen(false);
+                            showStatus("info", `Compasso definido para ${beats}/4.`);
+                          }}
+                        >
+                          {beats}/4
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <label className="check-label" htmlFor="click-enabled">
+                  <input
+                    id="click-enabled"
+                    type="checkbox"
+                    checked={clickEnabled}
+                    onChange={(e) => setClickEnabled(e.target.checked)}
+                  />
+                  Clique de metrônomo junto com as faixas
+                </label>
+                <label htmlFor="click-volume">
+                  Volume do clique: {Math.round(clickVolume * 100)}%
+                </label>
+                <input
+                  id="click-volume"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={clickVolume}
+                  onChange={(e) => setClickVolume(Number(e.target.value))}
+                />
+                {(clickEnabled || playbackRate !== 1) && tracks.length > 0 && (
+                  <p className="muted">
+                    Agora: compasso {currentMusical.bar}, tempo {currentMusical.beat} de{" "}
+                    {beatsPerBar} ({beatsPerBar}/4).
+                  </p>
+                )}
+              </div>
+
+              <div className="card metronome-card">
+                <h2>METRÔNOMO</h2>
+                <div className="metronome-display">
+                  <div
+                    className="metronome-beat"
+                    aria-label={
+                      metronomePlaying
+                        ? `Metrônomo no tempo ${metronomeBeat} de ${beatsPerBar}, compasso ${metronomeBar}`
+                        : "Metrônomo parado"
+                    }
+                  >
+                    {metronomePlaying ? metronomeBeat : "–"}
+                  </div>
+                  <div className="metronome-side">
+                    <div className="beat-dots" aria-hidden="true">
+                      {Array.from({ length: beatsPerBar }, (_, i) => i + 1).map((beat) => (
+                        <span
+                          key={beat}
+                          className={`beat-dot${metronomePlaying && metronomeBeat === beat ? " beat-dot-active" : ""}`}
+                        >
+                          {beat}
+                        </span>
+                      ))}
+                    </div>
+                    <p className="muted">
+                      {metronomePlaying
+                        ? `Compasso ${metronomeBar} · ${originalBpm} BPM em ${beatsPerBar}/4.`
+                        : "Sozinho, sem as faixas, no BPM original e no compasso escolhidos aqui — para acompanhar a gravação."}
+                    </p>
+                    {metronomePlaying ? (
+                      <button className="btn btn-danger btn-block" onClick={() => stopMetronome(true)}>
+                        ■ PARAR METRÔNOMO
+                      </button>
+                    ) : (
+                      <button
+                        className="btn btn-primary btn-block"
+                        onClick={() => void startMetronome()}
+                        disabled={playing}
+                        aria-label="Iniciar metrônomo independente"
+                      >
+                        ▶ INICIAR METRÔNOMO
+                      </button>
+                    )}
+                    {playing && !metronomePlaying && (
+                      <small className="muted">Com as faixas tocando, use o clique sincronizado.</small>
+                    )}
+                  </div>
+                </div>
+              </div>
+    </div>
+  );
+
   const screenHeader = (title: string, subtitle: string) => (
     <header className="screen-header">
       <button
@@ -4944,7 +5142,7 @@ export default function App() {
                 <MenuIcon id="criar" />
                 <span>
                   <strong>Criar faixa</strong>
-                  <small>Gravar áudio e salvar no celular</small>
+                  <small>Compasso, clique e gravar áudio</small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
@@ -5617,8 +5815,12 @@ export default function App() {
 
       {screen === "criar" && (
         <section className="screen" aria-label="Criar faixa">
-          {screenHeader("Criar faixa", "Gravar áudio e salvar no celular.")}
+          {screenHeader(
+            "Criar faixa",
+            "Compasso e clique para preparar a gravação."
+          )}
           <div className="screen-content">
+            {compassoCliqueCards()}
             <div className="card screen-card create-card create-card-disabled">
               <MenuIcon id="gravar" />
               <h2>Gravar voz/instrumento</h2>
@@ -5626,9 +5828,10 @@ export default function App() {
                 <strong className="warning-text">EM DESENVOLVIMENTO</strong>
               </p>
               <p className="muted">
-                Esta parte será só para gravar áudio pelo microfone ou interface e
-                salvar a faixa no celular. Ela ainda não funciona nesta versão e
-                será desenvolvida depois.
+                A gravação pelo microfone ou interface, salvando a faixa no
+                celular, ainda está em desenvolvimento. O compasso, o clique
+                e o metrônomo acima já funcionam de verdade e ficam valendo
+                para o projeto.
               </p>
               <p className="muted">
                 Para importar faixas de áudio (WAV, MP3, M4A, OGG…) e usar o mixer, BPM e o restante da mesa,
@@ -5779,7 +5982,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · BPM e tom em tempo real
+                Versão 2026.12.25 · compasso e clique em Criar faixa
               </p>
             </div>
           </div>
@@ -7151,191 +7354,14 @@ export default function App() {
                 </p>
               </div>
 
-              <div className="card">
-                <h2>COMPASSO E CLIQUE</h2>
-                <div className="form-grid">
-                  <div>
-                    <label htmlFor="bpm-original">BPM original da música</label>
-                    <input
-                      id="bpm-original"
-                      className="text-input"
-                      type="text"
-                      inputMode="numeric"
-                      value={originalBpmInput}
-                      onChange={(e) => setOriginalBpmInput(e.target.value)}
-                      onBlur={() => {
-                        if (!originalBpmValid) {
-                          setOriginalBpmInput("120");
-                          showStatus("info", "BPM original inválido; voltei para 120. Use um valor entre 30 e 300.");
-                        } else {
-                          setOriginalBpmInput(String(originalBpm));
-                        }
-                      }}
-                      aria-describedby="bpm-original-help"
-                    />
-                    <small id="bpm-original-help" className="muted">
-                      {originalBpmValid ? "Andamento em que as faixas foram gravadas." : "Use um valor entre 30 e 300."}
-                    </small>
-                  </div>
-                  <div>
-                    <span id="time-signature-label">Compasso</span>
-                    <button
-                      className="btn btn-primary btn-block"
-                      onClick={() => setTimeSignatureOpen((open) => !open)}
-                      aria-expanded={timeSignatureOpen}
-                      aria-labelledby="time-signature-label"
-                      aria-label={`Compasso atual ${beatsPerBar} por 4. Toque para escolher outro compasso`}
-                    >
-                      {beatsPerBar}/4 {timeSignatureOpen ? "▲" : "▼"}
-                    </button>
-                    <small className="muted">Tempos por compasso: 3/4, 4/4, 5/4, 6/4…</small>
-                  </div>
-                  <div>
-                    <span id="subdivision-label">Subdivisão do clique</span>
-                    <div className="segmented" role="group" aria-labelledby="subdivision-label">
-                      {[
-                        { value: 1, label: "1", name: "semínima, um clique por tempo" },
-                        { value: 2, label: "2", name: "colcheias, dois cliques por tempo" },
-                        { value: 3, label: "3", name: "tercina, três cliques por tempo" },
-                        { value: 4, label: "4", name: "semicolcheias, quatro cliques por tempo" },
-                      ].map((option) => (
-                        <button
-                          key={option.value}
-                          className={`segmented-btn${subdivision === option.value ? " segmented-on" : ""}`}
-                          aria-pressed={subdivision === option.value}
-                          aria-label={`Subdivisão ${option.name}`}
-                          onClick={() => setSubdivision(option.value)}
-                        >
-                          {option.label}
-                        </button>
-                      ))}
-                    </div>
-                    <small className="muted">Cliques por tempo: 1, 2, 3 ou 4.</small>
-                  </div>
-                  <div>
-                    <label htmlFor="first-beat-offset">Primeiro tempo em (segundos)</label>
-                    <input
-                      id="first-beat-offset"
-                      className="text-input"
-                      type="text"
-                      inputMode="decimal"
-                      value={offsetInput}
-                      onChange={(e) => setOffsetInput(e.target.value)}
-                      onBlur={() => setOffsetInput(String(offsetSeconds))}
-                    />
-                    <small className="muted">Se há introdução antes do tempo 1.</small>
-                  </div>
-                </div>
-
-                {timeSignatureOpen && (
-                  <div className="time-signature-box">
-                    <div className="card-head">
-                      <strong>Escolha o compasso</strong>
-                      <button
-                        className="btn btn-ghost btn-small"
-                        onClick={() => setTimeSignatureOpen(false)}
-                        aria-label="Fechar seleção de compasso"
-                      >
-                        FECHAR ✕
-                      </button>
-                    </div>
-                    <div className="time-signature-grid" role="group" aria-label="Compassos de 1 por 4 até 16 por 4">
-                      {Array.from({ length: 16 }, (_, i) => i + 1).map((beats) => (
-                        <button
-                          key={beats}
-                          className={`segmented-btn${beatsPerBar === beats ? " segmented-on" : ""}`}
-                          aria-pressed={beatsPerBar === beats}
-                          aria-label={`Compasso ${beats} por 4`}
-                          onClick={() => {
-                            setBeatsPerBar(beats);
-                            setTimeSignatureOpen(false);
-                            showStatus("info", `Compasso definido para ${beats}/4.`);
-                          }}
-                        >
-                          {beats}/4
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <label className="check-label" htmlFor="click-enabled">
-                  <input
-                    id="click-enabled"
-                    type="checkbox"
-                    checked={clickEnabled}
-                    onChange={(e) => setClickEnabled(e.target.checked)}
-                  />
-                  Clique de metrônomo junto com as faixas
-                </label>
-                <label htmlFor="click-volume">
-                  Volume do clique: {Math.round(clickVolume * 100)}%
-                </label>
-                <input
-                  id="click-volume"
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  value={clickVolume}
-                  onChange={(e) => setClickVolume(Number(e.target.value))}
-                />
-                {(clickEnabled || playbackRate !== 1) && tracks.length > 0 && (
-                  <p className="muted">
-                    Agora: compasso {currentMusical.bar}, tempo {currentMusical.beat} de{" "}
-                    {beatsPerBar} ({beatsPerBar}/4).
-                  </p>
-                )}
-              </div>
-
-              <div className="card metronome-card">
-                <h2>METRÔNOMO</h2>
-                <div className="metronome-display">
-                  <div
-                    className="metronome-beat"
-                    aria-label={
-                      metronomePlaying
-                        ? `Metrônomo no tempo ${metronomeBeat} de ${beatsPerBar}, compasso ${metronomeBar}`
-                        : "Metrônomo parado"
-                    }
-                  >
-                    {metronomePlaying ? metronomeBeat : "–"}
-                  </div>
-                  <div className="metronome-side">
-                    <div className="beat-dots" aria-hidden="true">
-                      {Array.from({ length: beatsPerBar }, (_, i) => i + 1).map((beat) => (
-                        <span
-                          key={beat}
-                          className={`beat-dot${metronomePlaying && metronomeBeat === beat ? " beat-dot-active" : ""}`}
-                        >
-                          {beat}
-                        </span>
-                      ))}
-                    </div>
-                    <p className="muted">
-                      {metronomePlaying
-                        ? `Compasso ${metronomeBar} · ${targetBpm} BPM em ${beatsPerBar}/4.`
-                        : "Sozinho, sem as faixas, no BPM alvo e compasso escolhidos."}
-                    </p>
-                    {metronomePlaying ? (
-                      <button className="btn btn-danger btn-block" onClick={() => stopMetronome(true)}>
-                        ■ PARAR METRÔNOMO
-                      </button>
-                    ) : (
-                      <button
-                        className="btn btn-primary btn-block"
-                        onClick={() => void startMetronome()}
-                        disabled={playing}
-                        aria-label="Iniciar metrônomo independente"
-                      >
-                        ▶ INICIAR METRÔNOMO
-                      </button>
-                    )}
-                    {playing && !metronomePlaying && (
-                      <small className="muted">Com as faixas tocando, use o clique sincronizado.</small>
-                    )}
-                  </div>
-                </div>
+              <div className="card tempo-moved-note">
+                <p className="muted">
+                  Compasso e clique agora ficam em <strong>Criar faixa</strong>{" "}
+                  (menu principal) — é lá que você configura compasso,
+                  subdivisão, primeiro tempo e o metrônomo. As configurações
+                  continuam valendo aqui: agora {beatsPerBar}/4, clique{" "}
+                  {clickEnabled ? "ligado" : "desligado"} junto com as faixas.
+                </p>
               </div>
             </div>
           </section>

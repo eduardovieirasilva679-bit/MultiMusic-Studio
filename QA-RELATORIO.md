@@ -1079,3 +1079,36 @@ repetições programadas”.
   reais, marcar só BPM e subir bem (mudança deve entrar na hora, com
   "TEMPO REAL ATIVO" no diagnóstico), arrastar o fader, marcar só o
   tom +12/−12, desmarcar cada quadrado.
+
+## Compasso e clique em Criar faixa (2026-12-25)
+
+- **Pedido:** a partir do print da aba TEMPO/TOM, mover o cartão
+  "COMPASSO E CLIQUE" para usar só na área de Criar faixa.
+- **Mudança:** cartão COMPASSO E CLIQUE (BPM original, compasso
+  1/4–16/4, subdivisão, primeiro tempo, clique junto com as faixas
+  e volume) e cartão METRÔNOMO saíram da aba TEMPO/TOM e foram para
+  **Criar faixa** (menu principal), acima do aviso honesto de
+  gravação em desenvolvimento. A aba TEMPO/TOM ficou só com
+  diagnóstico, BPM e tom em tempo real, mais uma linha discreta
+  indicando onde compasso e clique foram parar e os valores atuais.
+- **Metrônomo de verdade em Criar faixa:** toca no BPM original e no
+  compasso configurados ali, com contagem visual (tempo/compasso);
+  trocar BPM/compasso/subdivisão com ele tocando reinicia no novo
+  valor. Ao entrar na mesa ou voltar ao menu, o metrônomo para
+  (sem ficar tocando sem botão de parar na tela).
+- **Nada quebrou:** configurações são as mesmas do projeto e
+  persistem (`multimusic-tempo`); clique sincronizado no mixer,
+  transporte com compasso, plano de repetições e Modo ao vivo
+  inalterados.
+- **Prova** (`qa-shots/compasso-criar.mjs`, fotos
+  `criar-compasso-retrato.png`, `criar-metronomo-retrato.png`,
+  `criar-compasso-paisagem.png`, `tempo-sem-compasso-retrato.png`,
+  `tempo-sem-compasso-paisagem.png`): Criar faixa com os cartões em
+  412×915 e 915×412 (lado a lado em paisagem); trocar para 5/4 em
+  Criar faixa e o transporte refletiu "120 BPM · Tom 0 · 5/4";
+  metrônomo contando "Compasso 2 · 120 BPM em 5/4"; TEMPO/TOM sem
+  cartão de compasso nem metrônomo, com a indicação discreta;
+  persistência conferida (beatsPerBar 5 salvo).
+- **Regressão:** tsc limpo, suíte completa 123/123, build sem
+  warnings novos (JS `main.5ad03e62.js`, CSS `main.6c96609c.css`).
+- **Selo:** "Versão 2026.12.25 · compasso e clique em Criar faixa".
