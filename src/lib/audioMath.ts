@@ -120,9 +120,11 @@ export function wallDuration(
   loop: LoopConfig | null
 ): number {
   if (loop && loop.additional === Infinity) return Infinity;
-  if (!loop || loop.additional === 0) {
+  if (!loop) {
     return Math.max(0, ...tracks.map((t) => t.duration - startAt));
   }
+  // additional = 0 é o plano de 1x: uma passagem só, parando no B se
+  // finish = "stop" (a seleção de faixas da passagem ainda vale).
   const endElapsed = repeatEndElapsed(startAt, loop);
   if (loop.finish === "stop") return endElapsed;
   return Math.max(

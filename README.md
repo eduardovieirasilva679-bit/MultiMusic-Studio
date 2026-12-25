@@ -100,3 +100,55 @@ Medidas: retrato 412×915 banco de canais 199px com caps 30×38px
 caps 25×30px (master 20×26px), linha 112px; iPad deitado linha 230px,
 caps 36×48px (master 29×41px). O fader de BPM não mudou.
 Selo: “Versão 2026.12.25 · faders bem menores”.
+
+## Plano de repetições por seção e faixa (2026.12.25)
+
+Na aba **LINHA DO TEMPO**, o cartão **PLANO DE REPETIÇÕES** substitui a
+repetição A/B antiga:
+
+- **Área**: vincular a uma seção (verso, refrão, ponte etc., inclusive
+  detectada automaticamente — vale do início da seção até a próxima
+  seção/fim) ou A/B manual, mostrando a área e os tempos dela.
+- **Quantidade**: de **1x a 10x** (quantas vezes a área toca), ou
+  infinito alternando as configurações de faixas em ciclo.
+- **Faixas de cada passagem**: chips com nome e cor da faixa ligam/
+  desligam quem toca em cada vez — ex.: 1ª teclado+bateria+baixo+violão,
+  2ª violão+teclado, 3ª só teclado. Atalhos TODAS e COPIAR ANTERIOR.
+  Por padrão todas tocam em todas; passagem sem faixa toca em silêncio
+  (com aviso). É uma camada sobre mute/solo/volume: fora da área tudo
+  volta ao normal sem apagar suas escolhas.
+- **Depois das repetições**: continuar a música (segue do fim da área,
+  todas as faixas de volta) ou parar (acaba no fim da última passagem).
+- Durante o play, a linha da música e o transporte mostram
+  “Repetição 2 de 3 · teclado, violao”.
+- O plano fica salvo neste aparelho (área, quantidade, fim e faixas por
+  passagem pelo nome do arquivo) e volta ao reimportar faixas com o
+  mesmo nome. Se a seção vinculada sumir, avisa e volta para o A/B
+  manual nos tempos que ela tinha; renomear mantém o vínculo.
+
+## Modo ao vivo / setlist (2026.12.25)
+
+Item próprio **Modo ao vivo** no menu principal (além de Novo projeto,
+Projetos salvos, Criar faixa, Conhecer MultiMusic Pro e Configurações).
+
+- Setlist ordenável de músicas; cada música tem suas faixas WAV
+  separadas, igual a um projeto, com nome editável, nº de faixas,
+  duração e memória estimada. Adicionar importando os WAV da música,
+  subir/descer, duplicar e remover.
+- Ao tocar, a música atual roda na mesa com o mixer funcionando
+  (volume/pan/mute/solo/master e linha da música); quando acaba —
+  respeitando o plano de repetições e o fim escolhido — a próxima
+  entra automaticamente, sem toque. Botões grandes de palco: VOLTAR,
+  TOCAR/PAUSAR, PRÓXIMA e PARAR, com música atual/próxima e posição
+  na lista (ex.: música 3 de 8). Na mesa, o transporte ganha
+  anterior/próxima durante o ao vivo.
+- Transição imediata (padrão) ou pausa curta de 2s. Sem crossfade.
+- Memória: só a música atual fica decodificada e a próxima é
+  pré-carregada se couber (a anterior é liberada). Músicas com muitas
+  faixas longas pesam — o limite prático é a memória do aparelho.
+- Os WAV não são salvos: a setlist guarda só os nomes das músicas e
+  dos arquivos; ao reabrir, reimporte os WAV de cada música
+  (botão REIMPORTAR WAV). Ajustes de mixer e marcadores de cada música
+  são lembrados durante a sessão ao trocar de música.
+
+Selo: “Versão 2026.12.25 · repetições e modo ao vivo”.

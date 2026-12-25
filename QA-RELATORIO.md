@@ -672,3 +672,71 @@ cortava 1–4px em paisagem; após compactar, valor inteiro dentro do
 banco nos três viewports (fundos 829/838, 355/359 e 303/307px).
 Curso do cap (capHalf) sincronizado no JS; fader de BPM intacto.
 Selo: “Versão 2026.12.25 · faders bem menores”.
+
+## Plano de repetições por seção e faixa (2026-12-25)
+
+- Pedido: repetições até 10x, vinculadas à área definida (ponte, verso,
+  refrão etc.), faixas definidas por passagem (1ª teclado/bateria/
+  baixo/violão, 2ª violão+teclado, 3ª só teclado) e fim definido
+  (continuar a música ou acabar nas repetições).
+- Implementado na aba LINHA DO TEMPO (cartão PLANO DE REPETIÇÕES):
+  área por seção (início até próxima seção/fim) ou A/B manual; 1x–10x
+  ou infinito com ciclo de configurações; chips nome+cor por passagem
+  com TODAS/COPIAR ANTERIOR; fim continuar/parar; indicador
+  “Repetição N de M · faixas” na linha da música, transporte e cartão.
+- Motor: ganho do plano por faixa (camada sobre mute/solo/volume),
+  agendado nos limites das passagens com rampa de ±20ms e lookahead
+  (funciona no infinito); fora da área o ganho volta a 1.
+- Persistência em `multimusic-repeat-plan` (área nome/tempos,
+  quantidade, fim, faixas por nome de arquivo); religa a seção pelo
+  nome quando os marcadores voltam; renomear mantém vínculo pelo id;
+  excluir a seção vinculada avisa e volta ao A/B manual nos tempos
+  dela. Novo projeto mantém o plano salvo para reaplicar ao reimportar.
+- Lógica pura em `src/lib/repeatPlan.ts` + testes (limites 1–10,
+  região da seção, faixas por passagem, linha do tempo das passagens,
+  ciclo do infinito, persistência sanitizada).
+- Exercitado no navegador local (412×915 e 915×412) com
+  teclado/bateria/baixo/violao sintéticos de 6s, área 00:00–00:02, 3x:
+  1ª passagem medidores das 4 faixas >0; 2ª só teclado+violao;
+  3ª só teclado; fim PARAR parou em 00:02 com aviso; fim CONTINUAR
+  seguiu depois do B com as 4 faixas de volta e tocou até o fim.
+  Vínculo de seção conferido: VERSO 00:00–00:03 até o REFRÃO.
+- Defeitos reais achados e corrigidos no teste: (1) `source.stop()`
+  antes de `source.start()` lançava InvalidStateError e quebrava o
+  play com repetições finitas; (2) Novo projeto apagava o plano salvo,
+  impedindo reaplicar ao reimportar.
+
+## Modo ao vivo / setlist (2026-12-25)
+
+- Pedido: “usarmos no ao vivo, quando acabar uma música já entra na
+  outra”, cada música com suas faixas separadas igual ao projeto.
+- Item próprio “Modo ao vivo” no menu principal, sem remover nem
+  reordenar os itens definidos (Novo projeto, Projetos salvos, Criar
+  faixa, Conhecer MultiMusic Pro, Configurações).
+- Setlist: adicionar música importando os WAV dela, nome editável,
+  nº de faixas/duração/memória estimada, subir/descer, duplicar,
+  remover e reimportar. Palco com música atual/próxima, posição
+  (N de M), botões grandes VOLTAR/TOCAR-PAUSAR/PRÓXIMA/PARAR,
+  transição imediata ou pausa de 2s, abrir a mesa com o mixer
+  funcionando e anterior/próxima no transporte da mesa.
+- Memória: só a atual decodificada; próxima pré-carregada se
+  atual+próxima ≤ ~1,2 GB estimados, senão carrega na troca com aviso;
+  anterior liberada. Persistência só da estrutura
+  (`multimusic-setlist`: nomes das músicas/arquivos + transição);
+  WAV não são salvos e a UI avisa para reimportar ao reabrir.
+  Mixer/marcadores por música lembrados na sessão.
+- Lógica pura em `src/lib/setlist.ts` + testes (fila, fim da lista,
+  reordenar, música carregada após mudança, transição, persistência).
+- Exercitado local com 3 músicas sintéticas (3s/3s/2s): avanço
+  automático 1→2→3 sem toque, fim da lista com aviso, voltar manual,
+  pausa, próxima manual, parar e mesa/mixer da música atual.
+  Fotos retrato 412×915 e paisagem 915×412 conferidas sem corte.
+- Defeito real achado e corrigido: limpar o input de arquivos antes
+  de ler a seleção esvaziava o FileList e adicionar música falhava
+  em silêncio.
+- Limitações honestas: sem crossfade (transição imediata ou pausa de
+  2s); sem pré-carga, a troca espera a decodificação da próxima;
+  plano de repetições é um só para a sessão (vale para a música que
+  estiver tocando, com a área/seção dela); WAV e ajustes por música
+  não persistem entre aberturas do app.
+- Selo final: “Versão 2026.12.25 · repetições e modo ao vivo”.

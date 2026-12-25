@@ -531,6 +531,179 @@ input[type="checkbox"] {
   border-color: var(--warning);
 }
 
+/* ---------- Plano de repetições (seção/faixa/passagem) ---------- */
+
+.repeat-plan-intro {
+  margin: 8px 0 4px;
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.45;
+}
+
+.repeat-area-mode {
+  display: flex;
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.repeat-area-mode .btn {
+  flex: 1;
+  min-height: 40px;
+}
+
+.repeat-section-box {
+  margin-top: 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.repeat-section-box > label {
+  font-size: calc(13px * var(--font-scale));
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.repeat-linked-area {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.45;
+}
+
+.repeat-finish {
+  margin: 12px 0 2px;
+  padding: 8px 10px 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: grid;
+  gap: 2px;
+}
+
+.repeat-finish legend {
+  padding: 0 6px;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 800;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+}
+
+.repeat-finish .check-label {
+  min-height: 40px;
+  align-items: flex-start;
+  padding-top: 8px;
+  line-height: 1.4;
+}
+
+.repeat-finish input[type="radio"] {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  margin-top: 1px;
+  accent-color: var(--accent);
+}
+
+.repeat-passes-title {
+  margin-bottom: 6px;
+}
+
+.repeat-passes {
+  display: grid;
+  gap: 8px;
+}
+
+.repeat-pass-row {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--panel-2);
+}
+
+.repeat-pass-current {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.repeat-pass-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-bottom: 7px;
+  font-size: calc(13px * var(--font-scale));
+}
+
+.repeat-pass-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.repeat-pass-actions .btn {
+  min-height: 32px;
+  padding: 4px 9px;
+  font-size: calc(11px * var(--font-scale));
+}
+
+.repeat-pass-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.repeat-track-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0.62;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.repeat-track-chip.chip-on {
+  color: var(--text);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  opacity: 1;
+}
+
+.repeat-track-chip:disabled {
+  cursor: default;
+}
+
+.repeat-track-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.repeat-track-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex: none;
+  border: 1px solid rgba(0, 0, 0, 0.35);
+}
+
+.repeat-current {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  font-weight: 800;
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.45;
+}
+
 .report-box {
   background: rgba(240, 201, 76, 0.1);
   border: 1px solid var(--warning);
@@ -3661,4 +3834,167 @@ input[type="checkbox"] {
 .mixer-songline-wave .waveform-bars { inset: 12% 8px; }
 @media (orientation: portrait) {
   .channel-bank { flex-basis: 27.5%; min-height: 196px; }
+}
+
+/* ---------- Modo ao vivo / setlist ---------- */
+
+.live-stage {
+  text-align: center;
+}
+
+.live-now-label {
+  margin: 0;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  font-size: calc(13px * var(--font-scale));
+}
+
+.live-now-name {
+  margin: 6px 0 2px;
+  font-size: calc(30px * var(--font-scale-display));
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.live-next-name {
+  margin: 2px 0;
+  color: var(--muted);
+  font-size: calc(16px * var(--font-scale));
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.live-position {
+  margin: 4px 0 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  font-size: calc(15px * var(--font-scale));
+}
+
+.live-controls {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr 1fr 1fr;
+  gap: 8px;
+}
+
+.live-btn {
+  min-height: 68px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: calc(20px * var(--font-scale));
+  font-weight: 900;
+}
+
+.live-btn span {
+  font-size: calc(11px * var(--font-scale));
+  letter-spacing: 0.08em;
+}
+
+.live-btn-main {
+  font-size: calc(26px * var(--font-scale));
+}
+
+.live-stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+.live-transition {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  text-align: left;
+  font-size: calc(13px * var(--font-scale));
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.live-note {
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.5;
+}
+
+.live-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.live-song {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 9px 10px;
+  background: var(--panel-2);
+}
+
+.live-song-current {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.live-song-number {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 900;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+}
+
+.live-song-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.live-song-name {
+  font-weight: 800;
+}
+
+.live-song-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.live-song-actions .btn {
+  min-height: 38px;
+}
+
+.transport-live-btn {
+  flex: none;
+  min-width: 42px;
+  min-height: 42px;
+  padding: 4px 8px;
+  font-size: 17px;
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .live-now-name {
+    font-size: calc(24px * var(--font-scale-display));
+  }
+  .live-btn {
+    min-height: 56px;
+  }
+  .transport-live-btn {
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 15px;
+  }
 }

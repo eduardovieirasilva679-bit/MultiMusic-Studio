@@ -31,6 +31,30 @@ import {
   volumeToFader,
 } from "./lib/fader";
 import type { TrackWindows } from "./lib/sectionDetection";
+import {
+  MAX_REPEAT_PASSES,
+  clampPassCount,
+  isTrackInPass,
+  passAtElapsed,
+  passInterval,
+  sanitizePersistedRepeatPlan,
+  sectionRegion,
+  toggleTrackInPass,
+  validateRepeatPlan,
+} from "./lib/repeatPlan";
+import type {
+  PassSelection,
+  PersistedRepeatPlan,
+} from "./lib/repeatPlan";
+import {
+  loadedIndexAfterChange,
+  moveItem,
+  nextSongIndex,
+  previousSongIndex,
+  sanitizePersistedSetlist,
+  transitionDelaySeconds,
+} from "./lib/setlist";
+import type { LiveTransition } from "./lib/setlist";
 
 type Track = {
   id: string;
@@ -55,15 +79,36 @@ type StatusKind = "success" | "error" | "info";
 type Status = { kind: StatusKind; text: string } | null;
 
 type TrackNodes = {
+  /** Ganho do plano de repetições (faixas da passagem), antes do volume. */
+  planGain: GainNode;
   gain: GainNode;
   pan: StereoPannerNode;
   analyser: AnalyserNode;
 };
 
+/** Plano de repetições congelado no play (área, passagens e faixas). */
+type PlaybackPlan = {
+  region: { start: number; end: number };
+  label: string;
+  totalPasses: number; // 1..10 ou Infinity
+  patternLength: number;
+  passes: PassSelection[];
+  trackKeys: Record<string, string>;
+  trackNames: Record<string, string>;
+  applies: Record<string, boolean>;
+};
+
+type CurrentPass = {
+  pass: number;
+  totalLabel: string;
+  trackNames: string[];
+} | null;
+
 type Playback = {
   ctxStart: number;
   startAt: number;
   loop: LoopConfig | null;
+  plan: PlaybackPlan | null;
   /** Duração total em segundos musicais (relógio real = wall / rate). */
   wall: number;
   longest: number;
@@ -102,11 +147,44 @@ const TEMPO_KEY = "multimusic-tempo";
 const THEME_KEY = "multimusic-theme";
 const FONT_SIZE_KEY = "multimusic-font-size";
 const TRACK_COLORS_KEY = "multimusic-track-colors";
+const REPEAT_PLAN_KEY = "multimusic-repeat-plan";
+const SETLIST_KEY = "multimusic-setlist";
+
+function readSetlist() {
+  try {
+    const raw = localStorage.getItem(SETLIST_KEY);
+    return sanitizePersistedSetlist(raw ? JSON.parse(raw) : null);
+  } catch {
+    return sanitizePersistedSetlist(null);
+  }
+}
+
+function readRepeatPlan(): PersistedRepeatPlan {
+  try {
+    const raw = localStorage.getItem(REPEAT_PLAN_KEY);
+    return sanitizePersistedRepeatPlan(raw ? JSON.parse(raw) : null);
+  } catch {
+    return sanitizePersistedRepeatPlan(null);
+  }
+}
 
 type ThemeId = "yamaha" | "ui24" | "x32" | "classico" | "roxo" | "vermelho" | "rosa" | "turquesa";
 type FontSizeId = "pequena" | "normal" | "grande" | "muito-grande";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
-type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa";
+type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa" | "aovivo";
+
+/** Música da setlist: conjunto de faixas WAV, como um projeto. */
+type LiveSong = {
+  id: string;
+  name: string;
+  /** Arquivos desta sessão (não são salvos no aparelho). */
+  files: File[];
+  fileNames: string[];
+  duration: number | null;
+  memoryBytes: number | null;
+  /** Estrutura restaurada sem os WAV: precisa reimportar. */
+  needsImport: boolean;
+};
 
 const THEMES: { id: ThemeId; label: string; swatch: string; swatch2: string }[] = [
   { id: "yamaha", label: "Azul", swatch: "#35b6e8", swatch2: "#2f7fd0" },
@@ -200,7 +278,7 @@ function saveTrackColor(sourceName: string, color: string) {
   }
 }
 
-type MenuIconId = "novo" | "salvos" | "criar" | "pro" | "importar" | "gravar" | "continuar" | "configuracoes";
+type MenuIconId = "novo" | "salvos" | "criar" | "pro" | "importar" | "gravar" | "continuar" | "configuracoes" | "aovivo";
 
 function MenuIcon({ id }: { id: MenuIconId }) {
   const paths: Record<MenuIconId, JSX.Element> = {
@@ -241,6 +319,12 @@ function MenuIcon({ id }: { id: MenuIconId }) {
     continuar: (
       <>
         <path d="m7 5 12 7-12 7Z" />
+      </>
+    ),
+    aovivo: (
+      <>
+        <path d="M4 6h11M4 12h11M4 18h7" />
+        <path d="m16 15 5 3-5 3Z" />
       </>
     ),
     configuracoes: (
@@ -818,12 +902,61 @@ export default function App() {
   const [trackMeters, setTrackMeters] = useState<Record<string, number>>({});
   const [markers, setMarkers] = useState<Marker[]>([]);
   const [status, setStatus] = useState<Status>(null);
-  const [repeatEnabled, setRepeatEnabled] = useState(false);
-  const [repeatSelectedOnly, setRepeatSelectedOnly] = useState(false);
-  const [repeatStartInput, setRepeatStartInput] = useState("0");
-  const [repeatEndInput, setRepeatEndInput] = useState("10");
-  const [repeatCount, setRepeatCount] = useState("2");
-  const [repeatFinish, setRepeatFinish] = useState<"continue" | "stop">("continue");
+  const [initialPlan] = useState<PersistedRepeatPlan>(() => readRepeatPlan());
+  const [repeatEnabled, setRepeatEnabled] = useState(initialPlan.enabled);
+  const [repeatSelectedOnly, setRepeatSelectedOnly] = useState(
+    initialPlan.selectedOnly
+  );
+  const [repeatStartInput, setRepeatStartInput] = useState(
+    initialPlan.manualStart
+  );
+  const [repeatEndInput, setRepeatEndInput] = useState(initialPlan.manualEnd);
+  // Quantas vezes a área toca no total: "1".."10" ou "infinite".
+  const [repeatCount, setRepeatCount] = useState(initialPlan.totalPasses);
+  const [repeatFinish, setRepeatFinish] = useState<"continue" | "stop">(
+    initialPlan.finish
+  );
+  const [repeatAreaMode, setRepeatAreaMode] = useState<"manual" | "section">(
+    initialPlan.areaMode
+  );
+  const [linkedSection, setLinkedSection] = useState<{
+    id: string | null;
+    name: string;
+    start: number | null;
+    end: number | null;
+  } | null>(
+    initialPlan.sectionName
+      ? {
+          id: null,
+          name: initialPlan.sectionName,
+          start: initialPlan.sectionStart,
+          end: initialPlan.sectionEnd,
+        }
+      : null
+  );
+  const [patternLength, setPatternLength] = useState(initialPlan.patternLength);
+  const [passSelections, setPassSelections] = useState<PassSelection[]>(
+    initialPlan.passes
+  );
+  const [currentPass, setCurrentPass] = useState<CurrentPass>(null);
+  const [initialSetlist] = useState(() => readSetlist());
+  const [liveSongs, setLiveSongs] = useState<LiveSong[]>(() =>
+    initialSetlist.songs.map((song) => ({
+      id: newId(),
+      name: song.name,
+      files: [],
+      fileNames: song.fileNames,
+      duration: null,
+      memoryBytes: null,
+      needsImport: true,
+    }))
+  );
+  const [liveTransition, setLiveTransition] = useState<LiveTransition>(
+    initialSetlist.transition
+  );
+  const [liveActive, setLiveActive] = useState(false);
+  const [liveIndex, setLiveIndex] = useState<number | null>(null);
+  const [liveLoading, setLiveLoading] = useState<string | null>(null);
   const [importing, setImporting] = useState<{
     current: number;
     total: number;
@@ -886,6 +1019,56 @@ export default function App() {
   const scrubRef = useRef<number | null>(null);
   const meterBuffer = useRef<Float32Array>(new Float32Array(2048));
   const warnedConfigKey = useRef<string>("");
+  const planTimer = useRef<number | null>(null);
+  const planSchedule = useRef<{ pb: Playback; nextTransition: number } | null>(
+    null
+  );
+  const currentPassKey = useRef<string>("");
+  const fallbackWarnedKey = useRef<string>("");
+  const liveFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingSongFiles = useRef<
+    { type: "add" } | { type: "reimport"; id: string } | null
+  >(null);
+  const loadedSongId = useRef<string | null>(null);
+  const liveRef = useRef<{
+    active: boolean;
+    index: number | null;
+    transition: LiveTransition;
+    songs: LiveSong[];
+  }>({ active: false, index: null, transition: "imediata", songs: [] });
+  const advanceTimer = useRef<number | null>(null);
+  const pendingLivePlay = useRef<string | null>(null);
+  const loadSongRef = useRef<
+    ((index: number, autoplay: boolean, reason?: string) => Promise<boolean>) | null
+  >(null);
+  // Pré-carga só da próxima música; a anterior é liberada ao avançar.
+  const preloadCache = useRef<
+    Map<
+      string,
+      Map<
+        string,
+        {
+          buffer: AudioBuffer;
+          duration: number;
+          peaks: number[];
+          memoryBytes: number;
+        }
+      >
+    >
+  >(new Map());
+  const songSettings = useRef<
+    Map<
+      string,
+      {
+        tracks: Record<
+          string,
+          Pick<Track, "volume" | "pan" | "mute" | "solo" | "repeat" | "color">
+        >;
+        markers: Marker[];
+      }
+    >
+  >(new Map());
+  const markersRef = useRef<Marker[]>([]);
   const clickTimer = useRef<number | null>(null);
   const clickOscillators = useRef<Set<OscillatorNode>>(new Set());
   const clickScheduledUntil = useRef<number>(-Infinity);
@@ -907,24 +1090,193 @@ export default function App() {
     () => (tracks.length ? Math.max(...tracks.map((t) => t.duration)) : 0),
     [tracks]
   );
-  const repeatStart = parseSecondsInput(repeatStartInput);
-  const repeatEnd = parseSecondsInput(repeatEndInput);
-  const additionalRepeats =
-    repeatCount === "infinite" ? Infinity : Number(repeatCount) || 0;
-  const repeatValidation = useMemo(
-    () =>
-      validateRepeat({
-        // Com 0 repetições adicionais a repetição está efetivamente desligada
-        // e não deve bloquear o play por causa de A/B.
-        enabled: repeatEnabled && additionalRepeats > 0,
-        selectedOnly: repeatSelectedOnly,
-        start: repeatStart,
-        end: repeatEnd,
-        longest: duration,
-        tracks,
-      }),
-    [repeatEnabled, additionalRepeats, repeatSelectedOnly, repeatStart, repeatEnd, duration, tracks]
+  const manualRepeatStart = parseSecondsInput(repeatStartInput);
+  const manualRepeatEnd = parseSecondsInput(repeatEndInput);
+  const sortedMarkers = useMemo(
+    () => [...markers].sort((a, b) => a.time - b.time),
+    [markers]
   );
+  // Área vinculada: trecho vivo da seção (até a próxima) ou, enquanto a
+  // seção não existe nesta sessão, os tempos salvos do plano.
+  const linkedRegionLive =
+    repeatAreaMode === "section" && linkedSection
+      ? sectionRegion(
+          markers,
+          { id: linkedSection.id, name: linkedSection.name },
+          duration
+        )
+      : null;
+  const linkedRegionSnapshot =
+    repeatAreaMode === "section" &&
+    linkedSection &&
+    linkedSection.start !== null &&
+    linkedSection.end !== null &&
+    linkedSection.end > linkedSection.start
+      ? {
+          name: linkedSection.name,
+          start: linkedSection.start,
+          end: linkedSection.end,
+        }
+      : null;
+  const effectiveRegion =
+    repeatAreaMode === "section"
+      ? linkedRegionLive ?? linkedRegionSnapshot
+      : manualRepeatStart !== null &&
+        manualRepeatEnd !== null &&
+        manualRepeatEnd > manualRepeatStart
+      ? { name: "A/B manual", start: manualRepeatStart, end: manualRepeatEnd }
+      : null;
+  const repeatStart =
+    repeatAreaMode === "section"
+      ? effectiveRegion?.start ?? null
+      : manualRepeatStart;
+  const repeatEnd =
+    repeatAreaMode === "section"
+      ? effectiveRegion?.end ?? null
+      : manualRepeatEnd;
+  const totalPasses =
+    repeatCount === "infinite"
+      ? Infinity
+      : clampPassCount(Number(repeatCount) || 1);
+  const additionalRepeats =
+    totalPasses === Infinity ? Infinity : totalPasses - 1;
+  const effectivePatternLength =
+    totalPasses === Infinity ? clampPassCount(patternLength) : totalPasses;
+  const repeatValidation = useMemo(() => {
+    const base = validateRepeat({
+      enabled: repeatEnabled,
+      selectedOnly: repeatSelectedOnly,
+      start: repeatStart,
+      end: repeatEnd,
+      longest: duration,
+      tracks,
+    });
+    if (!repeatEnabled) return base;
+    const plan = validateRepeatPlan({
+      totalPasses,
+      patternLength: effectivePatternLength,
+      passes: passSelections,
+      trackKeys: tracks.map((t) => t.sourceName.toLowerCase()),
+      region: effectiveRegion,
+      areaMode: repeatAreaMode,
+      sectionName: linkedSection?.name ?? null,
+    });
+    return {
+      errors: [...base.errors, ...plan.errors],
+      warnings: [...base.warnings, ...plan.warnings],
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    repeatEnabled,
+    repeatSelectedOnly,
+    repeatStart,
+    repeatEnd,
+    duration,
+    tracks,
+    totalPasses,
+    effectivePatternLength,
+    passSelections,
+    repeatAreaMode,
+    linkedSection,
+  ]);
+
+  // Persiste o plano neste aparelho: área vinculada (nome e tempos),
+  // quantidade de repetições e faixas de cada passagem pelo nome do
+  // arquivo. Ao reimportar faixas com o mesmo nome, o plano volta.
+  useEffect(() => {
+    try {
+      const plan: PersistedRepeatPlan = {
+        enabled: repeatEnabled,
+        areaMode: repeatAreaMode,
+        sectionName: linkedSection?.name ?? null,
+        sectionStart: linkedRegionLive?.start ?? linkedSection?.start ?? null,
+        sectionEnd: linkedRegionLive?.end ?? linkedSection?.end ?? null,
+        manualStart: repeatStartInput,
+        manualEnd: repeatEndInput,
+        totalPasses: repeatCount,
+        patternLength,
+        passes: passSelections,
+        finish: repeatFinish,
+        selectedOnly: repeatSelectedOnly,
+      };
+      localStorage.setItem(REPEAT_PLAN_KEY, JSON.stringify(plan));
+    } catch {
+      /* armazenamento indisponível: o plano vale só nesta sessão */
+    }
+  }, [
+    repeatEnabled,
+    repeatAreaMode,
+    linkedSection,
+    linkedRegionLive,
+    repeatStartInput,
+    repeatEndInput,
+    repeatCount,
+    patternLength,
+    passSelections,
+    repeatFinish,
+    repeatSelectedOnly,
+  ]);
+
+  // Vínculo com a seção: religa pelo nome quando os marcadores aparecem
+  // (detecção automática/reimportação), acompanha renomeação pelo id e,
+  // se a seção vinculada sumir, avisa e volta para o A/B manual com os
+  // tempos que ela tinha — sem quebrar nem apagar o plano.
+  useEffect(() => {
+    if (repeatAreaMode !== "section" || !linkedSection) return;
+    const byId = linkedSection.id
+      ? markers.find((m) => m.id === linkedSection.id)
+      : undefined;
+    if (byId) {
+      const region = sectionRegion(markers, { id: byId.id }, duration);
+      if (
+        region &&
+        (region.name !== linkedSection.name ||
+          region.start !== linkedSection.start ||
+          region.end !== linkedSection.end)
+      ) {
+        setLinkedSection({
+          id: byId.id,
+          name: region.name,
+          start: region.start,
+          end: region.end,
+        });
+      }
+      return;
+    }
+    const byName = markers.find(
+      (m) => m.name.trim().toLowerCase() === linkedSection.name.trim().toLowerCase()
+    );
+    if (byName) {
+      const region = sectionRegion(markers, { id: byName.id }, duration);
+      if (region) {
+        setLinkedSection({
+          id: byName.id,
+          name: region.name,
+          start: region.start,
+          end: region.end,
+        });
+      }
+      return;
+    }
+    if (linkedSection.id) {
+      // Estava vinculada nesta sessão e a seção sumiu (excluída ou
+      // substituída pela detecção): volta para o A/B manual.
+      const warnKey = `${linkedSection.id}|${linkedSection.name}`;
+      if (linkedSection.start !== null)
+        setRepeatStartInput(String(linkedSection.start));
+      if (linkedSection.end !== null)
+        setRepeatEndInput(String(linkedSection.end));
+      setRepeatAreaMode("manual");
+      if (fallbackWarnedKey.current !== warnKey) {
+        fallbackWarnedKey.current = warnKey;
+        showStatus(
+          "info",
+          `A seção “${linkedSection.name}” não existe mais: a repetição voltou para o A/B manual nos tempos que ela tinha. Vincule outra seção quando quiser.`
+        );
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [markers, repeatAreaMode, linkedSection, duration]);
 
   const parsedOriginalBpm = Number(originalBpmInput.replace(",", "."));
   const originalBpmValid =
@@ -967,6 +1319,34 @@ export default function App() {
     }
   }, [originalBpm, targetBpm, bpmChangeEnabled, pitchChangeEnabled, semitones, beatsPerBar, subdivision, clickEnabled, clickVolume, offsetSeconds]);
 
+  markersRef.current = markers;
+  liveRef.current = {
+    active: liveActive,
+    index: liveIndex,
+    transition: liveTransition,
+    songs: liveSongs,
+  };
+
+  // Persiste só a estrutura da setlist (nomes das músicas e dos
+  // arquivos) e a transição. Os WAV não são salvos: ao reabrir, cada
+  // música pede para reimportar os arquivos dela.
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        SETLIST_KEY,
+        JSON.stringify({
+          songs: liveSongs.map((song) => ({
+            name: song.name,
+            fileNames: song.fileNames,
+          })),
+          transition: liveTransition,
+        })
+      );
+    } catch {
+      /* armazenamento indisponível: setlist vale só nesta sessão */
+    }
+  }, [liveSongs, liveTransition]);
+
   const showStatus = (kind: StatusKind, text: string) =>
     setStatus({ kind, text });
 
@@ -978,6 +1358,10 @@ export default function App() {
       b: repeatEnd,
       c: repeatCount,
       f: repeatFinish,
+      area: repeatAreaMode,
+      secao: linkedSection ? [linkedSection.id, repeatStart, repeatEnd] : null,
+      padrao: effectivePatternLength,
+      passagens: passSelections.slice(0, effectivePatternLength),
       ids: tracks.filter((t) => t.repeat).map((t) => t.id).sort(),
       bpmOriginal: originalBpm,
       // Só o que está VALENDO entra na chave: mexer nos valores preparados
@@ -1218,8 +1602,19 @@ export default function App() {
     showStatus("info", `Metrônomo tocando a ${bpm} BPM em ${beats}/4.`);
   };
 
+  const stopPlanScheduler = () => {
+    if (planTimer.current !== null) {
+      window.clearInterval(planTimer.current);
+      planTimer.current = null;
+    }
+    planSchedule.current = null;
+    currentPassKey.current = "";
+    setCurrentPass(null);
+  };
+
   const stopSources = () => {
     stopClickScheduler();
+    stopPlanScheduler();
     sourcesByTrack.current.forEach((sources) => {
       sources.forEach((source) => {
         try {
@@ -1237,6 +1632,7 @@ export default function App() {
     sourcesByTrack.current.clear();
     nodes.current.forEach((n) => {
       try {
+        n.planGain.disconnect();
         n.gain.disconnect();
         n.pan.disconnect();
         n.analyser.disconnect();
@@ -1280,6 +1676,94 @@ export default function App() {
     };
   }, []);
 
+  /**
+   * Agenda os ganhos do plano nos limites de cada passagem, com rampa
+   * curta (±20ms) para trocar de faixas sem clique/estalo. É uma camada
+   * sobre mute/solo/volume: fora da área (antes/depois) o ganho volta a
+   * 1 e as escolhas do usuário ficam intactas. Lookahead de ~2,5s para
+   * funcionar também no infinito.
+   */
+  const planGainValue = (
+    plan: PlaybackPlan,
+    trackId: string,
+    phase: { phase: string; patternIndex: number }
+  ): number => {
+    if (!plan.applies[trackId] || phase.phase !== "in") return 1;
+    return isTrackInPass(
+      plan.passes[phase.patternIndex] ?? null,
+      plan.trackKeys[trackId] ?? ""
+    )
+      ? 1
+      : 0;
+  };
+
+  const startPlanScheduler = (context: AudioContext, pb: Playback) => {
+    stopPlanScheduler();
+    const plan = pb.plan;
+    if (!plan) return;
+    // Transições: entrada na área (se o play começa antes dela) e o fim
+    // de cada passagem. nextTransition conta a partir da entrada.
+    const hasEntry = pb.startAt < plan.region.start;
+    planSchedule.current = { pb, nextTransition: 0 };
+    const transitionAt = (index: number) => {
+      if (hasEntry && index === 0) {
+        return {
+          elapsed: plan.region.start - pb.startAt,
+          from: { phase: "before", patternIndex: 0 },
+          to: { phase: "in", patternIndex: 0 },
+        };
+      }
+      const pass = hasEntry ? index : index + 1;
+      const { endElapsed } = passInterval(pass, pb.startAt, plan.region);
+      const isLast =
+        plan.totalPasses !== Infinity && pass >= plan.totalPasses;
+      return {
+        elapsed: endElapsed,
+        from: {
+          phase: "in",
+          patternIndex: (pass - 1) % plan.patternLength,
+        },
+        to: isLast
+          ? { phase: "after", patternIndex: 0 }
+          : { phase: "in", patternIndex: pass % plan.patternLength },
+        isLast,
+      };
+    };
+    const tick = () => {
+      const schedule = planSchedule.current;
+      if (!schedule || schedule.pb !== pb || playback.current !== pb) return;
+      const elapsedMusical = (context.currentTime - pb.ctxStart) * pb.rate;
+      const horizon = elapsedMusical + 2.5 * pb.rate;
+      for (;;) {
+        const transition = transitionAt(schedule.nextTransition);
+        if (transition.elapsed > horizon) break;
+        const when = pb.ctxStart + transition.elapsed / pb.rate;
+        nodes.current.forEach((node, trackId) => {
+          const from = planGainValue(plan, trackId, transition.from);
+          const to = planGainValue(plan, trackId, transition.to);
+          if (from === to) return;
+          const param = node.planGain.gain;
+          if (when - 0.02 > context.currentTime) {
+            param.setValueAtTime(from, when - 0.02);
+            param.linearRampToValueAtTime(to, when + 0.02);
+          } else {
+            param.setTargetAtTime(to, context.currentTime, 0.015);
+          }
+        });
+        schedule.nextTransition += 1;
+        if ("isLast" in transition && transition.isLast) {
+          if (planTimer.current !== null) {
+            window.clearInterval(planTimer.current);
+            planTimer.current = null;
+          }
+          break;
+        }
+      }
+    };
+    tick();
+    planTimer.current = window.setInterval(tick, 250);
+  };
+
   const currentVisualPosition = (): number => {
     const pb = playback.current;
     const context = audioContext.current;
@@ -1290,17 +1774,42 @@ export default function App() {
 
   const finishPlayback = () => {
     const pb = playback.current;
-    const stoppedAtB =
-      pb?.loop && pb.loop.finish === "stop" && pb.loop.additional > 0;
+    const stoppedAtB = pb?.loop && pb.loop.finish === "stop";
     const endPosition = stoppedAtB && pb?.loop ? pb.loop.end : 0;
     stopSources();
     setPlaying(false);
     setPaused(false);
     setPosition(endPosition);
+    // Modo ao vivo: acabou a música (respeitando o plano de repetições
+    // e o fim escolhido), a próxima entra sozinha, sem toque.
+    const live = liveRef.current;
+    if (live.active && live.index !== null) {
+      const nextIdx = nextSongIndex(live.index, live.songs.length);
+      if (nextIdx !== null) {
+        const next = live.songs[nextIdx];
+        const delay = transitionDelaySeconds(live.transition);
+        showStatus(
+          "success",
+          delay > 0
+            ? `Música concluída. Próxima em ${delay}s: “${next.name}” (${nextIdx + 1} de ${live.songs.length}).`
+            : `Música concluída — entrando “${next.name}” (${nextIdx + 1} de ${live.songs.length}).`
+        );
+        advanceTimer.current = window.setTimeout(() => {
+          advanceTimer.current = null;
+          void loadSongRef.current?.(nextIdx, true, `Tocando “${next.name}”.`);
+        }, delay * 1000);
+        return;
+      }
+      showStatus(
+        "success",
+        "Fim da setlist: a última música terminou. Obrigado!"
+      );
+      return;
+    }
     showStatus(
       "success",
       stoppedAtB
-        ? "Repetições concluídas — parado no ponto B."
+        ? `Repetições concluídas — parado no fim da área${pb?.plan ? ` (${pb.plan.label})` : ""}.`
         : "Reprodução concluída."
     );
   };
@@ -1329,6 +1838,40 @@ export default function App() {
     setPosition(
       clamp(visualPosition(elapsedMusical, pb.startAt, pb.loop), 0, pb.longest)
     );
+    if (pb.plan) {
+      const phase = passAtElapsed(
+        elapsedMusical,
+        pb.startAt,
+        pb.plan.region,
+        pb.plan.totalPasses,
+        pb.plan.patternLength
+      );
+      const key =
+        phase.phase === "in" ? `${phase.pass}|${phase.patternIndex}` : phase.phase;
+      if (key !== currentPassKey.current) {
+        currentPassKey.current = key;
+        if (phase.phase === "in") {
+          const selection = pb.plan.passes[phase.patternIndex] ?? null;
+          const names = Object.keys(pb.plan.trackNames)
+            .filter(
+              (id) =>
+                pb.plan!.applies[id] &&
+                isTrackInPass(selection, pb.plan!.trackKeys[id] ?? "")
+            )
+            .map((id) => pb.plan!.trackNames[id]);
+          setCurrentPass({
+            pass: phase.pass,
+            totalLabel:
+              pb.plan.totalPasses === Infinity
+                ? "∞"
+                : String(pb.plan.totalPasses),
+            trackNames: names,
+          });
+        } else {
+          setCurrentPass(null);
+        }
+      }
+    }
     const meters: Record<string, number> = {};
     nodes.current.forEach((n, id) => {
       meters[id] = rmsLevel(n.analyser);
@@ -1504,6 +2047,371 @@ export default function App() {
     showStatus("info", `Faixa “${track.name}” removida.`);
   };
 
+  /* ---------- Modo ao vivo / setlist ----------
+     Cada música é um conjunto de faixas WAV, como um projeto. Só a
+     música atual fica decodificada (e a próxima pré-carregada, se a
+     memória permitir); a anterior é liberada ao avançar. Os WAV não
+     são salvos no aparelho: persiste só a estrutura da setlist. */
+
+  const saveCurrentSongSettings = () => {
+    const id = loadedSongId.current;
+    if (!id) return;
+    const settings: Record<
+      string,
+      Pick<Track, "volume" | "pan" | "mute" | "solo" | "repeat" | "color">
+    > = {};
+    tracksRef.current.forEach((t) => {
+      settings[t.sourceName.toLowerCase()] = {
+        volume: t.volume,
+        pan: t.pan,
+        mute: t.mute,
+        solo: t.solo,
+        repeat: t.repeat,
+        color: t.color,
+      };
+    });
+    songSettings.current.set(id, { tracks: settings, markers: markersRef.current });
+  };
+
+  const decodeSongTracks = async (song: LiveSong) => {
+    const context = getAudioContext();
+    const cached = preloadCache.current.get(song.id);
+    const saved = songSettings.current.get(song.id);
+    const savedColors = readTrackColors();
+    const newTracks: Track[] = [];
+    const newBuffers = new Map<string, AudioBuffer>();
+    const report: string[] = [];
+    const usedNames = new Set<string>();
+    for (const file of song.files.slice(0, MAX_TRACKS)) {
+      const baseName = file.name.replace(/\.[^/.]+$/, "") || "Faixa";
+      try {
+        let entry = cached?.get(baseName.toLowerCase());
+        if (!entry) {
+          const data = await file.arrayBuffer();
+          const buffer = await context.decodeAudioData(data.slice(0));
+          if (buffer.duration <= 0) throw new Error("duração zero");
+          const channels = Array.from(
+            { length: buffer.numberOfChannels },
+            (_, ch) => buffer.getChannelData(ch)
+          );
+          entry = {
+            buffer,
+            duration: buffer.duration,
+            peaks: computePeaks(channels),
+            memoryBytes: decodedMemoryBytes(
+              buffer.length,
+              buffer.numberOfChannels
+            ),
+          };
+        }
+        let name = baseName;
+        let suffix = 2;
+        while (usedNames.has(name.toLowerCase())) {
+          name = `${baseName} (${suffix})`;
+          suffix += 1;
+        }
+        usedNames.add(name.toLowerCase());
+        const preset = saved?.tracks[baseName.toLowerCase()];
+        const track: Track = {
+          id: newId(),
+          file,
+          name,
+          sourceName: baseName,
+          color:
+            preset?.color ||
+            savedColors[baseName.toLowerCase()] ||
+            CHANNEL_COLORS[newTracks.length % CHANNEL_COLORS.length],
+          volume: preset?.volume ?? 1,
+          pan: preset?.pan ?? 0,
+          mute: preset?.mute ?? false,
+          solo: preset?.solo ?? false,
+          repeat: preset?.repeat ?? false,
+          duration: entry.duration,
+          peaks: entry.peaks,
+          memoryBytes: entry.memoryBytes,
+        };
+        newBuffers.set(track.id, entry.buffer);
+        newTracks.push(track);
+      } catch {
+        report.push(
+          `“${file.name}” recusado: não foi possível decodificar o WAV.`
+        );
+      }
+    }
+    return { tracks: newTracks, buffers: newBuffers, report };
+  };
+
+  const preloadNextSong = async (index: number) => {
+    const songs = liveRef.current.songs;
+    const nextIdx = nextSongIndex(index, songs.length);
+    // Libera pré-cargas que não são a próxima música.
+    const keepId = nextIdx !== null ? songs[nextIdx].id : null;
+    Array.from(preloadCache.current.keys()).forEach((id) => {
+      if (id !== keepId) preloadCache.current.delete(id);
+    });
+    if (nextIdx === null) return;
+    const next = songs[nextIdx];
+    if (next.needsImport || next.files.length === 0) return;
+    if (preloadCache.current.has(next.id)) return;
+    const currentMemory = tracksRef.current.reduce(
+      (sum, t) => sum + t.memoryBytes,
+      0
+    );
+    if (
+      next.memoryBytes !== null &&
+      currentMemory + next.memoryBytes > MEMORY_WARN_BYTES
+    ) {
+      showStatus(
+        "info",
+        `Pré-carga da próxima música (“${next.name}”) pulada para não estourar a memória: ela carrega na hora da troca, com uma pausa curta.`
+      );
+      return;
+    }
+    try {
+      const context = getAudioContext();
+      const cache = new Map<
+        string,
+        {
+          buffer: AudioBuffer;
+          duration: number;
+          peaks: number[];
+          memoryBytes: number;
+        }
+      >();
+      for (const file of next.files.slice(0, MAX_TRACKS)) {
+        const baseName = file.name.replace(/\.[^/.]+$/, "") || "Faixa";
+        const data = await file.arrayBuffer();
+        const buffer = await context.decodeAudioData(data.slice(0));
+        const channels = Array.from(
+          { length: buffer.numberOfChannels },
+          (_, ch) => buffer.getChannelData(ch)
+        );
+        cache.set(baseName.toLowerCase(), {
+          buffer,
+          duration: buffer.duration,
+          peaks: computePeaks(channels),
+          memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
+        });
+      }
+      // Só guarda se continua sendo a próxima (a lista pode ter mudado).
+      const now = liveRef.current;
+      if (
+        now.index !== null &&
+        nextSongIndex(now.index, now.songs.length) !== null &&
+        now.songs[nextSongIndex(now.index, now.songs.length)!].id === next.id
+      ) {
+        preloadCache.current.set(next.id, cache);
+      }
+    } catch {
+      /* pré-carga é otimização: se falhar, carrega na troca */
+    }
+  };
+
+  const loadSong = async (
+    index: number,
+    autoplay: boolean,
+    reason?: string
+  ): Promise<boolean> => {
+    const song = liveRef.current.songs[index];
+    if (!song) return false;
+    if (song.needsImport || song.files.length === 0) {
+      showStatus(
+        "error",
+        `A música “${song.name}” precisa reimportar os arquivos WAV dela (${song.fileNames.join(", ") || "sem arquivos salvos"}). Toque em REIMPORTAR na setlist.`
+      );
+      return false;
+    }
+    if (advanceTimer.current !== null) {
+      window.clearTimeout(advanceTimer.current);
+      advanceTimer.current = null;
+    }
+    saveCurrentSongSettings();
+    stopSources();
+    setPlaying(false);
+    setPaused(false);
+    setLiveLoading(song.name);
+    try {
+      const decoded = await decodeSongTracks(song);
+      if (decoded.tracks.length === 0) {
+        showStatus(
+          "error",
+          `Nenhuma faixa válida em “${song.name}”. ${decoded.report.join(" ")}`
+        );
+        return false;
+      }
+      // Libera a música anterior: só a atual (e a próxima pré-carregada)
+      // ficam decodificadas na memória.
+      buffers.current = decoded.buffers;
+      stretchedBuffers.current.clear();
+      stretchGeneration.current += 1;
+      loadedSongId.current = song.id;
+      setLiveIndex(index);
+      setProjectName(song.name);
+      setMarkers(songSettings.current.get(song.id)?.markers ?? []);
+      setPosition(0);
+      setScrub(null);
+      scrubRef.current = null;
+      if (autoplay) pendingLivePlay.current = reason ?? `Tocando “${song.name}”.`;
+      setTracks(decoded.tracks);
+      setImportReport(decoded.report);
+      const memory = decoded.tracks.reduce((sum, t) => sum + t.memoryBytes, 0);
+      setLiveSongs((old) =>
+        old.map((s) =>
+          s.id === song.id
+            ? {
+                ...s,
+                duration: Math.max(...decoded.tracks.map((t) => t.duration)),
+                memoryBytes: memory,
+              }
+            : s
+        )
+      );
+      void preloadNextSong(index);
+      if (!autoplay) {
+        showStatus("success", `Música “${song.name}” carregada na mesa.`);
+      }
+      return true;
+    } finally {
+      setLiveLoading(null);
+    }
+  };
+
+  loadSongRef.current = loadSong;
+
+  const playLiveSong = async (index: number) => {
+    setLiveActive(true);
+    liveRef.current.active = true;
+    const song = liveRef.current.songs[index];
+    if (!song) return;
+    if (loadedSongId.current === song.id && tracksRef.current.length > 0) {
+      setLiveIndex(index);
+      if (!playing) await playAudio(position >= duration ? 0 : undefined);
+      void preloadNextSong(index);
+      return;
+    }
+    await loadSong(index, true);
+  };
+
+  const liveGoTo = async (index: number | null, autoplay = true) => {
+    if (index === null) return;
+    setLiveActive(true);
+    liveRef.current.active = true;
+    await loadSong(index, autoplay);
+  };
+
+  const stopLive = () => {
+    if (advanceTimer.current !== null) {
+      window.clearTimeout(advanceTimer.current);
+      advanceTimer.current = null;
+    }
+    pendingLivePlay.current = null;
+    stopPlayback();
+    showStatus("info", "Ao vivo parado. A setlist continua montada.");
+  };
+
+  const exitLive = () => {
+    if (advanceTimer.current !== null) {
+      window.clearTimeout(advanceTimer.current);
+      advanceTimer.current = null;
+    }
+    setLiveActive(false);
+    liveRef.current.active = false;
+    showStatus(
+      "info",
+      "Modo ao vivo desligado: a música atual não avança sozinha para a próxima."
+    );
+  };
+
+  /** Valida os WAV de uma música e mede duração/memória, sem reter buffers. */
+  const measureSongFiles = async (files: File[]) => {
+    const context = getAudioContext();
+    const valid: File[] = [];
+    const report: string[] = [];
+    let duration = 0;
+    let memory = 0;
+    for (const file of files.slice(0, MAX_TRACKS)) {
+      if (!file.name.toLowerCase().endsWith(".wav")) {
+        report.push(`“${file.name}” recusado: não é um arquivo .wav.`);
+        continue;
+      }
+      try {
+        const data = await file.arrayBuffer();
+        const buffer = await context.decodeAudioData(data.slice(0));
+        if (buffer.duration <= 0) throw new Error("duração zero");
+        valid.push(file);
+        duration = Math.max(duration, buffer.duration);
+        memory += decodedMemoryBytes(buffer.length, buffer.numberOfChannels);
+      } catch {
+        report.push(`“${file.name}” recusado: WAV inválido ou corrompido.`);
+      }
+    }
+    if (files.length > MAX_TRACKS) {
+      report.push(
+        `Limite de ${MAX_TRACKS} faixas por música: ${files.length - MAX_TRACKS} arquivo(s) ficaram de fora.`
+      );
+    }
+    return { valid, report, duration, memory };
+  };
+
+  const handleSongFiles = async (files: FileList | null) => {
+    const action = pendingSongFiles.current;
+    pendingSongFiles.current = null;
+    // Captura os arquivos ANTES de limpar o input: limpar esvazia o
+    // FileList e a seleção se perderia.
+    const selected = files ? Array.from(files) : [];
+    if (liveFileInputRef.current) liveFileInputRef.current.value = "";
+    if (selected.length === 0 || !action) return;
+    setLiveLoading(action.type === "add" ? "nova música" : "reimportação");
+    try {
+      const measured = await measureSongFiles(selected);
+      if (measured.valid.length === 0) {
+        showStatus(
+          "error",
+          `Nenhum WAV válido selecionado. ${measured.report.join(" ")}`
+        );
+        return;
+      }
+      if (action.type === "add") {
+        const song: LiveSong = {
+          id: newId(),
+          name: `Música ${liveRef.current.songs.length + 1}`,
+          files: measured.valid,
+          fileNames: measured.valid.map((f) => f.name),
+          duration: measured.duration,
+          memoryBytes: measured.memory,
+          needsImport: false,
+        };
+        setLiveSongs((old) => [...old, song]);
+        showStatus(
+          "success",
+          `“${song.name}” entrou na setlist com ${measured.valid.length} faixa(s) (${formatTime(measured.duration)}). Renomeie na lista se quiser.${measured.report.length ? ` ${measured.report.join(" ")}` : ""}`
+        );
+      } else {
+        setLiveSongs((old) =>
+          old.map((s) =>
+            s.id === action.id
+              ? {
+                  ...s,
+                  files: measured.valid,
+                  fileNames: measured.valid.map((f) => f.name),
+                  duration: measured.duration,
+                  memoryBytes: measured.memory,
+                  needsImport: false,
+                }
+              : s
+          )
+        );
+        preloadCache.current.delete(action.id);
+        showStatus(
+          "success",
+          `Arquivos reimportados: ${measured.valid.length} faixa(s) prontas.${measured.report.length ? ` ${measured.report.join(" ")}` : ""}`
+        );
+      }
+    } finally {
+      setLiveLoading(null);
+    }
+  };
+
   const isTransformReady = (): boolean =>
     !needsTransform ||
     tracks.every(
@@ -1519,7 +2427,7 @@ export default function App() {
       return;
     }
     if (repeatEnabled && repeatValidation.errors.length > 0) {
-      showStatus("error", `Repetição A/B inválida: ${repeatValidation.errors[0]}`);
+      showStatus("error", `Plano de repetições inválido: ${repeatValidation.errors[0]}`);
       return;
     }
 
@@ -1537,7 +2445,7 @@ export default function App() {
     }
 
     const loop: LoopConfig | null =
-      repeatEnabled && repeatStart !== null && repeatEnd !== null && additionalRepeats > 0
+      repeatEnabled && repeatStart !== null && repeatEnd !== null
         ? {
             start: repeatStart,
             end: repeatEnd,
@@ -1546,6 +2454,24 @@ export default function App() {
           }
         : null;
     if (loop && startAt >= loop.end) startAt = loop.start;
+    const plan: PlaybackPlan | null =
+      loop && effectiveRegion
+        ? {
+            region: { start: loop.start, end: loop.end },
+            label:
+              repeatAreaMode === "section" && linkedSection
+                ? linkedSection.name
+                : "A/B manual",
+            totalPasses,
+            patternLength: effectivePatternLength,
+            passes: passSelections,
+            trackKeys: Object.fromEntries(
+              tracks.map((t) => [t.id, t.sourceName.toLowerCase()])
+            ),
+            trackNames: Object.fromEntries(tracks.map((t) => [t.id, t.name])),
+            applies: {},
+          }
+        : null;
 
     // Híbrido robusto: se os buffers ajustados (tom preservado) ainda
     // não estão prontos, toca JÁ com playbackRate (andamento e tom
@@ -1578,6 +2504,7 @@ export default function App() {
         needsTransform && transformReady
           ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
           : originalBuffer;
+      const planGain = context.createGain();
       const gain = context.createGain();
       const pan = context.createStereoPanner();
       const analyser = context.createAnalyser();
@@ -1585,16 +2512,30 @@ export default function App() {
       const audible = !track.mute && (!hasSolo || track.solo);
       gain.gain.value = audible ? track.volume : 0;
       pan.pan.value = track.pan;
+      planGain.connect(gain);
       gain.connect(pan);
       pan.connect(analyser);
       analyser.connect(masterGainRef.current!);
-      nodes.current.set(track.id, { gain, pan, analyser });
+      nodes.current.set(track.id, { planGain, gain, pan, analyser });
 
       const canRepeat =
         !!loop &&
         (!repeatSelectedOnly || track.repeat) &&
         loop.end <= track.duration;
       wallTracks.push({ duration: track.duration, canRepeat });
+      if (plan) {
+        // Com "somente RPT", quem não repete toca a música normalmente,
+        // sem o plano calar a faixa; as demais seguem as passagens.
+        plan.applies[track.id] = !repeatSelectedOnly || track.repeat;
+        const phase = passAtElapsed(
+          0,
+          startAt,
+          plan.region,
+          plan.totalPasses,
+          plan.patternLength
+        );
+        planGain.gain.value = planGainValue(plan, track.id, phase);
+      }
 
       const sources: AudioBufferSourceNode[] = [];
       if (startAt < track.duration) {
@@ -1607,7 +2548,8 @@ export default function App() {
         const pitchFactor = Math.pow(2, effectiveSemitones / 12);
         source.playbackRate.value = usingFallback ? rate * pitchFactor : 1;
         const posDivisor = usingFallback ? 1 : rate;
-        source.connect(gain);
+        source.connect(planGain);
+        let loopEndElapsed: number | null = null;
         if (canRepeat && loop) {
           source.loop = true;
           source.loopStart = loop.start / posDivisor;
@@ -1616,17 +2558,16 @@ export default function App() {
             const endElapsed =
               loop.end - startAt +
               loop.additional * (loop.end - loop.start);
-            // endElapsed é tempo musical; no relógio real divide pela taxa.
-            source.stop(ctxStart + endElapsed / rate);
+            loopEndElapsed = endElapsed;
             if (loop.finish === "continue" && loop.end < buffer.duration) {
-              // Continuação pelo mesmo gain/pan: volume, pan, mute e solo
+              // Continuação pelo mesmo planGain/gain/pan: volume, pan, mute e solo
               // ao vivo valem também para o trecho depois do B.
               const continuation = context.createBufferSource();
               continuation.buffer = buffer;
               continuation.playbackRate.value = usingFallback
                 ? rate * Math.pow(2, effectiveSemitones / 12)
                 : 1;
-              continuation.connect(gain);
+              continuation.connect(planGain);
               continuation.start(
                 ctxStart + endElapsed / rate,
                 loop.end / (usingFallback ? 1 : rate)
@@ -1636,6 +2577,12 @@ export default function App() {
           }
         }
         source.start(ctxStart, startAt / (usingFallback ? 1 : rate));
+        if (loopEndElapsed !== null) {
+          // stop() só depois do start(): antes, o Chrome lança
+          // InvalidStateError e o play com repetições finitas quebra.
+          // loopEndElapsed é tempo musical; no relógio real divide pela taxa.
+          source.stop(ctxStart + loopEndElapsed / rate);
+        }
         sources.push(source);
       }
       sourcesByTrack.current.set(track.id, sources);
@@ -1645,6 +2592,7 @@ export default function App() {
       ctxStart,
       startAt,
       loop,
+      plan,
       wall: wallDuration(startAt, wallTracks, loop),
       longest,
       configKey: repeatConfigKey(),
@@ -1657,6 +2605,7 @@ export default function App() {
       offsetSeconds,
     };
     startClickScheduler(context, playback.current);
+    startPlanScheduler(context, playback.current);
     setPosition(startAt);
     setPlaying(true);
     setPaused(false);
@@ -1682,6 +2631,11 @@ export default function App() {
   };
 
   const stopPlayback = () => {
+    if (advanceTimer.current !== null) {
+      window.clearTimeout(advanceTimer.current);
+      advanceTimer.current = null;
+    }
+    pendingLivePlay.current = null;
     pendingPlay.current = null;
     stopSources();
     setPlaying(false);
@@ -1694,6 +2648,15 @@ export default function App() {
   // atual com a nova configuração (fontes já criadas não mudam sozinhas).
   const playAudioRef = useRef(playAudio);
   playAudioRef.current = playAudio;
+
+  // Música da setlist recém-carregada: toca assim que as faixas dela
+  // entram no estado (play com o estado já atualizado).
+  useEffect(() => {
+    if (!pendingLivePlay.current || tracks.length === 0) return;
+    const reason = pendingLivePlay.current;
+    pendingLivePlay.current = null;
+    void playAudioRef.current(0, reason);
+  }, [tracks]);
   const repeatKeyNow = repeatConfigKey();
   useEffect(() => {
     if (!playing || !playback.current) return;
@@ -2100,12 +3063,15 @@ export default function App() {
     scrubRef.current = null;
     setPlaying(false);
     setPaused(false);
-    setRepeatEnabled(false);
-    setRepeatSelectedOnly(false);
-    setRepeatStartInput("0");
-    setRepeatEndInput("10");
-    setRepeatCount("2");
-    setRepeatFinish("continue");
+    // O plano de repetições salvo neste aparelho é mantido: ao
+    // reimportar faixas com o mesmo nome (e a seção existir de novo),
+    // ele reaplica sozinho. Só solta o vínculo com o marcador da
+    // sessão anterior, mantendo nome e tempos salvos.
+    setLinkedSection((old) => (old ? { ...old, id: null } : null));
+    setCurrentPass(null);
+    setLiveActive(false);
+    liveRef.current.active = false;
+    loadedSongId.current = null;
     setVolumeMaster(1);
     setImportReport([]);
     setProjectName("Meu projeto");
@@ -2166,8 +3132,7 @@ export default function App() {
     repeatEnabled &&
     repeatValidation.errors.length === 0 &&
     repeatStart !== null &&
-    repeatEnd !== null &&
-    additionalRepeats > 0
+    repeatEnd !== null
       ? wallDuration(
           0,
           tracks.map((t) => ({
@@ -2203,9 +3168,20 @@ export default function App() {
           Math.max(...tracks.map((t) => t.peaks[i] ?? 0))
         );
   const repeatRegion =
-    repeatEnabled && repeatStart !== null && repeatEnd !== null && repeatEnd > repeatStart
-      ? { start: repeatStart, end: repeatEnd }
+    repeatEnabled && effectiveRegion
+      ? { start: effectiveRegion.start, end: effectiveRegion.end }
       : null;
+  const repeatAreaLabel =
+    repeatAreaMode === "section" && linkedSection
+      ? linkedSection.name
+      : "A/B";
+  const currentPassLabel = currentPass
+    ? `Repetição ${currentPass.pass} de ${currentPass.totalLabel}${
+        currentPass.trackNames.length > 0
+          ? ` · ${currentPass.trackNames.join(", ")}`
+          : " · silêncio"
+      }`
+    : null;
 
   useEffect(() => {
     try {
@@ -2471,6 +3447,15 @@ export default function App() {
         aria-label="Selecionar arquivos WAV"
         onChange={(e) => void importFiles(e.target.files)}
       />
+      <input
+        ref={liveFileInputRef}
+        type="file"
+        accept=".wav,audio/wav,audio/x-wav"
+        multiple
+        style={{ display: "none" }}
+        aria-label="Selecionar arquivos WAV da música da setlist"
+        onChange={(e) => void handleSongFiles(e.target.files)}
+      />
 
       {screen === "intro" && (
         <section className="screen intro-screen" aria-label="Introdução do MultiMusic Studio">
@@ -2570,6 +3555,21 @@ export default function App() {
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
+              <button
+                className="menu-card"
+                onClick={() => setScreen("aovivo")}
+              >
+                <MenuIcon id="aovivo" />
+                <span>
+                  <strong>Modo ao vivo</strong>
+                  <small>
+                    {liveSongs.length === 0
+                      ? "Setlist: uma música entra na outra"
+                      : `Setlist com ${liveSongs.length} música(s)`}
+                  </small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
               <button className="menu-card" onClick={() => setScreen("criar")}>
                 <MenuIcon id="criar" />
                 <span>
@@ -2649,6 +3649,370 @@ export default function App() {
                     </div>
                   ))}
                 </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {screen === "aovivo" && (
+        <section className="screen" aria-label="Modo ao vivo">
+          <header className="screen-header">
+            <button
+              className="btn btn-ghost btn-small screen-back"
+              onClick={() => setScreen("menu")}
+              aria-label="Voltar ao menu principal"
+            >
+              ← MENU
+            </button>
+            <div className="screen-heading">
+              <h1 id="screen-title-aovivo" tabIndex={-1}>Modo ao vivo</h1>
+              <p>Setlist: quando uma música acaba, a próxima entra sozinha.</p>
+            </div>
+          </header>
+          <div className="screen-content">
+            <div className="card screen-card live-stage" aria-label="Palco">
+              {(() => {
+                const current =
+                  liveIndex !== null ? liveSongs[liveIndex] : undefined;
+                const nextIdx =
+                  liveIndex !== null
+                    ? nextSongIndex(liveIndex, liveSongs.length)
+                    : liveSongs.length > 0
+                    ? 0
+                    : null;
+                const next = nextIdx !== null ? liveSongs[nextIdx] : undefined;
+                return (
+                  <>
+                    <p className="live-now-label">
+                      {liveActive ? "AO VIVO" : "SETLIST"}
+                      {liveIndex !== null && liveSongs.length > 0
+                        ? ` · música ${liveIndex + 1} de ${liveSongs.length}`
+                        : ""}
+                    </p>
+                    <h2 className="live-now-name">
+                      {liveLoading
+                        ? `Carregando “${liveLoading}”…`
+                        : current
+                        ? current.name
+                        : "Nenhuma música carregada"}
+                    </h2>
+                    <p className="live-next-name">
+                      {next
+                        ? `Próxima: ${next.name}${next.needsImport ? " (reimportar WAV)" : ""}`
+                        : current
+                        ? "Última música da lista"
+                        : "Adicione músicas abaixo para montar a setlist."}
+                    </p>
+                    <p className="live-position">
+                      {formatTime(displayPosition)} / {formatTime(duration)}
+                      {currentPassLabel ? ` · ${currentPassLabel}` : ""}
+                    </p>
+                    <div className="live-controls">
+                      <button
+                        className="btn btn-ghost live-btn"
+                        disabled={
+                          liveIndex === null ||
+                          previousSongIndex(liveIndex) === null ||
+                          !!liveLoading
+                        }
+                        onClick={() =>
+                          void liveGoTo(
+                            liveIndex !== null
+                              ? previousSongIndex(liveIndex)
+                              : null
+                          )
+                        }
+                        aria-label="Voltar para a música anterior"
+                      >
+                        ⏮<span>VOLTAR</span>
+                      </button>
+                      {playing ? (
+                        <button
+                          className="btn btn-primary live-btn live-btn-main"
+                          onClick={pauseAudio}
+                          aria-label="Pausar"
+                        >
+                          ❚❚<span>PAUSAR</span>
+                        </button>
+                      ) : (
+                        <button
+                          className="btn btn-primary live-btn live-btn-main"
+                          disabled={liveSongs.length === 0 || !!liveLoading}
+                          onClick={() =>
+                            void playLiveSong(liveIndex ?? 0)
+                          }
+                          aria-label={paused ? "Retomar" : "Tocar a setlist"}
+                        >
+                          ▶<span>{paused ? "RETOMAR" : "TOCAR"}</span>
+                        </button>
+                      )}
+                      <button
+                        className="btn btn-ghost live-btn"
+                        disabled={
+                          liveIndex === null ||
+                          nextSongIndex(liveIndex, liveSongs.length) ===
+                            null ||
+                          !!liveLoading
+                        }
+                        onClick={() =>
+                          void liveGoTo(
+                            liveIndex !== null
+                              ? nextSongIndex(liveIndex, liveSongs.length)
+                              : null
+                          )
+                        }
+                        aria-label="Próxima música agora"
+                      >
+                        ⏭<span>PRÓXIMA</span>
+                      </button>
+                      <button
+                        className="btn btn-danger live-btn"
+                        disabled={!playing && !paused}
+                        onClick={stopLive}
+                        aria-label="Parar"
+                      >
+                        ■<span>PARAR</span>
+                      </button>
+                    </div>
+                    <div className="live-stage-actions">
+                      <button
+                        className="btn btn-ghost btn-small"
+                        disabled={tracks.length === 0}
+                        onClick={() => goToDesk("mixer")}
+                      >
+                        ABRIR A MESA (MIXER)
+                      </button>
+                      {liveActive && (
+                        <button
+                          className="btn btn-ghost btn-small"
+                          onClick={exitLive}
+                        >
+                          DESLIGAR AVANÇO AUTOMÁTICO
+                        </button>
+                      )}
+                    </div>
+                    <label className="live-transition" htmlFor="live-transition">
+                      Transição entre músicas
+                      <select
+                        id="live-transition"
+                        className="text-input"
+                        value={liveTransition}
+                        onChange={(e) =>
+                          setLiveTransition(e.target.value as LiveTransition)
+                        }
+                      >
+                        <option value="imediata">
+                          Imediata (a próxima entra ao acabar)
+                        </option>
+                        <option value="pausa-2s">Pausa curta de 2 segundos</option>
+                      </select>
+                    </label>
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className="card screen-card">
+              <div className="card-head">
+                <h2>SETLIST</h2>
+                <button
+                  className="btn btn-primary btn-small"
+                  disabled={!!liveLoading}
+                  onClick={() => {
+                    pendingSongFiles.current = { type: "add" };
+                    liveFileInputRef.current?.click();
+                  }}
+                >
+                  ＋ ADICIONAR MÚSICA (WAV)
+                </button>
+              </div>
+              <p className="muted live-note">
+                Cada música tem suas faixas separadas, igual a um projeto.
+                Para não pesar no celular, só a música atual fica
+                decodificada na memória (a próxima é pré-carregada se
+                couber; a anterior é liberada). Músicas com muitas faixas
+                longas pesam: se travar, reduza as faixas por música. Os
+                arquivos WAV não são salvos neste aparelho — a setlist
+                guarda só os nomes das músicas e dos arquivos; ao reabrir,
+                reimporte os WAV de cada música.
+              </p>
+              {liveSongs.length === 0 ? (
+                <p className="muted">
+                  Nenhuma música ainda. Toque em ADICIONAR MÚSICA e escolha
+                  os WAV dela (teclado, bateria, baixo, violão…).
+                </p>
+              ) : (
+                <ol className="live-list">
+                  {liveSongs.map((song, index) => {
+                    const isCurrent = index === liveIndex;
+                    return (
+                      <li
+                        key={song.id}
+                        className={`live-song${isCurrent ? " live-song-current" : ""}`}
+                      >
+                        <span className="live-song-number" aria-hidden="true">
+                          {index + 1}
+                        </span>
+                        <div className="live-song-main">
+                          <label
+                            className="sr-only"
+                            htmlFor={`live-song-name-${song.id}`}
+                          >
+                            Nome da música {index + 1}
+                          </label>
+                          <input
+                            id={`live-song-name-${song.id}`}
+                            className="text-input live-song-name"
+                            value={song.name}
+                            maxLength={80}
+                            onChange={(e) =>
+                              setLiveSongs((old) =>
+                                old.map((s) =>
+                                  s.id === song.id
+                                    ? { ...s, name: e.target.value }
+                                    : s
+                                )
+                              )
+                            }
+                            onBlur={(e) => {
+                              if (!e.target.value.trim()) {
+                                setLiveSongs((old) =>
+                                  old.map((s) =>
+                                    s.id === song.id
+                                      ? { ...s, name: `Música ${index + 1}` }
+                                      : s
+                                  )
+                                );
+                              }
+                            }}
+                          />
+                          <small className="muted">
+                            {song.needsImport
+                              ? `Precisa reimportar: ${song.fileNames.join(", ") || "arquivos não salvos"}`
+                              : `${song.files.length} faixa(s)${song.duration !== null ? ` · ${formatTime(song.duration)}` : ""}${song.memoryBytes !== null ? ` · ~${formatMemory(song.memoryBytes)} decodificada` : ""}`}
+                            {isCurrent ? " · na mesa agora" : ""}
+                          </small>
+                          <div className="live-song-actions">
+                            {song.needsImport ? (
+                              <button
+                                className="btn btn-primary btn-small"
+                                disabled={!!liveLoading}
+                                onClick={() => {
+                                  pendingSongFiles.current = {
+                                    type: "reimport",
+                                    id: song.id,
+                                  };
+                                  liveFileInputRef.current?.click();
+                                }}
+                              >
+                                REIMPORTAR WAV
+                              </button>
+                            ) : (
+                              <button
+                                className="btn btn-primary btn-small"
+                                disabled={!!liveLoading}
+                                onClick={() => void playLiveSong(index)}
+                                aria-label={`Tocar ${song.name} agora`}
+                              >
+                                ▶ TOCAR
+                              </button>
+                            )}
+                            <button
+                              className="btn btn-ghost btn-small"
+                              disabled={index === 0}
+                              aria-label={`Subir ${song.name} na setlist`}
+                              onClick={() => {
+                                const next = moveItem(liveSongs, index, index - 1);
+                                setLiveSongs(next);
+                                setLiveIndex(
+                                  loadedIndexAfterChange(
+                                    next,
+                                    loadedSongId.current,
+                                    liveIndex ?? index
+                                  )
+                                );
+                              }}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              className="btn btn-ghost btn-small"
+                              disabled={index === liveSongs.length - 1}
+                              aria-label={`Descer ${song.name} na setlist`}
+                              onClick={() => {
+                                const next = moveItem(liveSongs, index, index + 1);
+                                setLiveSongs(next);
+                                setLiveIndex(
+                                  loadedIndexAfterChange(
+                                    next,
+                                    loadedSongId.current,
+                                    liveIndex ?? index
+                                  )
+                                );
+                              }}
+                            >
+                              ↓
+                            </button>
+                            <button
+                              className="btn btn-ghost btn-small"
+                              aria-label={`Duplicar ${song.name}`}
+                              onClick={() =>
+                                setLiveSongs((old) => {
+                                  const copy: LiveSong = {
+                                    ...song,
+                                    id: newId(),
+                                    name: `${song.name} (cópia)`,
+                                    files: [...song.files],
+                                    fileNames: [...song.fileNames],
+                                  };
+                                  const next = [...old];
+                                  next.splice(index + 1, 0, copy);
+                                  return next;
+                                })
+                              }
+                            >
+                              DUPLICAR
+                            </button>
+                            <button
+                              className="btn btn-danger btn-small"
+                              aria-label={`Remover ${song.name} da setlist`}
+                              onClick={() => {
+                                if (
+                                  !window.confirm(
+                                    `Remover “${song.name}” da setlist?`
+                                  )
+                                )
+                                  return;
+                                const next = liveSongs.filter(
+                                  (s) => s.id !== song.id
+                                );
+                                if (loadedSongId.current === song.id) {
+                                  loadedSongId.current = null;
+                                  setLiveActive(false);
+                                  liveRef.current.active = false;
+                                }
+                                preloadCache.current.delete(song.id);
+                                setLiveSongs(next);
+                                setLiveIndex(
+                                  next.length === 0
+                                    ? null
+                                    : loadedIndexAfterChange(
+                                        next,
+                                        loadedSongId.current,
+                                        liveIndex ?? index
+                                      )
+                                );
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
               )}
             </div>
           </div>
@@ -2819,7 +4183,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · faders bem menores
+                Versão 2026.12.25 · repetições e modo ao vivo
               </p>
             </div>
           </div>
@@ -2905,8 +4269,9 @@ export default function App() {
                 <span>
                   {formatTime(displayPosition)} / {formatTime(duration)}
                   {repeatRegion
-                    ? ` · A/B ${formatTime(repeatRegion.start)}–${formatTime(repeatRegion.end)}`
+                    ? ` · ${repeatAreaLabel} ${formatTime(repeatRegion.start)}–${formatTime(repeatRegion.end)}`
                     : ""}
+                  {currentPassLabel ? ` · ${currentPassLabel}` : ""}
                 </span>
               </div>
               {tracks.length === 0 ? (
@@ -3084,8 +4449,8 @@ export default function App() {
                         <button
                           className={`toggle-btn toggle-repeat${track.repeat ? " toggle-on" : ""}`}
                           aria-pressed={track.repeat}
-                          aria-label={`Repetir faixa ${track.name} no trecho A/B selecionado`}
-                          title="Incluir esta faixa na repetição A/B de faixas selecionadas"
+                          aria-label={`Repetir faixa ${track.name} na área de repetição selecionada`}
+                          title="Incluir esta faixa na repetição de faixas selecionadas (RPT)"
                           onClick={() => updateTrack(track.id, { repeat: !track.repeat })}
                         >
                           RPT
@@ -3239,8 +4604,9 @@ export default function App() {
                   ? ` Compasso ${currentMusical.bar} · tempo ${currentMusical.beat} de ${beatsPerBar}.`
                   : ""}
                 {repeatRegion
-                  ? ` Repetição A/B: ${formatTime(repeatRegion.start)}–${formatTime(repeatRegion.end)}.`
+                  ? ` Área de repetição (${repeatAreaLabel}): ${formatTime(repeatRegion.start)}–${formatTime(repeatRegion.end)}.`
                   : ""}
+                {currentPassLabel ? ` ${currentPassLabel}.` : ""}
               </small>
               <button
                 className="btn btn-primary btn-block"
@@ -3314,9 +4680,9 @@ export default function App() {
               )}
             </div>
 
-            <div className="card">
+            <div className="card repeat-plan-card">
               <div className="card-head">
-                <h2>REPETIÇÃO A / B</h2>
+                <h2>PLANO DE REPETIÇÕES</h2>
                 <label className="switch-label" htmlFor="repeat-enabled">
                   <input
                     id="repeat-enabled"
@@ -3327,6 +4693,239 @@ export default function App() {
                   ATIVAR
                 </label>
               </div>
+              <p className="muted repeat-plan-intro">
+                Escolha a área (uma seção como verso/refrão/ponte, ou o A/B
+                manual), quantas vezes ela toca (1x a {MAX_REPEAT_PASSES}x) e
+                quais faixas tocam em cada passagem — ex.: 1ª vez tudo, 2ª
+                violão e teclado, 3ª só teclado.
+              </p>
+
+              <div className="repeat-area-mode" role="group" aria-label="Área da repetição">
+                <button
+                  type="button"
+                  className={`btn btn-small${repeatAreaMode === "section" ? " btn-primary" : " btn-ghost"}`}
+                  aria-pressed={repeatAreaMode === "section"}
+                  disabled={!repeatEnabled}
+                  onClick={() => setRepeatAreaMode("section")}
+                >
+                  ÁREA: SEÇÃO
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-small${repeatAreaMode === "manual" ? " btn-primary" : " btn-ghost"}`}
+                  aria-pressed={repeatAreaMode === "manual"}
+                  disabled={!repeatEnabled}
+                  onClick={() => setRepeatAreaMode("manual")}
+                >
+                  ÁREA: A/B MANUAL
+                </button>
+              </div>
+
+              {repeatAreaMode === "section" ? (
+                <div className="repeat-section-box">
+                  <label htmlFor="repeat-section">Seção vinculada</label>
+                  <select
+                    id="repeat-section"
+                    className="text-input"
+                    disabled={!repeatEnabled || sortedMarkers.length === 0}
+                    value={linkedSection?.id ?? ""}
+                    onChange={(e) => {
+                      const marker = sortedMarkers.find(
+                        (m) => m.id === e.target.value
+                      );
+                      if (!marker) return;
+                      const region = sectionRegion(
+                        markers,
+                        { id: marker.id },
+                        duration
+                      );
+                      setLinkedSection({
+                        id: marker.id,
+                        name: marker.name,
+                        start: region?.start ?? marker.time,
+                        end: region?.end ?? null,
+                      });
+                    }}
+                  >
+                    <option value="" disabled>
+                      {sortedMarkers.length === 0
+                        ? "Nenhuma seção ainda"
+                        : "Escolha a seção…"}
+                    </option>
+                    {sortedMarkers.map((marker, i) => {
+                      const region = sectionRegion(
+                        markers,
+                        { id: marker.id },
+                        duration
+                      );
+                      return (
+                        <option key={marker.id} value={marker.id}>
+                          {marker.name} · {formatTime(marker.time)}
+                          {region ? `–${formatTime(region.end)}` : ""}
+                          {i === sortedMarkers.length - 1 ? " (até o fim)" : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {sortedMarkers.length === 0 ? (
+                    <small className="muted">
+                      Detecte as seções automaticamente ou crie marcadores
+                      acima para vincular a repetição a uma área.
+                      {linkedSection
+                        ? ` O plano salvo espera a seção “${linkedSection.name}”${
+                            linkedRegionSnapshot
+                              ? ` (${formatTime(linkedRegionSnapshot.start)}–${formatTime(linkedRegionSnapshot.end)})`
+                              : ""
+                          } e religa sozinho quando ela existir.`
+                        : ""}
+                    </small>
+                  ) : linkedSection && effectiveRegion ? (
+                    <p className="repeat-linked-area" role="status">
+                      Área vinculada: <strong>{linkedSection.name}</strong> ·{" "}
+                      {formatTime(effectiveRegion.start)}–
+                      {formatTime(effectiveRegion.end)} (
+                      {formatTime(effectiveRegion.end - effectiveRegion.start)})
+                      {linkedRegionLive
+                        ? " — do início da seção até a próxima seção/fim."
+                        : " — tempos salvos; a seção ainda não existe nesta sessão."}
+                    </p>
+                  ) : (
+                    <small className="muted">
+                      Escolha a seção que vai repetir.
+                    </small>
+                  )}
+                </div>
+              ) : (
+                <div className="form-grid">
+                  <div>
+                    <label htmlFor="repeat-start">
+                      Início A (segundos){manualRepeatStart !== null ? ` — ${formatTime(manualRepeatStart)}` : ""}
+                    </label>
+                    <input
+                      id="repeat-start"
+                      className="text-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={repeatStartInput}
+                      disabled={!repeatEnabled}
+                      onChange={(e) => setRepeatStartInput(e.target.value)}
+                    />
+                    <button
+                      className="btn btn-ghost btn-small btn-block"
+                      disabled={!repeatEnabled}
+                      onClick={() => setRepeatStartInput(position.toFixed(1))}
+                    >
+                      A NA POSIÇÃO ATUAL
+                    </button>
+                  </div>
+                  <div>
+                    <label htmlFor="repeat-end">
+                      Final B (segundos){manualRepeatEnd !== null ? ` — ${formatTime(manualRepeatEnd)}` : ""}
+                    </label>
+                    <input
+                      id="repeat-end"
+                      className="text-input"
+                      type="text"
+                      inputMode="decimal"
+                      value={repeatEndInput}
+                      disabled={!repeatEnabled}
+                      onChange={(e) => setRepeatEndInput(e.target.value)}
+                    />
+                    <button
+                      className="btn btn-ghost btn-small btn-block"
+                      disabled={!repeatEnabled}
+                      onClick={() => setRepeatEndInput(position.toFixed(1))}
+                    >
+                      B NA POSIÇÃO ATUAL
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="form-grid">
+                <div>
+                  <label htmlFor="repeat-count">
+                    Quantas vezes a área toca (máx. {MAX_REPEAT_PASSES}x)
+                  </label>
+                  <select
+                    id="repeat-count"
+                    className="text-input"
+                    value={repeatCount}
+                    disabled={!repeatEnabled}
+                    onChange={(e) => {
+                      setRepeatCount(e.target.value);
+                      if (e.target.value !== "infinite") {
+                        setPatternLength(clampPassCount(Number(e.target.value)));
+                      }
+                    }}
+                  >
+                    {Array.from({ length: MAX_REPEAT_PASSES }, (_, i) => i + 1).map(
+                      (n) => (
+                        <option key={n} value={String(n)}>
+                          {n}x{n === 1 ? " (uma passagem só)" : ""}
+                        </option>
+                      )
+                    )}
+                    <option value="infinite">Infinito ∞ (até pausar/parar)</option>
+                  </select>
+                </div>
+                {repeatCount === "infinite" && (
+                  <div>
+                    <label htmlFor="repeat-pattern">
+                      Alternar faixas entre quantas passagens
+                    </label>
+                    <select
+                      id="repeat-pattern"
+                      className="text-input"
+                      value={String(patternLength)}
+                      disabled={!repeatEnabled}
+                      onChange={(e) =>
+                        setPatternLength(clampPassCount(Number(e.target.value)))
+                      }
+                    >
+                      {Array.from(
+                        { length: MAX_REPEAT_PASSES },
+                        (_, i) => i + 1
+                      ).map((n) => (
+                        <option key={n} value={String(n)}>
+                          {n} {n === 1 ? "passagem" : "passagens"} em ciclo
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <fieldset className="repeat-finish" disabled={!repeatEnabled || repeatCount === "infinite"}>
+                <legend>Depois das repetições</legend>
+                <label className="check-label" htmlFor="repeat-finish-continue">
+                  <input
+                    id="repeat-finish-continue"
+                    type="radio"
+                    name="repeat-finish"
+                    checked={repeatFinish === "continue"}
+                    onChange={() => setRepeatFinish("continue")}
+                  />
+                  Continuar a música — segue do fim da área, com todas as
+                  faixas de volta ao normal
+                </label>
+                <label className="check-label" htmlFor="repeat-finish-stop">
+                  <input
+                    id="repeat-finish-stop"
+                    type="radio"
+                    name="repeat-finish"
+                    checked={repeatFinish === "stop"}
+                    onChange={() => setRepeatFinish("stop")}
+                  />
+                  Parar — a música acaba no fim da última repetição
+                </label>
+                {repeatCount === "infinite" && (
+                  <small className="muted">
+                    No infinito não há última repetição: toca até pausar/parar.
+                  </small>
+                )}
+              </fieldset>
+
               <label className="check-label" htmlFor="repeat-selected">
                 <input
                   id="repeat-selected"
@@ -3335,94 +4934,146 @@ export default function App() {
                   disabled={!repeatEnabled}
                   onChange={(e) => setRepeatSelectedOnly(e.target.checked)}
                 />
-                Repetir somente faixas com RPT ligado no mixer
+                Repetir somente faixas com RPT ligado no mixer (as outras
+                tocam a música normalmente)
               </label>
-              <div className="form-grid">
-                <div>
-                  <label htmlFor="repeat-start">
-                    Início A (segundos){repeatStart !== null ? ` — ${formatTime(repeatStart)}` : ""}
-                  </label>
-                  <input
-                    id="repeat-start"
-                    className="text-input"
-                    type="text"
-                    inputMode="decimal"
-                    value={repeatStartInput}
-                    disabled={!repeatEnabled}
-                    onChange={(e) => setRepeatStartInput(e.target.value)}
-                  />
-                  <button
-                    className="btn btn-ghost btn-small btn-block"
-                    disabled={!repeatEnabled}
-                    onClick={() => setRepeatStartInput(position.toFixed(1))}
-                  >
-                    A NA POSIÇÃO ATUAL
-                  </button>
+
+              <h3 className="repeat-passes-title">
+                Faixas de cada passagem
+              </h3>
+              {tracks.length === 0 ? (
+                <p className="muted">
+                  Importe as faixas WAV para escolher quais tocam em cada
+                  passagem. Por padrão, todas tocam em todas.
+                </p>
+              ) : (
+                <div className="repeat-passes">
+                  {Array.from(
+                    { length: effectivePatternLength },
+                    (_, passIndex) => {
+                      const selection = passSelections[passIndex] ?? null;
+                      const audibleCount = tracks.filter((t) =>
+                        isTrackInPass(selection, t.sourceName)
+                      ).length;
+                      return (
+                        <div
+                          key={passIndex}
+                          className={`repeat-pass-row${
+                            currentPass && playing &&
+                            ((currentPass.pass - 1) % effectivePatternLength) ===
+                              passIndex
+                              ? " repeat-pass-current"
+                              : ""
+                          }`}
+                        >
+                          <div className="repeat-pass-head">
+                            <strong>{passIndex + 1}ª vez</strong>
+                            <span className="muted">
+                              {selection === null
+                                ? "todas as faixas"
+                                : audibleCount === 0
+                                ? "silêncio"
+                                : `${audibleCount} de ${tracks.length} faixas`}
+                            </span>
+                            <span className="repeat-pass-actions">
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-small"
+                                disabled={!repeatEnabled || selection === null}
+                                onClick={() =>
+                                  setPassSelections((old) =>
+                                    old.map((p, i) =>
+                                      i === passIndex ? null : p
+                                    )
+                                  )
+                                }
+                              >
+                                TODAS
+                              </button>
+                              {passIndex > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-small"
+                                  disabled={!repeatEnabled}
+                                  onClick={() =>
+                                    setPassSelections((old) =>
+                                      old.map((p, i) =>
+                                        i === passIndex
+                                          ? old[passIndex - 1] === null
+                                            ? null
+                                            : [...(old[passIndex - 1] as string[])]
+                                          : p
+                                      )
+                                    )
+                                  }
+                                >
+                                  COPIAR ANTERIOR
+                                </button>
+                              )}
+                            </span>
+                          </div>
+                          <div
+                            className="repeat-pass-chips"
+                            role="group"
+                            aria-label={`Faixas da ${passIndex + 1}ª passagem`}
+                          >
+                            {tracks.map((track) => {
+                              const on = isTrackInPass(
+                                selection,
+                                track.sourceName
+                              );
+                              return (
+                                <button
+                                  key={track.id}
+                                  type="button"
+                                  className={`repeat-track-chip${on ? " chip-on" : ""}`}
+                                  aria-pressed={on}
+                                  aria-label={`${track.name} na ${passIndex + 1}ª passagem: ${on ? "toca" : "não toca"}`}
+                                  disabled={!repeatEnabled}
+                                  onClick={() =>
+                                    setPassSelections((old) =>
+                                      old.map((p, i) =>
+                                        i === passIndex
+                                          ? toggleTrackInPass(
+                                              p,
+                                              tracks.map((t) => t.sourceName),
+                                              track.sourceName
+                                            )
+                                          : p
+                                      )
+                                    )
+                                  }
+                                >
+                                  <span
+                                    className="repeat-track-dot"
+                                    style={{ background: track.color }}
+                                    aria-hidden="true"
+                                  />
+                                  {track.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    }
+                  )}
                 </div>
-                <div>
-                  <label htmlFor="repeat-end">
-                    Final B (segundos){repeatEnd !== null ? ` — ${formatTime(repeatEnd)}` : ""}
-                  </label>
-                  <input
-                    id="repeat-end"
-                    className="text-input"
-                    type="text"
-                    inputMode="decimal"
-                    value={repeatEndInput}
-                    disabled={!repeatEnabled}
-                    onChange={(e) => setRepeatEndInput(e.target.value)}
-                  />
-                  <button
-                    className="btn btn-ghost btn-small btn-block"
-                    disabled={!repeatEnabled}
-                    onClick={() => setRepeatEndInput(position.toFixed(1))}
-                  >
-                    B NA POSIÇÃO ATUAL
-                  </button>
-                </div>
-                <div>
-                  <label htmlFor="repeat-count">Repetições adicionais</label>
-                  <select
-                    id="repeat-count"
-                    className="text-input"
-                    value={repeatCount}
-                    disabled={!repeatEnabled}
-                    onChange={(e) => setRepeatCount(e.target.value)}
-                  >
-                    <option value="0">Nenhuma (só a passagem normal)</option>
-                    {[1, 2, 3, 4, 5, 10, 20].map((n) => (
-                      <option key={n} value={String(n)}>
-                        {n} {n === 1 ? "repetição" : "repetições"}
-                      </option>
-                    ))}
-                    <option value="infinite">Infinito ∞ (até pausar/parar)</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="repeat-finish">Ao terminar as repetições</label>
-                  <select
-                    id="repeat-finish"
-                    className="text-input"
-                    value={repeatFinish}
-                    disabled={!repeatEnabled || repeatCount === "infinite" || repeatCount === "0"}
-                    onChange={(e) => setRepeatFinish(e.target.value as "continue" | "stop")}
-                  >
-                    <option value="continue">Continuar depois do ponto B</option>
-                    <option value="stop">Parar no ponto B</option>
-                  </select>
-                </div>
-              </div>
+              )}
+
               <div className="chip-row">
-                <button
-                  className="btn btn-ghost btn-small"
-                  disabled={!repeatEnabled}
-                  onClick={() => {
-                    setRepeatStartInput("0");
-                    setRepeatEndInput(String(Math.min(10, duration || 10)));
-                  }}
-                >
-                  RESETAR A/B
-                </button>
+                {repeatAreaMode === "manual" && (
+                  <button
+                    className="btn btn-ghost btn-small"
+                    disabled={!repeatEnabled}
+                    onClick={() => {
+                      setRepeatStartInput("0");
+                      setRepeatEndInput(String(Math.min(10, duration || 10)));
+                    }}
+                  >
+                    RESETAR A/B
+                  </button>
+                )}
                 {loopTotalFromStart !== null && (
                   <span className="muted">
                     {Number.isFinite(loopTotalFromStart)
@@ -3431,6 +5082,16 @@ export default function App() {
                   </span>
                 )}
               </div>
+              {currentPassLabel && (
+                <p className="repeat-current" role="status">
+                  ▶ {currentPassLabel}
+                  {repeatCount !== "infinite"
+                    ? repeatFinish === "continue"
+                      ? " · depois continua a música"
+                      : " · depois para"
+                    : ""}
+                </p>
+              )}
               {repeatEnabled && repeatValidation.errors.length > 0 && (
                 <div className="alert-box alert-error" role="alert">
                   {repeatValidation.errors.map((err, i) => (
@@ -3446,7 +5107,12 @@ export default function App() {
                 </div>
               )}
               <small className="muted">
-                Mudar a repetição ou o tempo durante o play reinicia da posição atual.
+                O plano fica salvo neste aparelho (área, quantidade, fim e
+                faixas de cada passagem pelo nome do arquivo) e volta ao
+                reimportar faixas com o mesmo nome. Mudar o plano durante o
+                play reinicia da posição atual, contando as passagens do
+                começo. Pausar/buscar dentro da área também reinicia a
+                contagem.
               </small>
             </div>
           </section>
@@ -3882,7 +5548,7 @@ export default function App() {
                     <li>Salvar guarda só o nome do projeto neste dispositivo — nenhum áudio sai do aparelho.</li>
                     <li>Alteração de BPM e de tom só valem com os quadrados marcados na aba TEMPO/TOM; o BPM preserva o tom e o tom preserva o andamento. Mudanças extremas podem gerar artefatos leves.</li>
                     <li>Seções automáticas são sugestões pela energia: confira os marcadores.</li>
-                    <li>Pausar/buscar dentro do A/B reinicia a contagem de repetições.</li>
+                    <li>Plano de repetições: área por seção ou A/B manual, 1x a 10x (ou infinito), faixas por passagem e fim em continuar a música ou parar. Pausar/buscar dentro da área reinicia a contagem.</li>
                     <li>Trocar de app no celular pode pausar o áudio; mantenha a tela ativa.</li>
                     <li>Duplo toque no fader volta a 0 dB; duplo toque no pan centraliza.</li>
                   </ul>
@@ -3971,10 +5637,41 @@ export default function App() {
         >
           ■ <span className="transport-label">PARAR</span>
         </button>
+        {liveActive && liveIndex !== null && (
+          <>
+            <button
+              className="btn btn-ghost transport-live-btn"
+              disabled={previousSongIndex(liveIndex) === null || !!liveLoading}
+              onClick={() => void liveGoTo(previousSongIndex(liveIndex))}
+              aria-label="Música anterior da setlist"
+            >
+              ⏮
+            </button>
+            <button
+              className="btn btn-ghost transport-live-btn"
+              disabled={
+                nextSongIndex(liveIndex, liveSongs.length) === null ||
+                !!liveLoading
+              }
+              onClick={() =>
+                void liveGoTo(nextSongIndex(liveIndex, liveSongs.length))
+              }
+              aria-label="Próxima música da setlist agora"
+            >
+              ⏭
+            </button>
+          </>
+        )}
         <div className="transport-time" aria-hidden="true">
           {formatTime(displayPosition)} / {formatTime(duration)}
           {(clickEnabled || playbackRate !== 1) && tracks.length > 0
             ? ` · C${currentMusical.bar} T${currentMusical.beat}`
+            : ""}
+          {currentPass
+            ? ` · Rep ${currentPass.pass}/${currentPass.totalLabel}`
+            : ""}
+          {liveActive && liveIndex !== null
+            ? ` · Música ${liveIndex + 1}/${liveSongs.length}`
             : ""}
         </div>
         <button
