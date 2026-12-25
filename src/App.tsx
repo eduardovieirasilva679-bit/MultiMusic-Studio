@@ -42,6 +42,8 @@ type Track = {
   mute: boolean;
   solo: boolean;
   repeat: boolean;
+  /** Cor da plaquinha do canal, escolhida pela pessoa. */
+  color: string;
   duration: number;
   peaks: number[];
   memoryBytes: number;
@@ -99,8 +101,9 @@ const PROJECTS_KEY = "multimusic-projects";
 const TEMPO_KEY = "multimusic-tempo";
 const THEME_KEY = "multimusic-theme";
 const FONT_SIZE_KEY = "multimusic-font-size";
+const TRACK_COLORS_KEY = "multimusic-track-colors";
 
-type ThemeId = "yamaha" | "ui24" | "x32" | "classico";
+type ThemeId = "yamaha" | "ui24" | "x32" | "classico" | "roxo" | "vermelho" | "rosa" | "turquesa";
 type FontSizeId = "pequena" | "normal" | "grande" | "muito-grande";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
 type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa";
@@ -110,6 +113,10 @@ const THEMES: { id: ThemeId; label: string; swatch: string; swatch2: string }[] 
   { id: "ui24", label: "Laranja", swatch: "#ff7a1a", swatch2: "#e5484d" },
   { id: "x32", label: "Amarelo", swatch: "#f5c518", swatch2: "#57cc5e" },
   { id: "classico", label: "Verde", swatch: "#22c9a5", swatch2: "#1a9e80" },
+  { id: "roxo", label: "Roxo", swatch: "#a06bff", swatch2: "#6d3bd1" },
+  { id: "vermelho", label: "Vermelho", swatch: "#ff5a5f", swatch2: "#c62828" },
+  { id: "rosa", label: "Rosa", swatch: "#ff7eb6", swatch2: "#d6337a" },
+  { id: "turquesa", label: "Turquesa", swatch: "#2dd4bf", swatch2: "#0e9594" },
 ];
 
 function readTheme(): ThemeId {
@@ -142,12 +149,56 @@ function readFontSize(): FontSizeId {
   }
 }
 
-/* Cores do scribble strip (etiqueta colorida do canal, como nas mesas). */
-const CHANNEL_COLORS = [
-  "#e8b93c", "#3fa7d6", "#e4572e", "#7bc950", "#b388eb", "#ef6f9c",
-  "#4ecdc4", "#f2e14c", "#5b8e7d", "#bc4b51", "#8ecae6", "#ffb703",
-  "#90be6d", "#f3722c", "#577590", "#c77dff", "#43aa8b", "#f9c74f",
+/* Cores do scribble strip (etiqueta colorida do canal, como nas mesas).
+   Ao importar, cada faixa ganha uma cor automática variada; a pessoa
+   pode trocar no seletor do canal. A escolha fica salva neste aparelho
+   pelo nome do arquivo da faixa e é reaplicada ao reimportar uma faixa
+   com o mesmo nome (o projeto ainda salva só o nome do projeto). */
+const TRACK_PALETTE: { name: string; value: string }[] = [
+  { name: "Amarelo", value: "#e8b93c" },
+  { name: "Azul", value: "#3fa7d6" },
+  { name: "Laranja", value: "#f3722c" },
+  { name: "Verde", value: "#7bc950" },
+  { name: "Roxo", value: "#b388eb" },
+  { name: "Rosa", value: "#ef6f9c" },
+  { name: "Turquesa", value: "#4ecdc4" },
+  { name: "Vermelho", value: "#ef6461" },
+  { name: "Azul claro", value: "#8ecae6" },
+  { name: "Verde-água", value: "#43aa8b" },
+  { name: "Lilás", value: "#c77dff" },
+  { name: "Dourado", value: "#ffb703" },
+  { name: "Verde claro", value: "#90be6d" },
+  { name: "Coral", value: "#ff8c69" },
+  { name: "Cinza azulado", value: "#9db4c0" },
+  { name: "Creme", value: "#f2e14c" },
 ];
+const CHANNEL_COLORS = TRACK_PALETTE.map((c) => c.value);
+
+function readTrackColors(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(TRACK_COLORS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string" && CHANNEL_COLORS.includes(v)) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveTrackColor(sourceName: string, color: string) {
+  try {
+    const all = readTrackColors();
+    all[sourceName.toLowerCase()] = color;
+    localStorage.setItem(TRACK_COLORS_KEY, JSON.stringify(all));
+  } catch {
+    /* sem armazenamento: a cor vale só nesta sessão */
+  }
+}
 
 type MenuIconId = "novo" | "salvos" | "criar" | "pro" | "importar" | "gravar" | "continuar" | "configuracoes";
 
@@ -753,6 +804,7 @@ export default function App() {
   const [fontSize, setFontSize] = useState<FontSizeId>(() => readFontSize());
   const [settingsReturn, setSettingsReturn] = useState<"menu" | "mesa">("menu");
   const [tracks, setTracks] = useState<Track[]>([]);
+  const [colorPickerTrackId, setColorPickerTrackId] = useState<string | null>(null);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
   const [position, setPosition] = useState(0);
@@ -1362,11 +1414,17 @@ export default function App() {
             { length: buffer.numberOfChannels },
             (_, ch) => buffer.getChannelData(ch)
           );
+          const savedColors = readTrackColors();
           const track: Track = {
             id: newId(),
             file,
             name,
             sourceName: baseName,
+            color:
+              savedColors[baseName.toLowerCase()] ||
+              CHANNEL_COLORS[
+                (tracks.length + newTracks.length) % CHANNEL_COLORS.length
+              ],
             volume: 1,
             pan: 0,
             mute: false,
@@ -2759,7 +2817,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.24 · paisagem corrigida
+                Versão 2026.12.25 · mais cores
               </p>
             </div>
           </div>
@@ -2865,10 +2923,19 @@ export default function App() {
             ) : (
               <div className="channel-bank" aria-label="Canais do mixer">
                 {tracks.map((track, index) => {
-                  const color = CHANNEL_COLORS[index % CHANNEL_COLORS.length];
+                  const color = track.color;
                   return (
-                    <article key={track.id} className="channel-strip">
-                      <div className="scribble" style={{ background: color }}>
+                    <article
+                      key={track.id}
+                      className="channel-strip"
+                      style={{ "--track-color": color } as CSSProperties}
+                    >
+                      <div
+                        className="scribble"
+                        style={{
+                          background: `linear-gradient(180deg, ${color}, ${color}dd)`,
+                        }}
+                      >
                         <span className="channel-number">{index + 1}</span>
                         <label className="sr-only" htmlFor={`track-name-${track.id}`}>
                           Nome da faixa {index + 1}
@@ -2889,6 +2956,19 @@ export default function App() {
                             }
                           }}
                         />
+                        <button
+                          type="button"
+                          className="channel-color-btn"
+                          onClick={() => setColorPickerTrackId(track.id)}
+                          aria-label={`Escolher a cor da faixa ${track.name}`}
+                          title="Cor da faixa"
+                        >
+                          <span
+                            className="channel-color-dot"
+                            style={{ background: color }}
+                            aria-hidden="true"
+                          />
+                        </button>
                         <button
                           className="channel-remove"
                           onClick={() => removeTrack(track)}
@@ -2952,6 +3032,76 @@ export default function App() {
                 {masterStrip}
               </div>
             )}
+            {colorPickerTrackId &&
+              (() => {
+                const pickerTrack = tracks.find(
+                  (t) => t.id === colorPickerTrackId
+                );
+                if (!pickerTrack) return null;
+                return (
+                  <div
+                    className="color-picker-backdrop"
+                    onClick={() => setColorPickerTrackId(null)}
+                  >
+                    <div
+                      className="color-picker"
+                      role="dialog"
+                      aria-label={`Cor da faixa ${pickerTrack.name}`}
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setColorPickerTrackId(null);
+                      }}
+                    >
+                      <div className="color-picker-head">
+                        <strong>Cor da faixa</strong>
+                        <span className="muted">{pickerTrack.name}</span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-small"
+                          onClick={() => setColorPickerTrackId(null)}
+                          aria-label="Fechar o seletor de cor"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div
+                        className="color-palette"
+                        role="radiogroup"
+                        aria-label="Cores da faixa"
+                      >
+                        {TRACK_PALETTE.map((c) => {
+                          const selected = pickerTrack.color === c.value;
+                          return (
+                            <button
+                              key={c.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              aria-label={c.name}
+                              title={c.name}
+                              className={`color-palette-swatch${
+                                selected ? " color-palette-selected" : ""
+                              }`}
+                              style={{ background: c.value }}
+                              onClick={() => {
+                                updateTrack(pickerTrack.id, { color: c.value });
+                                saveTrackColor(pickerTrack.sourceName, c.value);
+                                setColorPickerTrackId(null);
+                              }}
+                            >
+                              {selected ? "✓" : ""}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="muted color-picker-note">
+                        A cor fica salva neste aparelho para esta faixa e volta
+                        ao reimportar um arquivo com o mesmo nome.
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
           </section>
         )}
 

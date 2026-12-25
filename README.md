@@ -72,3 +72,16 @@ BPM preserva o tom e mudar o tom (semitons) preserva o andamento. A
 alteração entra no som imediatamente e o ajuste com qualidade é gerado em
 segundo plano com progresso visível; o diagnóstico em TEMPO/TOM mostra
 BPM de → para, percentual, semitons e o estado aplicado/ajustando/erro.
+
+### Cores do sistema e cor por faixa
+
+Nas Configurações, a cor do sistema tem oito opções nomeadas pela cor:
+Azul (padrão), Laranja, Amarelo, Verde, Roxo, Vermelho, Rosa e Turquesa.
+A escolha muda na hora em todas as telas e fica salva no aparelho.
+
+Cada faixa do mixer tem uma cor própria na plaquinha do nome, automática
+e variada ao importar. Para trocar, toque na bolinha de cor no canal e
+escolha numa paleta de 16 cores nomeadas. A cor escolhida fica salva
+neste aparelho pelo nome do arquivo da faixa e volta ao reimportar um
+arquivo com o mesmo nome (o projeto ainda salva só o nome do projeto,
+não os arquivos WAV). O MASTER continua na cor do sistema.

@@ -613,3 +613,22 @@ BPM de → para com percentual e razão, semitons, quadrados e estado
 Teste pesado local: 6 faixas sintéticas de 3 min, play ligado, BPM
 120→170 e tom +5: aplicado com qualidade em ~14 s neste ambiente, com a
 mudança audível desde o primeiro instante pelo caminho imediato.
+
+## Mais cores e cor por faixa (2026-12-25)
+
+- Sistema: novos temas Roxo, Vermelho, Rosa e Turquesa além de Azul
+  (padrão), Laranja, Amarelo e Verde — nomes só pela cor, variáveis CSS
+  completas, grade de amostras em 2 colunas no celular e 4 a partir de
+  700px, sem corte em pé/deitado.
+- Faixa: cor automática variada ao importar; seletor discreto (bolinha)
+  na plaquinha abre paleta de 16 cores nomeadas (radiogroup acessível,
+  fecha ao escolher, tocar fora, ✕ ou Esc). A cor vale para a plaquinha
+  e para a borda superior do canal; MASTER segue a cor do sistema.
+  Persistência honesta: localStorage `multimusic-track-colors` por nome
+  do arquivo, reaplicada ao reimportar o mesmo nome.
+- Conferência visual local: Configurações em retrato 412×915 (8 temas),
+  mixer retrato e paisagem 915×412 com 4 faixas de cores variadas
+  (canais/master inteiros, fundo em 359/412), paleta aberta e escolha
+  Rosa salva para a faixa "voz". Nome da faixa compactado para não
+  truncar com o novo botão.
+- Selo de versão atualizado: "Versão 2026.12.25 · mais cores".
