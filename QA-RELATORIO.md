@@ -740,3 +740,48 @@ Selo: “Versão 2026.12.25 · faders bem menores”.
   estiver tocando, com a área/seção dela); WAV e ajustes por música
   não persistem entre aberturas do app.
 - Selo final: “Versão 2026.12.25 · repetições e modo ao vivo”.
+
+## Biblioteca ao vivo com 6 músicas, sequência e capas (2026.12.25)
+
+- Desenho: lista única — a **Biblioteca de arquivos prontos** já é a
+  **Sequência do show** (número da posição, ↑ ↓, ordem persistida e
+  respeitada no avanço automático), sem duplicar listas no celular.
+- Limite de **6 músicas prontas**: contador “N de 6”, adicionar e
+  duplicar desabilitados em 6 com aviso “Biblioteca cheia: máximo de
+  6 músicas prontas. Remova uma para adicionar outra.”; guarda também
+  no handler de arquivos. Biblioteca antiga com mais de 6: nada é
+  apagado, aviso do limite novo e bloqueio até voltar a ≤6
+  (lógica pura + testes em `src/lib/setlist.ts`).
+- Persistência: `multimusic-setlist` guarda nomes, arquivos, transição
+  e capa (URL da busca ou data URL leve da galeria) + marca manual.
+  WAV não são salvos; ao reabrir cada música aparece salva pedindo
+  reimportar, com estado claro por música.
+- **Capa automática** (`src/lib/coverSearch.ts` + testes): busca na
+  iTunes Search API pelo nome (artista entra se escrito
+  “música – artista”), aplica a 1ª correspondência em segundo plano
+  ao adicionar/renomear/reabrir, sem bloquear e sem avisos repetidos;
+  sem resultado/internet fica placeholder ♪. **Trocar capa** mostra
+  até 6 opções para escolher, **Escolher da galeria** reduz a imagem
+  para ≤512px (JPEG, teto de tamanho e teste de espaço; sem caber,
+  avisa e mantém a anterior), **Remover capa** e **Usar capa
+  automática**. Escolha manual nunca é sobrescrita ao renomear.
+  Capa na biblioteca/sequência e no palco (atual grande, próxima
+  miniatura; paisagem curta limita a capa do palco a 96px).
+- Verificação local: tsc, testes e build sem warnings novos.
+  Exercitado no navegador local (412×915 e 915×412): adicionar até
+  6 de 6, 7ª bloqueada com aviso, remover e readicionar, renomear
+  para “Evidências – Chitãozinho & Xororó” e a capa entrar sozinha,
+  nome inventado com placeholder, descer a 1ª e a sequência mudar,
+  capa da galeria aplicada e preservada ao renomear, recarregar e
+  manter biblioteca/capas com WAV pedindo reimportação. Fotos
+  `biblioteca-retrato.png` e `biblioteca-paisagem.png` conferidas.
+  Nota: o Chrome deste ambiente não sai para a internet (proxy
+  incompatível), então a resposta da API foi interceptada no teste
+  com uma resposta real capturada dela; a API real foi conferida por
+  fora (200, CORS `*`, capas encontradas). No celular com internet a
+  busca é direta; sem internet, placeholder sem quebrar.
+- Limitações: a automática pode vir errada (usar Trocar capa/galeria);
+  capa da busca precisa de internet para carregar a imagem; galeria
+  ocupa espaço local (limitado e avisado). Nada confirmado ainda no
+  aparelho do Eduardo.
+- Selo: “Versão 2026.12.25 · biblioteca ao vivo com capas automáticas”.

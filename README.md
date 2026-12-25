@@ -152,3 +152,35 @@ Projetos salvos, Criar faixa, Conhecer MultiMusic Pro e Configurações).
   são lembrados durante a sessão ao trocar de música.
 
 Selo: “Versão 2026.12.25 · repetições e modo ao vivo”.
+
+### Biblioteca de arquivos prontos, sequência e capas (2026.12.25)
+
+- No Modo ao vivo, a lista é a **Biblioteca de arquivos prontos**, com
+  **no máximo 6 músicas prontas** (contador visível, ex.: 4 de 6). Ao
+  chegar em 6, adicionar/duplicar bloqueia com o aviso “Biblioteca
+  cheia: máximo de 6 músicas prontas. Remova uma para adicionar
+  outra.” Biblioteca antiga com mais de 6 não é apagada: mostra todas
+  e bloqueia adicionar até voltar a 6 ou menos.
+- Só aparecem as músicas já salvas no programa: a biblioteca persiste
+  no aparelho (`multimusic-setlist`) e reaparece ao reabrir. Os WAV
+  continuam não salvos — cada música mostra “Pronta para tocar” ou
+  “Salva no programa · precisa reimportar os WAV”, com REIMPORTAR WAV.
+- A biblioteca já é a **Sequência do show**: número da posição em cada
+  música, subir/descer (↑ ↓) bem visíveis, ordem salva no aparelho e
+  respeitada no avanço automático.
+- **Capa automática pelo nome**: ao adicionar/renomear/reabrir sem
+  capa, o app busca sozinho na iTunes Search API (pública, sem chave)
+  e aplica a melhor correspondência, sem bloquear o uso. Escrever
+  “música – artista” ajuda a acertar. Sem internet/sem resultado fica
+  um placeholder ♪, sem avisos repetidos, e tenta de novo ao renomear
+  ou reabrir. A capa aparece na biblioteca/sequência e em destaque no
+  palco (atual grande, próxima em miniatura).
+- **Trocar capa**: abre as opções encontradas (capa + música/artista)
+  para escolher outra, **Escolher da galeria** (imagem do aparelho,
+  reduzida para no máximo ~512px e salva leve junto da música; se não
+  couber, avisa e mantém a anterior), **Remover capa** e **Usar capa
+  automática**. Capa escolhida da galeria ou das opções é manual:
+  renomear não sobrescreve. Só a URL da capa da busca é referenciada;
+  nenhuma imagem de terceiros é baixada/embutida no repositório.
+
+Selo: “Versão 2026.12.25 · biblioteca ao vivo com capas automáticas”.

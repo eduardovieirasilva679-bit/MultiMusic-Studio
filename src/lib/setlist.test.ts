@@ -1,5 +1,9 @@
 import {
+  canAddToLiveLibrary,
   isLastSong,
+  LIVE_LIBRARY_FULL_MESSAGE,
+  liveLibraryOverLimit,
+  MAX_LIVE_LIBRARY_SONGS,
   loadedIndexAfterChange,
   moveItem,
   nextSongIndex,
@@ -48,6 +52,34 @@ describe("ordenar a setlist", () => {
   });
 });
 
+describe("biblioteca de arquivos prontos (máximo de 6)", () => {
+  it("permite adicionar até 6 e bloqueia a 7ª", () => {
+    expect(MAX_LIVE_LIBRARY_SONGS).toBe(6);
+    expect(canAddToLiveLibrary(0)).toBe(true);
+    expect(canAddToLiveLibrary(5)).toBe(true);
+    expect(canAddToLiveLibrary(6)).toBe(false);
+    expect(canAddToLiveLibrary(7)).toBe(false);
+    expect(LIVE_LIBRARY_FULL_MESSAGE).toContain("máximo de 6 músicas prontas");
+  });
+
+  it("biblioteca antiga com mais de 6 não é cortada em silêncio", () => {
+    expect(liveLibraryOverLimit(6)).toBe(false);
+    expect(liveLibraryOverLimit(8)).toBe(true);
+    const saved = sanitizePersistedSetlist({
+      transition: "imediata",
+      songs: Array.from({ length: 8 }, (_, i) => ({
+        name: `Música ${i + 1}`,
+        fileNames: ["teclado.wav"],
+        coverUrl: "https://is1-ssl.mzstatic.com/image/thumb/a/600x600bb.jpg",
+      })),
+    });
+    // Todas continuam salvas/aparecendo; só adicionar fica bloqueado.
+    expect(saved.songs).toHaveLength(8);
+    expect(canAddToLiveLibrary(saved.songs.length)).toBe(false);
+    expect(saved.songs[0].coverUrl).toContain("600x600bb");
+  });
+});
+
 describe("persistência da estrutura (sem os WAV)", () => {
   it("sanitiza e mantém nomes das músicas e dos arquivos", () => {
     const saved = sanitizePersistedSetlist({
@@ -60,8 +92,13 @@ describe("persistência da estrutura (sem os WAV)", () => {
     });
     expect(saved.transition).toBe("pausa-2s");
     expect(saved.songs).toEqual([
-      { name: "Abertura", fileNames: ["teclado.wav", "baixo.wav"] },
-      { name: "Música", fileNames: [] },
+      {
+        name: "Abertura",
+        fileNames: ["teclado.wav", "baixo.wav"],
+        coverUrl: null,
+        coverManual: false,
+      },
+      { name: "Música", fileNames: [], coverUrl: null, coverManual: false },
     ]);
     expect(sanitizePersistedSetlist(null)).toEqual({
       songs: [],

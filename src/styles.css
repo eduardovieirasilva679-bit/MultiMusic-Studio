@@ -476,6 +476,7 @@ input[type="checkbox"] {
 
 .card-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 10px;
@@ -3919,6 +3920,105 @@ input[type="checkbox"] {
 .live-note {
   font-size: calc(13px * var(--font-scale));
   line-height: 1.5;
+}
+
+.live-library-full {
+  font-weight: 800;
+  line-height: 1.45;
+}
+
+.live-sequence-title {
+  font-weight: 800;
+  line-height: 1.45;
+  margin: 12px 0 0;
+}
+
+.live-stage-cover {
+  width: min(180px, 45vw);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 14px;
+  display: block;
+  margin: 8px auto;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .live-stage-cover {
+    width: 96px;
+  }
+}
+
+.live-next-cover {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 7px;
+  vertical-align: middle;
+  margin-right: 8px;
+}
+
+.live-song-cover {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 10px;
+}
+
+.live-song-cover-empty {
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px dashed var(--border);
+}
+
+.cover-picker {
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.cover-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.cover-option {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.cover-option img {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 7px;
+  flex: none;
+}
+
+.cover-option span {
+  display: grid;
+  min-width: 0;
+}
+
+.cover-option strong,
+.cover-option small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .live-list {

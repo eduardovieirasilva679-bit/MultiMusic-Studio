@@ -47,7 +47,11 @@ import type {
   PersistedRepeatPlan,
 } from "./lib/repeatPlan";
 import {
+  canAddToLiveLibrary,
+  LIVE_LIBRARY_FULL_MESSAGE,
+  liveLibraryOverLimit,
   loadedIndexAfterChange,
+  MAX_LIVE_LIBRARY_SONGS,
   moveItem,
   nextSongIndex,
   previousSongIndex,
@@ -55,6 +59,8 @@ import {
   transitionDelaySeconds,
 } from "./lib/setlist";
 import type { LiveTransition } from "./lib/setlist";
+import { coverSearchUrl, parseCoverResults } from "./lib/coverSearch";
+import type { CoverOption } from "./lib/coverSearch";
 
 type Track = {
   id: string;
@@ -184,6 +190,12 @@ type LiveSong = {
   memoryBytes: number | null;
   /** Estrutura restaurada sem os WAV: precisa reimportar. */
   needsImport: boolean;
+  /** URL da capa (automática pelo nome ou escolhida pela pessoa). */
+  coverUrl: string | null;
+  /** true = pessoa escolheu/removeu: automática não sobrescreve. */
+  coverManual: boolean;
+  /** Nome para o qual a capa automática atual foi buscada. */
+  coverAutoName: string | null;
 };
 
 const THEMES: { id: ThemeId; label: string; swatch: string; swatch2: string }[] = [
@@ -949,6 +961,9 @@ export default function App() {
       duration: null,
       memoryBytes: null,
       needsImport: true,
+      coverUrl: song.coverUrl,
+      coverManual: song.coverManual,
+      coverAutoName: song.coverUrl && !song.coverManual ? song.name : null,
     }))
   );
   const [liveTransition, setLiveTransition] = useState<LiveTransition>(
@@ -957,6 +972,13 @@ export default function App() {
   const [liveActive, setLiveActive] = useState(false);
   const [liveIndex, setLiveIndex] = useState<number | null>(null);
   const [liveLoading, setLiveLoading] = useState<string | null>(null);
+  const [coverPicker, setCoverPicker] = useState<{
+    songId: string;
+    loading: boolean;
+    options: CoverOption[];
+    error: string | null;
+  } | null>(null);
+  const coverAttempts = useRef<Set<string>>(new Set());
   const [importing, setImporting] = useState<{
     current: number;
     total: number;
@@ -1026,6 +1048,8 @@ export default function App() {
   const currentPassKey = useRef<string>("");
   const fallbackWarnedKey = useRef<string>("");
   const liveFileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryCoverInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingGallerySongId = useRef<string | null>(null);
   const pendingSongFiles = useRef<
     { type: "add" } | { type: "reimport"; id: string } | null
   >(null);
@@ -1338,6 +1362,8 @@ export default function App() {
           songs: liveSongs.map((song) => ({
             name: song.name,
             fileNames: song.fileNames,
+            coverUrl: song.coverUrl,
+            coverManual: song.coverManual,
           })),
           transition: liveTransition,
         })
@@ -1346,6 +1372,141 @@ export default function App() {
       /* armazenamento indisponível: setlist vale só nesta sessão */
     }
   }, [liveSongs, liveTransition]);
+
+  // Capa automática pelo nome da música: ao adicionar, renomear ou
+  // reabrir sem capa, busca sozinho em segundo plano e aplica a
+  // melhor correspondência, sem bloquear o uso e sem avisos chatos.
+  // Capa escolhida/removida pela pessoa (coverManual) nunca é
+  // sobrescrita. Sem internet/sem resultado: fica o placeholder e
+  // tenta de novo quando o nome mudar ou ao reabrir.
+  useEffect(() => {
+    const pending = liveSongs.filter(
+      (song) =>
+        !song.coverManual &&
+        song.name.trim().length >= 3 &&
+        !/^Música \d+$/.test(song.name.trim()) &&
+        song.coverAutoName !== song.name &&
+        !coverAttempts.current.has(`${song.id}:${song.name}`)
+    );
+    if (pending.length === 0) return;
+    const timer = window.setTimeout(() => {
+      pending.forEach((song) => {
+        coverAttempts.current.add(`${song.id}:${song.name}`);
+        fetch(coverSearchUrl(song.name))
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error("rede"))))
+          .then((raw) => {
+            const options = parseCoverResults(raw);
+            if (options.length === 0) return;
+            setLiveSongs((old) =>
+              old.map((s) =>
+                s.id === song.id && !s.coverManual && s.name === song.name
+                  ? {
+                      ...s,
+                      coverUrl: options[0].coverUrl,
+                      coverAutoName: song.name,
+                    }
+                  : s
+              )
+            );
+          })
+          .catch(() => {
+            /* sem internet: placeholder, tenta ao renomear/reabrir */
+          });
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [liveSongs]);
+
+  /** Capa da galeria: reduz para no máximo 512px e salva leve. */
+  const handleGalleryCover = async (files: FileList | null) => {
+    const songId = pendingGallerySongId.current;
+    pendingGallerySongId.current = null;
+    const file = files && files.length > 0 ? files[0] : null;
+    if (galleryCoverInputRef.current) galleryCoverInputRef.current.value = "";
+    if (!file || !songId) return;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 512 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("canvas");
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      let dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+      if (dataUrl.length > 450000) {
+        dataUrl = canvas.toDataURL("image/jpeg", 0.6);
+      }
+      if (dataUrl.length > 550000) {
+        showStatus(
+          "error",
+          "Essa imagem ficou grande demais para salvar no aparelho. Escolha outra menor; a capa anterior foi mantida."
+        );
+        return;
+      }
+      // Confere se cabe no armazenamento local antes de aplicar.
+      try {
+        const probe = "__multimusic_cover_probe__";
+        localStorage.setItem(probe, dataUrl);
+        localStorage.removeItem(probe);
+      } catch {
+        showStatus(
+          "error",
+          "Sem espaço no aparelho para salvar essa capa. A capa anterior foi mantida."
+        );
+        return;
+      }
+      setLiveSongs((old) =>
+        old.map((s) =>
+          s.id === songId
+            ? { ...s, coverUrl: dataUrl, coverManual: true, coverAutoName: null }
+            : s
+        )
+      );
+      setCoverPicker(null);
+      showStatus("success", "Capa da galeria aplicada e salva no aparelho.");
+    } catch {
+      showStatus(
+        "error",
+        "Não consegui usar essa imagem como capa. Tente outra da galeria."
+      );
+    }
+  };
+
+  const openCoverPicker = (song: LiveSong) => {
+    setCoverPicker({ songId: song.id, loading: true, options: [], error: null });
+    fetch(coverSearchUrl(song.name))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("rede"))))
+      .then((raw) => {
+        const options = parseCoverResults(raw);
+        setCoverPicker((old) =>
+          old && old.songId === song.id
+            ? {
+                songId: song.id,
+                loading: false,
+                options,
+                error:
+                  options.length === 0
+                    ? `Nenhuma capa encontrada para “${song.name}”. Confira o nome (vale escrever “música – artista”) e tente de novo.`
+                    : null,
+              }
+            : old
+        );
+      })
+      .catch(() => {
+        setCoverPicker((old) =>
+          old && old.songId === song.id
+            ? {
+                songId: song.id,
+                loading: false,
+                options: [],
+                error:
+                  "Não consegui buscar a capa agora (sem internet?). Tente de novo quando estiver conectado.",
+              }
+            : old
+        );
+      });
+  };
 
   const showStatus = (kind: StatusKind, text: string) =>
     setStatus({ kind, text });
@@ -2217,7 +2378,7 @@ export default function App() {
     if (song.needsImport || song.files.length === 0) {
       showStatus(
         "error",
-        `A música “${song.name}” precisa reimportar os arquivos WAV dela (${song.fileNames.join(", ") || "sem arquivos salvos"}). Toque em REIMPORTAR na setlist.`
+        `A música “${song.name}” precisa reimportar os arquivos WAV dela (${song.fileNames.join(", ") || "sem arquivos salvos"}). Toque em REIMPORTAR na biblioteca.`
       );
       return false;
     }
@@ -2306,7 +2467,7 @@ export default function App() {
     }
     pendingLivePlay.current = null;
     stopPlayback();
-    showStatus("info", "Ao vivo parado. A setlist continua montada.");
+    showStatus("info", "Ao vivo parado. A biblioteca continua montada.");
   };
 
   const exitLive = () => {
@@ -2361,6 +2522,13 @@ export default function App() {
     const selected = files ? Array.from(files) : [];
     if (liveFileInputRef.current) liveFileInputRef.current.value = "";
     if (selected.length === 0 || !action) return;
+    if (
+      action.type === "add" &&
+      !canAddToLiveLibrary(liveRef.current.songs.length)
+    ) {
+      showStatus("error", LIVE_LIBRARY_FULL_MESSAGE);
+      return;
+    }
     setLiveLoading(action.type === "add" ? "nova música" : "reimportação");
     try {
       const measured = await measureSongFiles(selected);
@@ -2380,11 +2548,14 @@ export default function App() {
           duration: measured.duration,
           memoryBytes: measured.memory,
           needsImport: false,
+          coverUrl: null,
+          coverManual: false,
+          coverAutoName: null,
         };
         setLiveSongs((old) => [...old, song]);
         showStatus(
           "success",
-          `“${song.name}” entrou na setlist com ${measured.valid.length} faixa(s) (${formatTime(measured.duration)}). Renomeie na lista se quiser.${measured.report.length ? ` ${measured.report.join(" ")}` : ""}`
+          `“${song.name}” entrou na biblioteca de arquivos prontos com ${measured.valid.length} faixa(s) (${formatTime(measured.duration)}). Renomeie na lista se quiser.${measured.report.length ? ` ${measured.report.join(" ")}` : ""}`
         );
       } else {
         setLiveSongs((old) =>
@@ -3456,6 +3627,14 @@ export default function App() {
         aria-label="Selecionar arquivos WAV da música da setlist"
         onChange={(e) => void handleSongFiles(e.target.files)}
       />
+      <input
+        ref={galleryCoverInputRef}
+        type="file"
+        accept="image/*"
+        style={{ display: "none" }}
+        aria-label="Escolher capa da galeria do aparelho"
+        onChange={(e) => void handleGalleryCover(e.target.files)}
+      />
 
       {screen === "intro" && (
         <section className="screen intro-screen" aria-label="Introdução do MultiMusic Studio">
@@ -3564,8 +3743,8 @@ export default function App() {
                   <strong>Modo ao vivo</strong>
                   <small>
                     {liveSongs.length === 0
-                      ? "Setlist: uma música entra na outra"
-                      : `Setlist com ${liveSongs.length} música(s)`}
+                      ? "Biblioteca de arquivos prontos: uma música entra na outra"
+                      : `Biblioteca com ${liveSongs.length} de ${MAX_LIVE_LIBRARY_SONGS} música(s) pronta(s)`}
                   </small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
@@ -3667,7 +3846,7 @@ export default function App() {
             </button>
             <div className="screen-heading">
               <h1 id="screen-title-aovivo" tabIndex={-1}>Modo ao vivo</h1>
-              <p>Setlist: quando uma música acaba, a próxima entra sozinha.</p>
+              <p>Biblioteca de arquivos prontos: quando uma música acaba, a próxima entra sozinha.</p>
             </div>
           </header>
           <div className="screen-content">
@@ -3690,6 +3869,17 @@ export default function App() {
                         ? ` · música ${liveIndex + 1} de ${liveSongs.length}`
                         : ""}
                     </p>
+                    {(current?.coverUrl || (!current && next?.coverUrl)) && (
+                      <img
+                        className="live-stage-cover"
+                        src={(current?.coverUrl || next?.coverUrl) as string}
+                        alt={`Capa de ${(current || next)?.name ?? "música"}`}
+                        loading="lazy"
+                        onError={(e) => {
+                          (e.target as HTMLImageElement).style.display = "none";
+                        }}
+                      />
+                    )}
                     <h2 className="live-now-name">
                       {liveLoading
                         ? `Carregando “${liveLoading}”…`
@@ -3698,11 +3888,23 @@ export default function App() {
                         : "Nenhuma música carregada"}
                     </h2>
                     <p className="live-next-name">
+                      {next?.coverUrl && current && (
+                        <img
+                          className="live-next-cover"
+                          src={next.coverUrl}
+                          alt=""
+                          loading="lazy"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).style.display =
+                              "none";
+                          }}
+                        />
+                      )}
                       {next
                         ? `Próxima: ${next.name}${next.needsImport ? " (reimportar WAV)" : ""}`
                         : current
                         ? "Última música da lista"
-                        : "Adicione músicas abaixo para montar a setlist."}
+                        : "Adicione músicas prontas abaixo para montar a biblioteca."}
                     </p>
                     <p className="live-position">
                       {formatTime(displayPosition)} / {formatTime(duration)}
@@ -3815,32 +4017,59 @@ export default function App() {
 
             <div className="card screen-card">
               <div className="card-head">
-                <h2>SETLIST</h2>
+                <h2>
+                  BIBLIOTECA DE ARQUIVOS PRONTOS · {liveSongs.length} de{" "}
+                  {MAX_LIVE_LIBRARY_SONGS}
+                </h2>
                 <button
                   className="btn btn-primary btn-small"
-                  disabled={!!liveLoading}
+                  disabled={
+                    !!liveLoading || !canAddToLiveLibrary(liveSongs.length)
+                  }
                   onClick={() => {
+                    if (!canAddToLiveLibrary(liveSongs.length)) {
+                      showStatus("error", LIVE_LIBRARY_FULL_MESSAGE);
+                      return;
+                    }
                     pendingSongFiles.current = { type: "add" };
                     liveFileInputRef.current?.click();
                   }}
                 >
-                  ＋ ADICIONAR MÚSICA (WAV)
+                  ＋ ADICIONAR MÚSICA PRONTA (WAV)
                 </button>
               </div>
               <p className="muted live-note">
-                Cada música tem suas faixas separadas, igual a um projeto.
-                Para não pesar no celular, só a música atual fica
-                decodificada na memória (a próxima é pré-carregada se
-                couber; a anterior é liberada). Músicas com muitas faixas
-                longas pesam: se travar, reduza as faixas por música. Os
-                arquivos WAV não são salvos neste aparelho — a setlist
-                guarda só os nomes das músicas e dos arquivos; ao reabrir,
-                reimporte os WAV de cada música.
+                Aqui só aparecem as músicas já salvas no programa, no
+                máximo {MAX_LIVE_LIBRARY_SONGS} arquivos prontos — e esta
+                lista já é a ordem do show (use ↑ ↓ para ordenar). Cada
+                música tem suas faixas separadas, igual a um projeto. Para
+                não pesar no celular, só a música atual fica decodificada
+                na memória (a próxima é pré-carregada se couber; a anterior
+                é liberada). Os arquivos WAV não são salvos neste aparelho:
+                a biblioteca guarda só os nomes das músicas e dos arquivos;
+                ao reabrir, cada música aparece salva aqui e pede para
+                reimportar os WAV dela antes de tocar.
               </p>
+              {!canAddToLiveLibrary(liveSongs.length) && (
+                <p className="warning-text live-library-full" role="alert">
+                  {liveLibraryOverLimit(liveSongs.length)
+                    ? `Você tem ${liveSongs.length} músicas salvas de antes e o limite novo é ${MAX_LIVE_LIBRARY_SONGS}: nenhuma foi apagada, mas remova até ficar em ${MAX_LIVE_LIBRARY_SONGS} ou menos para adicionar outra.`
+                    : LIVE_LIBRARY_FULL_MESSAGE}
+                </p>
+              )}
+              {liveSongs.length > 0 && (
+                <p className="live-sequence-title">
+                  SEQUÊNCIA DO SHOW — organize com ↑ ↓; o número é a ordem
+                  em que as músicas entram, uma após a outra. A capa entra
+                  automaticamente pelo nome da música (vale escrever
+                  “música – artista”).
+                </p>
+              )}
               {liveSongs.length === 0 ? (
                 <p className="muted">
-                  Nenhuma música ainda. Toque em ADICIONAR MÚSICA e escolha
-                  os WAV dela (teclado, bateria, baixo, violão…).
+                  Nenhuma música pronta ainda (0 de {MAX_LIVE_LIBRARY_SONGS}).
+                  Toque em ADICIONAR MÚSICA PRONTA e escolha os WAV dela
+                  (teclado, bateria, baixo, violão…).
                 </p>
               ) : (
                 <ol className="live-list">
@@ -3854,6 +4083,25 @@ export default function App() {
                         <span className="live-song-number" aria-hidden="true">
                           {index + 1}
                         </span>
+                        {song.coverUrl ? (
+                          <img
+                            className="live-song-cover"
+                            src={song.coverUrl}
+                            alt={`Capa de ${song.name}`}
+                            loading="lazy"
+                            onError={(e) => {
+                              (e.target as HTMLImageElement).style.display =
+                                "none";
+                            }}
+                          />
+                        ) : (
+                          <span
+                            className="live-song-cover live-song-cover-empty"
+                            aria-hidden="true"
+                          >
+                            ♪
+                          </span>
+                        )}
                         <div className="live-song-main">
                           <label
                             className="sr-only"
@@ -3889,8 +4137,8 @@ export default function App() {
                           />
                           <small className="muted">
                             {song.needsImport
-                              ? `Precisa reimportar: ${song.fileNames.join(", ") || "arquivos não salvos"}`
-                              : `${song.files.length} faixa(s)${song.duration !== null ? ` · ${formatTime(song.duration)}` : ""}${song.memoryBytes !== null ? ` · ~${formatMemory(song.memoryBytes)} decodificada` : ""}`}
+                              ? `Salva no programa · precisa reimportar os WAV: ${song.fileNames.join(", ") || "arquivos não salvos"}`
+                              : `Pronta para tocar · ${song.files.length} faixa(s)${song.duration !== null ? ` · ${formatTime(song.duration)}` : ""}${song.memoryBytes !== null ? ` · ~${formatMemory(song.memoryBytes)} decodificada` : ""}`}
                             {isCurrent ? " · na mesa agora" : ""}
                           </small>
                           <div className="live-song-actions">
@@ -3921,7 +4169,7 @@ export default function App() {
                             <button
                               className="btn btn-ghost btn-small"
                               disabled={index === 0}
-                              aria-label={`Subir ${song.name} na setlist`}
+                              aria-label={`Subir ${song.name} na biblioteca`}
                               onClick={() => {
                                 const next = moveItem(liveSongs, index, index - 1);
                                 setLiveSongs(next);
@@ -3939,7 +4187,7 @@ export default function App() {
                             <button
                               className="btn btn-ghost btn-small"
                               disabled={index === liveSongs.length - 1}
-                              aria-label={`Descer ${song.name} na setlist`}
+                              aria-label={`Descer ${song.name} na biblioteca`}
                               onClick={() => {
                                 const next = moveItem(liveSongs, index, index + 1);
                                 setLiveSongs(next);
@@ -3956,6 +4204,7 @@ export default function App() {
                             </button>
                             <button
                               className="btn btn-ghost btn-small"
+                              disabled={!canAddToLiveLibrary(liveSongs.length)}
                               aria-label={`Duplicar ${song.name}`}
                               onClick={() =>
                                 setLiveSongs((old) => {
@@ -3975,12 +4224,41 @@ export default function App() {
                               DUPLICAR
                             </button>
                             <button
+                              className="btn btn-ghost btn-small"
+                              aria-label={`Trocar a capa de ${song.name}`}
+                              onClick={() => openCoverPicker(song)}
+                            >
+                              {song.coverUrl ? "TROCAR CAPA" : "BUSCAR CAPA"}
+                            </button>
+                            {song.coverUrl && (
+                              <button
+                                className="btn btn-ghost btn-small"
+                                aria-label={`Remover a capa de ${song.name}`}
+                                onClick={() =>
+                                  setLiveSongs((old) =>
+                                    old.map((s) =>
+                                      s.id === song.id
+                                        ? {
+                                            ...s,
+                                            coverUrl: null,
+                                            coverManual: true,
+                                            coverAutoName: null,
+                                          }
+                                        : s
+                                    )
+                                  )
+                                }
+                              >
+                                REMOVER CAPA
+                              </button>
+                            )}
+                            <button
                               className="btn btn-danger btn-small"
-                              aria-label={`Remover ${song.name} da setlist`}
+                              aria-label={`Remover ${song.name} da biblioteca`}
                               onClick={() => {
                                 if (
                                   !window.confirm(
-                                    `Remover “${song.name}” da setlist?`
+                                    `Remover “${song.name}” da biblioteca de arquivos prontos?`
                                   )
                                 )
                                   return;
@@ -4008,6 +4286,131 @@ export default function App() {
                               ✕
                             </button>
                           </div>
+                          {coverPicker && coverPicker.songId === song.id && (
+                            <div
+                              className="cover-picker"
+                              aria-label={`Opções de capa para ${song.name}`}
+                            >
+                              <div className="live-song-actions">
+                                <button
+                                  className="btn btn-primary btn-small"
+                                  onClick={() => {
+                                    pendingGallerySongId.current = song.id;
+                                    galleryCoverInputRef.current?.click();
+                                  }}
+                                >
+                                  ESCOLHER DA GALERIA
+                                </button>
+                                {song.coverManual && (
+                                  <button
+                                    className="btn btn-ghost btn-small"
+                                    onClick={() => {
+                                      Array.from(
+                                        coverAttempts.current
+                                      ).forEach((key) => {
+                                        if (key.startsWith(`${song.id}:`))
+                                          coverAttempts.current.delete(key);
+                                      });
+                                      setLiveSongs((old) =>
+                                        old.map((s) =>
+                                          s.id === song.id
+                                            ? {
+                                                ...s,
+                                                coverUrl: null,
+                                                coverManual: false,
+                                                coverAutoName: null,
+                                              }
+                                            : s
+                                        )
+                                      );
+                                      setCoverPicker(null);
+                                      showStatus(
+                                        "info",
+                                        "Capa automática ligada de novo: buscando pelo nome da música."
+                                      );
+                                    }}
+                                  >
+                                    USAR CAPA AUTOMÁTICA
+                                  </button>
+                                )}
+                              </div>
+                              {coverPicker.loading ? (
+                                <p className="muted">
+                                  Buscando capas para “{song.name}”…
+                                </p>
+                              ) : coverPicker.error ? (
+                                <>
+                                  <p className="warning-text">
+                                    {coverPicker.error}
+                                  </p>
+                                  <div className="live-song-actions">
+                                    <button
+                                      className="btn btn-primary btn-small"
+                                      onClick={() => openCoverPicker(song)}
+                                    >
+                                      TENTAR DE NOVO
+                                    </button>
+                                    <button
+                                      className="btn btn-ghost btn-small"
+                                      onClick={() => setCoverPicker(null)}
+                                    >
+                                      FECHAR
+                                    </button>
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <p className="muted">
+                                    Toque na capa certa:
+                                  </p>
+                                  <div className="cover-options">
+                                    {coverPicker.options.map((option) => (
+                                      <button
+                                        key={option.coverUrl}
+                                        className="cover-option"
+                                        aria-label={`Usar capa de ${option.trackName}, ${option.artistName}`}
+                                        onClick={() => {
+                                          setLiveSongs((old) =>
+                                            old.map((s) =>
+                                              s.id === song.id
+                                                ? {
+                                                    ...s,
+                                                    coverUrl: option.coverUrl,
+                                                    coverManual: true,
+                                                    coverAutoName: null,
+                                                  }
+                                                : s
+                                            )
+                                          );
+                                          setCoverPicker(null);
+                                          showStatus(
+                                            "success",
+                                            `Capa de “${song.name}” atualizada.`
+                                          );
+                                        }}
+                                      >
+                                        <img
+                                          src={option.thumbUrl}
+                                          alt=""
+                                          loading="lazy"
+                                        />
+                                        <span>
+                                          <strong>{option.trackName}</strong>
+                                          <small>{option.artistName}</small>
+                                        </span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                  <button
+                                    className="btn btn-ghost btn-small"
+                                    onClick={() => setCoverPicker(null)}
+                                  >
+                                    CANCELAR
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </li>
                     );
@@ -4183,7 +4586,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · repetições e modo ao vivo
+                Versão 2026.12.25 · biblioteca ao vivo com capas automáticas
               </p>
             </div>
           </div>

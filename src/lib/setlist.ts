@@ -4,6 +4,29 @@
 
 export type LiveTransition = "imediata" | "pausa-2s";
 
+/**
+ * Biblioteca de arquivos prontos do modo ao vivo: no máximo 6 músicas
+ * prontas salvas no programa. A biblioteca já é a ordem do show.
+ */
+export const MAX_LIVE_LIBRARY_SONGS = 6;
+
+export const LIVE_LIBRARY_FULL_MESSAGE =
+  "Biblioteca cheia: máximo de 6 músicas prontas. Remova uma para adicionar outra.";
+
+/** Pode adicionar outra música pronta à biblioteca? */
+export function canAddToLiveLibrary(currentCount: number): boolean {
+  return currentCount < MAX_LIVE_LIBRARY_SONGS;
+}
+
+/**
+ * Biblioteca antiga com mais de 6 músicas salvas: nada é apagado em
+ * silêncio; mostra todas, avisa o limite novo e bloqueia adicionar
+ * até voltar a 6 ou menos.
+ */
+export function liveLibraryOverLimit(currentCount: number): boolean {
+  return currentCount > MAX_LIVE_LIBRARY_SONGS;
+}
+
 export function transitionDelaySeconds(transition: LiveTransition): number {
   return transition === "pausa-2s" ? 2 : 0;
 }
@@ -61,6 +84,10 @@ export interface PersistedSong {
   name: string;
   /** Nomes dos arquivos das faixas (os WAV não são salvos). */
   fileNames: string[];
+  /** URL da capa escolhida pela pessoa (só a referência, sem baixar). */
+  coverUrl: string | null;
+  /** true = capa escolhida/removida pela pessoa: não sobrescrever. */
+  coverManual: boolean;
 }
 
 export interface PersistedSetlist {
@@ -87,7 +114,16 @@ export function sanitizePersistedSetlist(raw: unknown): PersistedSetlist {
             .filter((f): f is string => typeof f === "string")
             .slice(0, 18)
         : [];
-      songs.push({ name, fileNames });
+      const rawCover = typeof song.coverUrl === "string" ? song.coverUrl : null;
+      const coverUrl =
+        rawCover && rawCover.startsWith("https://")
+          ? rawCover.slice(0, 500)
+          : rawCover &&
+              rawCover.startsWith("data:image/") &&
+              rawCover.length <= 600000
+            ? rawCover
+            : null;
+      songs.push({ name, fileNames, coverUrl, coverManual: song.coverManual === true });
     }
   }
   return {
