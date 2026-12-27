@@ -1055,7 +1055,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>("mixer");
   const [theme, setTheme] = useState<ThemeId>(() => readTheme());
   const [fontSize, setFontSize] = useState<FontSizeId>(() => readFontSize());
-  const [settingsReturn, setSettingsReturn] = useState<"menu" | "mesa">("menu");
+  // Menu da engrenagem da mesa: abre Linha da música, Tempo/Tom e Projeto.
+  const [deskMenuOpen, setDeskMenuOpen] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
   const [colorPickerTrackId, setColorPickerTrackId] = useState<string | null>(null);
   const [projectName, setProjectName] = useState("Meu projeto");
@@ -3957,7 +3958,7 @@ export default function App() {
     const musical = exportMusicalDuration();
     if (musical === null) {
       throw new Error(
-        "O plano de repetições está em infinito: para exportar, troque o último bloco para uma quantidade finita (1x a 10x) na aba LINHA DA MÚSICA."
+        "O plano de repetições está em infinito: para exportar, troque o último bloco para uma quantidade finita (1x a 10x) na página LINHA DA MÚSICA (engrenagem da mesa)."
       );
     }
     if (needsTransform && !isTransformQualityReady()) {
@@ -5679,16 +5680,35 @@ export default function App() {
     }
   }, [fontSize]);
 
-  const tabs: { id: TabId; label: string }[] = [
-    { id: "mixer", label: "MIXER" },
-    { id: "linha-do-tempo", label: "LINHA DA MÚSICA" },
-    { id: "tempo", label: "TEMPO/TOM" },
-    { id: "projeto", label: "PROJETO" },
+  // Páginas da mesa abertas pela engrenagem, cada uma em tela própria.
+  // O MIXER é a tela principal, sem faixa de abas ocupando altura.
+  const deskPages: { id: TabId; label: string; description: string }[] = [
+    {
+      id: "linha-do-tempo",
+      label: "LINHA DA MÚSICA",
+      description: "Partes, repetições, edição das faixas e voz guia",
+    },
+    {
+      id: "tempo",
+      label: "TEMPO/TOM",
+      description: "BPM e tom em tempo real, cada um com seu quadrado",
+    },
+    {
+      id: "projeto",
+      label: "PROJETO",
+      description: "Nome, projetos salvos e exportar a mixagem",
+    },
   ];
 
-  const selectTab = (tab: TabId) => {
-    // Trocar de aba NÃO para a reprodução nem o metrônomo: o estado vive
-    // no App e só o painel visível muda.
+  const focusDeskTitle = () => {
+    requestAnimationFrame(() => {
+      document.getElementById("desk-page-title")?.focus({ preventScroll: true });
+    });
+  };
+
+  const openDeskPage = (tab: TabId) => {
+    // Trocar de página NÃO para a reprodução: o estado vive no App e
+    // só a página visível muda. O transporte continua visível embaixo.
     if (tab === "projeto") {
       const { names, error } = readSavedProjects();
       setProjects(names);
@@ -5696,19 +5716,15 @@ export default function App() {
         showStatus("error", "Os nomes de projetos salvos estavam corrompidos e foram ignorados.");
       }
     }
+    setDeskMenuOpen(false);
     setActiveTab(tab);
+    focusDeskTitle();
   };
 
-  const onTabKeyDown = (e: React.KeyboardEvent, index: number) => {
-    let next: number | null = null;
-    if (e.key === "ArrowRight") next = (index + 1) % tabs.length;
-    else if (e.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = tabs.length - 1;
-    if (next === null) return;
-    e.preventDefault();
-    selectTab(tabs[next].id);
-    document.getElementById(`tab-${tabs[next].id}`)?.focus();
+  const backToMixer = () => {
+    setDeskMenuOpen(false);
+    setActiveTab("mixer");
+    focusDeskTitle();
   };
 
   const refreshProjects = () => {
@@ -5723,6 +5739,7 @@ export default function App() {
     // O metrônomo independente mora em Criar faixa: ao entrar na mesa
     // ele para, para não ficar tocando sem botão de parar na tela.
     if (metronomePlayingRef.current) stopMetronome();
+    setDeskMenuOpen(false);
     setActiveTab(tab);
     setScreen("mesa");
   };
@@ -5732,6 +5749,7 @@ export default function App() {
     // (sem apagar faixas) e para o metronomo independente.
     if (playing) pauseAudio();
     if (metronomePlayingRef.current) stopMetronome();
+    setDeskMenuOpen(false);
     refreshProjects();
     setScreen("menu");
   };
@@ -5787,23 +5805,14 @@ export default function App() {
     setScreen("menu");
   };
 
-  const goToSettings = (from: "menu" | "mesa") => {
-    // Sair da mesa pausa a reproducao (transporte so existe na mesa),
-    // sem apagar faixas nem perder o estado do projeto.
-    if (from === "mesa") {
-      if (playing) pauseAudio();
-      if (metronomePlayingRef.current) stopMetronome();
-    }
-    setSettingsReturn(from);
+  const goToSettings = () => {
+    // Cor do sistema e tamanho da fonte moram só nas Configurações do
+    // menu principal. A engrenagem da mesa abre as páginas da mesa.
     setScreen("configuracoes");
   };
 
   const backFromSettings = () => {
-    if (settingsReturn === "mesa") {
-      goToDesk(activeTab);
-    } else {
-      goToMenu();
-    }
+    goToMenu();
   };
 
   useEffect(() => {
@@ -5811,10 +5820,11 @@ export default function App() {
       screen === "intro"
         ? "intro-enter"
         : screen === "mesa"
-        ? `tab-${activeTab}`
+        ? "desk-page-title"
         : `screen-title-${screen}`;
     document.getElementById(targetId)?.focus({ preventScroll: true });
-    // activeTab entra so para focar a aba certa ao chegar na mesa.
+    // Na mesa, o foco vai para o título da página aberta (Mixer ou a
+    // página aberta pela engrenagem).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen]);
 
@@ -6284,7 +6294,7 @@ export default function App() {
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
-              <button className="menu-card" onClick={() => goToSettings("menu")}>
+              <button className="menu-card" onClick={goToSettings}>
                 <MenuIcon id="configuracoes" />
                 <span>
                   <strong>Configurações</strong>
@@ -6316,7 +6326,7 @@ export default function App() {
                   <MenuIcon id="salvos" />
                   <h2>Nenhum projeto salvo ainda</h2>
                   <p>
-                    Crie um projeto na mesa e use SALVAR NOME na aba PROJETO para ele
+                    Crie um projeto na mesa e use SALVAR NOME na página PROJETO (engrenagem da mesa) para ele
                     aparecer aqui.
                   </p>
                   <button className="btn btn-primary btn-large" onClick={startNewProjectFromMenu}>
@@ -7020,11 +7030,7 @@ export default function App() {
             <button
               className="btn btn-ghost btn-small screen-back"
               onClick={backFromSettings}
-              aria-label={
-                settingsReturn === "mesa"
-                  ? "Voltar para a mesa"
-                  : "Voltar ao menu principal"
-              }
+              aria-label="Voltar ao menu principal"
             >
               ← VOLTAR
             </button>
@@ -7114,7 +7120,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.26 · play sem precisar de repetição
+                Versão 2026.12.26 · mesa compacta com menu na engrenagem
               </p>
             </div>
           </div>
@@ -7145,9 +7151,12 @@ export default function App() {
         </div>
         <button
           className="btn btn-ghost btn-small header-settings"
-          onClick={() => goToSettings("mesa")}
-          aria-label="Configurações"
-          title="Configurações"
+          onClick={() => setDeskMenuOpen((open) => !open)}
+          aria-haspopup="menu"
+          aria-expanded={deskMenuOpen}
+          aria-controls="desk-menu"
+          aria-label="Abrir menu da mesa: Linha da música, Tempo/Tom e Projeto"
+          title="Linha da música, Tempo/Tom e Projeto"
         >
           <MenuIcon id="configuracoes" />
         </button>
@@ -7160,32 +7169,73 @@ export default function App() {
         </button>
       </header>
 
-      <nav className="tab-bar" role="tablist" aria-label="Painéis do mixer">
-        {tabs.map((tab, index) => (
+      {deskMenuOpen && (
+        <>
           <button
-            key={tab.id}
-            id={`tab-${tab.id}`}
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            aria-controls={`panel-${tab.id}`}
-            tabIndex={activeTab === tab.id ? 0 : -1}
-            className={`tab${activeTab === tab.id ? " tab-active" : ""}`}
-            onClick={() => selectTab(tab.id)}
-            onKeyDown={(e) => onTabKeyDown(e, index)}
+            type="button"
+            className="desk-menu-backdrop"
+            aria-label="Fechar menu da mesa"
+            onClick={() => setDeskMenuOpen(false)}
+          />
+          <nav
+            id="desk-menu"
+            className="desk-menu"
+            role="menu"
+            aria-label="Páginas da mesa"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setDeskMenuOpen(false);
+            }}
           >
-            {tab.label}
+            {deskPages.map((page) => (
+              <button
+                key={page.id}
+                type="button"
+                role="menuitem"
+                className={`desk-menu-item${
+                  activeTab === page.id ? " desk-menu-item-current" : ""
+                }`}
+                aria-current={activeTab === page.id ? "page" : undefined}
+                onClick={() => openDeskPage(page.id)}
+              >
+                <span className="desk-menu-item-label">{page.label}</span>
+                <span className="desk-menu-item-description">
+                  {page.description}
+                </span>
+                <span className="desk-menu-item-arrow" aria-hidden="true">
+                  ›
+                </span>
+              </button>
+            ))}
+          </nav>
+        </>
+      )}
+
+      {activeTab !== "mixer" && (
+        <div className="desk-page-bar">
+          <button
+            type="button"
+            className="btn btn-ghost btn-small desk-back"
+            onClick={backToMixer}
+            aria-label="Voltar para o mixer"
+          >
+            ← MIXER
           </button>
-        ))}
-      </nav>
+          <h1 id="desk-page-title" className="desk-page-title" tabIndex={-1}>
+            {deskPages.find((page) => page.id === activeTab)?.label}
+          </h1>
+        </div>
+      )}
 
       <div className="panel-area">
         {activeTab === "mixer" && (
           <section
             id="panel-mixer"
-            role="tabpanel"
-            aria-labelledby="tab-mixer"
+            aria-label="Mixer"
             className="panel panel-mixer"
           >
+            <h1 id="desk-page-title" className="sr-only" tabIndex={-1}>
+              Mixer
+            </h1>
             {importingBox}
             {importReportBox}
             {totalMemory > MEMORY_WARN_BYTES && (
@@ -7570,8 +7620,7 @@ export default function App() {
         {activeTab === "linha-do-tempo" && (
           <section
             id="panel-linha-do-tempo"
-            role="tabpanel"
-            aria-labelledby="tab-linha-do-tempo"
+            aria-label="Linha da música"
             className="panel panel-scroll"
           >
             <div className="card timeline-card">
@@ -9012,8 +9061,7 @@ export default function App() {
         {activeTab === "tempo" && (
           <section
             id="panel-tempo"
-            role="tabpanel"
-            aria-labelledby="tab-tempo"
+            aria-label="Tempo e tom"
             className="panel panel-scroll"
           >
             <div className="tempo-layout">
@@ -9239,8 +9287,7 @@ export default function App() {
         {activeTab === "projeto" && (
           <section
             id="panel-projeto"
-            role="tabpanel"
-            aria-labelledby="tab-projeto"
+            aria-label="Projeto"
             className="panel panel-scroll"
           >
             <div className="project-layout">
@@ -9417,7 +9464,7 @@ export default function App() {
                   <ul>
                     <li>Até {MAX_TRACKS} faixas por projeto: WAV, MP3, M4A/AAC, OGG, FLAC e áudio de MP4/MOV, quando o navegador do aparelho decodifica; o que não decodifica é recusado com o motivo.</li>
                     <li>Salvar guarda só o nome do projeto neste dispositivo — nenhum áudio sai do aparelho.</li>
-                    <li>Alteração de BPM e de tom só valem com os quadrados marcados na aba TEMPO/TOM; o BPM preserva o tom e o tom preserva o andamento. Mudanças extremas podem gerar artefatos leves.</li>
+                    <li>Alteração de BPM e de tom só valem com os quadrados marcados na página TEMPO/TOM (engrenagem da mesa); o BPM preserva o tom e o tom preserva o andamento. Mudanças extremas podem gerar artefatos leves.</li>
                     <li>Seções automáticas são sugestões pela energia: confira os marcadores.</li>
                     <li>Plano de repetições: até 6 blocos programados na mesma música (ex.: verso e depois refrão), cada um com área por seção ou A/B manual, 1x a 10x (infinito só no último bloco), faixas por passagem e fim em continuar a música ou parar depois do último bloco.</li>
                     <li>Trocar de app no celular pode pausar o áudio; mantenha a tela ativa.</li>
@@ -9547,8 +9594,8 @@ export default function App() {
         </div>
         <button
           className="transport-chip"
-          onClick={() => selectTab("tempo")}
-          aria-label={transformPending ? `Ajustando as faixas, ainda tocando a ${formatBpm(appliedTransform.bpm)} BPM. Abrir painel de tempo e tom` : `Andamento valendo ${formatBpm(currentEffectiveBpm)} BPM${effectiveSemitones !== 0 ? `, tom ${effectiveSemitones > 0 ? "mais" : "menos"} ${Math.abs(effectiveSemitones)} semitons` : ""}, compasso ${beatsPerBar} por 4${clickEnabled ? ", clique ligado" : ""}. Abrir painel de tempo e tom`}
+          onClick={() => openDeskPage("tempo")}
+          aria-label={transformPending ? `Ajustando as faixas, ainda tocando a ${formatBpm(appliedTransform.bpm)} BPM. Abrir a página Tempo/Tom` : `Andamento valendo ${formatBpm(currentEffectiveBpm)} BPM${effectiveSemitones !== 0 ? `, tom ${effectiveSemitones > 0 ? "mais" : "menos"} ${Math.abs(effectiveSemitones)} semitons` : ""}, compasso ${beatsPerBar} por 4${clickEnabled ? ", clique ligado" : ""}. Abrir a página Tempo/Tom`}
         >
           {transformPending
             ? `Ajustando… ${formatBpm(appliedTransform.bpm)} BPM`

@@ -1379,3 +1379,34 @@ repetições programadas”.
   `qa-shots/play-sem-repeticao-print.png`. Suíte 164/164, tsc e build
   verdes (JS `main.c64f4ece.js`). Selo: "Versão 2026.12.26 · play sem
   precisar de repetição". Nada confirmado ainda no aparelho dele.
+
+## Mesa compacta com menu na engrenagem (2026-12-26)
+
+- **Pedido (Eduardo):** mover cor do sistema e tamanho da fonte da
+  engrenagem da mesa para as Configurações do menu principal e colocar
+  LINHA DA MÚSICA, TEMPO/TOM e PROJETO dentro da engrenagem, cada
+  página abrindo separadamente, para ganhar espaço. Ele ainda vai
+  mandar uma imagem de referência para ajustes finos.
+- **Implementação:** faixa de abas removida; MIXER é a tela principal.
+  Engrenagem ao lado de IMPORTAR ÁUDIO abre menu compacto (3 itens com
+  descrição, fecha tocando fora/Esc, página atual destacada); cada
+  página tem barra fina com ← MIXER e título. Transporte visível em
+  todas as páginas (uso ao vivo: play/pause/stop e chip BPM/tom sempre
+  à mão; o chip abre TEMPO/TOM). Cor/fonte só nas Configurações do
+  menu principal — sem seletor de cor no cabeçalho da mesa. Textos que
+  diziam "aba" passaram a dizer "página (engrenagem da mesa)".
+- **Ganho medido** (`qa-shots/mesa-compacta-medida.mjs`, 2 faixas,
+  antes → depois): retrato 412×915 painel 740→787 px (+47), linha da
+  música 519→553 (+34), banco de canais 199→212 (+13); paisagem
+  915×412 painel 292→325 px (+33), banco 131→164 (+33), linha da
+  música 147→147. iPad 820×1180 e 1180×820 sem estouro horizontal,
+  menu inteiro na tela.
+- **Prova:** `qa-shots/mesa-compacta.mjs` retrato e paisagem — menu
+  com as 3 páginas e sem cor/fonte, cada página abre separada com
+  voltar e conteúdo, play continua tocando ao trocar de página e ao
+  voltar, menu fecha tocando fora, chip do transporte abre TEMPO/TOM,
+  Configurações do menu com cor+fonte e selo novo. Fotos:
+  `qa-shots/mesa-compacta-mixer-{retrato,paisagem}.png`,
+  `mesa-compacta-menu-{retrato,paisagem,ipad-retrato,ipad-paisagem}.png`
+  e uma por página/orientação. Selo: "Versão 2026.12.26 · mesa
+  compacta com menu na engrenagem". Nada confirmado ainda no aparelho.
