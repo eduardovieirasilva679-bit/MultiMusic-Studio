@@ -607,3 +607,33 @@ com ele aceso no MASTER estreito, a unidade "dB" some para o
 número continuar inteiro. Limite de toque: play/stop ficam com
 30px de altura no retrato e 28px no celular deitado, e a área de
 arrasto do fader do MASTER com 28-30px de largura no celular.
+
+## Tela mais limpa e compacta + paisagem corrigida (2026-12-27)
+
+Selo: "Versão 2026.12.27 · tela mais limpa e compacta". A área das
+pistas perdeu a legenda "LINHA DA MÚSICA" e os textos de zoom: ficam
+só ↔ −/+ (tempo), ↕ −/+ (faixas) e ⟲ quando há zoom, com rótulos
+acessíveis completos. RPT, duplicar e excluir saíram das pistas e
+aparecem ao **segurar a faixa** (toque longo de 550 ms), num menu
+compacto embaixo com fechar tocando fora; Enter/Espaço no nome da
+faixa e Shift+F10 no bloco abrem o mesmo menu pelo teclado. Toque
+curto, arrasto de bloco/borda e pinça continuam como antes. Sem os
+botões fixos, a linha musical do celular retrato foi de 148 para
+288px de largura.
+
+Pistas mais baixas: altura padrão 46 -> 36px (zoom de faixas de
+25 a 122px). Barra do play ainda menor: celular retrato 34 -> 28px
+(play/stop 36x30 -> 32x24px), tempo/BPM/tom legíveis. Cabeçalho das
+pistas: 72 -> 28px no retrato. Banco de canais no retrato:
+253 -> 401px de altura, com as 8 faixas de teste visíveis nas pistas.
+
+Paisagem de celular corrigida (print dele: uma pista gigante, barra
+alta e mixer cortado): cabeçalho fino, zoom só com símbolos de 24px,
+pistas de ~26px por padrão ajustadas à altura curta, barra de 28px e
+banco inteiro embaixo. Em 915x412 com zoom de tempo 1,5x: 4 pistas
+visíveis, banco de 180px terminando em 409/412. Em 915x360 e
+800x360: 3 pistas visíveis e banco de 148px terminando em 357/360,
+sem corte. iPad retrato/paisagem sem regressão (8 pistas visíveis,
+barra de 32px). Limite de toque honesto: play/stop com 24px de
+altura no celular e botões de zoom de 24-28px, abaixo dos 44px
+ideais, a pedido de compactar bem a tela.

@@ -1135,6 +1135,18 @@ export default function App() {
     seekLane: HTMLElement | null;
   }>(null);
   const cancelLaneDragRef = useRef<(() => void) | null>(null);
+  // Segurar uma faixa abre RPT/duplicar/excluir; nada disso fica fixo
+  // ocupando a largura da pista.
+  const [laneActionTrackId, setLaneActionTrackId] = useState<string | null>(null);
+  const laneLongPress = useRef<null | {
+    pointerId: number;
+    trackId: string;
+    startX: number;
+    startY: number;
+    timer: ReturnType<typeof setTimeout>;
+  }>(null);
+  const laneLongPressFired = useRef<number | null>(null);
+  const laneMenuOpenedAt = useRef(0);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
   const [position, setPosition] = useState(0);
@@ -5624,12 +5636,35 @@ export default function App() {
    * curto no fundo da pista busca a posição. O navegador não dá zoom
    * na página porque a área usa touch-action: none.
    */
+  const cancelLaneLongPress = () => {
+    if (laneLongPress.current) clearTimeout(laneLongPress.current.timer);
+    laneLongPress.current = null;
+  };
+  const openLaneActions = (trackId: string) => {
+    cancelLaneLongPress();
+    if (cancelLaneDragRef.current) {
+      cancelLaneDragRef.current();
+      // O arrasto cancelado tinha guardado um desfazer idêntico.
+      setEditUndoStack((old) => old.slice(0, -1));
+    }
+    lanePan.current = null;
+    // O menu cobre a tela: o pointerup pode não voltar para as
+    // pistas. Limpar evita o próximo toque virar uma falsa pinça.
+    lanePointers.current.clear();
+    lanePinch.current = null;
+    scrubRef.current = null;
+    setScrub(null);
+    laneMenuOpenedAt.current = performance.now();
+    setLaneActionTrackId(trackId);
+    try { navigator.vibrate?.(18); } catch { /* sem vibração */ }
+  };
   const lanePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     const el = e.currentTarget;
     lanePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (lanePointers.current.size === 2) {
       // Começou a pinça: cancela arrasto de bloco/borda e busca em curso.
+      cancelLaneLongPress();
       cancelLaneDragRef.current?.();
       scrubRef.current = null;
       setScrub(null);
@@ -5664,9 +5699,33 @@ export default function App() {
           moved: false,
           seekLane: target.closest(".mixer-track-lane") as HTMLElement | null,
         };
+    const row = target.closest<HTMLElement>("[data-lane-track-id]");
+    const trackId = row?.dataset.laneTrackId;
+    if (trackId) {
+      cancelLaneLongPress();
+      const pointerId = e.pointerId;
+      laneLongPress.current = {
+        pointerId,
+        trackId,
+        startX: e.clientX,
+        startY: e.clientY,
+        timer: setTimeout(() => {
+          laneLongPressFired.current = pointerId;
+          openLaneActions(trackId);
+        }, 550),
+      };
+    }
   };
   const lanePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!lanePointers.current.has(e.pointerId)) return;
+    const press = laneLongPress.current;
+    if (
+      press &&
+      press.pointerId === e.pointerId &&
+      Math.hypot(e.clientX - press.startX, e.clientY - press.startY) > 8
+    ) {
+      cancelLaneLongPress();
+    }
     lanePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const el = e.currentTarget;
     const pinch = lanePinch.current;
@@ -5692,11 +5751,8 @@ export default function App() {
         const name =
           el.querySelector(".mixer-track-row-name")?.getBoundingClientRect()
             .width ?? 104;
-        const actions =
-          el.querySelector(".mixer-lane-actions")?.getBoundingClientRect()
-            .width ?? 118;
         const maxScrollLeft =
-          name + laneBaseWidth * nextZoom + actions + 34 - el.clientWidth;
+          name + laneBaseWidth * nextZoom + 18 - el.clientWidth;
         const nextScroll = anchoredScrollLeft({
           startScrollLeft: pinch.startScrollLeft,
           startAnchorX: pinch.startMidX,
@@ -5758,14 +5814,17 @@ export default function App() {
     }
   };
   const lanePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (laneLongPress.current?.pointerId === e.pointerId) cancelLaneLongPress();
     const wasPinching = lanePinch.current !== null;
+    const longPressed = laneLongPressFired.current === e.pointerId;
+    if (longPressed) laneLongPressFired.current = null;
     lanePointers.current.delete(e.pointerId);
     if (lanePointers.current.size < 2) lanePinch.current = null;
     const pan = lanePan.current;
     if (pan && pan.pointerId === e.pointerId) {
       lanePan.current = null;
       // Toque curto no fundo da pista (sem arrastar) busca a posição.
-      if (!wasPinching && !pan.moved && pan.seekLane && duration > 0) {
+      if (!wasPinching && !longPressed && !pan.moved && pan.seekLane && duration > 0) {
         const rect = pan.seekLane.getBoundingClientRect();
         commitSeek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration);
       }
@@ -6048,8 +6107,7 @@ export default function App() {
     if (!el) return;
     const measure = () => {
       const name = el.querySelector(".mixer-track-row-name")?.getBoundingClientRect().width ?? 104;
-      const actions = el.querySelector(".mixer-lane-actions")?.getBoundingClientRect().width ?? 118;
-      setLaneBaseWidth(Math.max(110, el.clientWidth - name - actions - 34));
+      setLaneBaseWidth(Math.max(110, el.clientWidth - name - 18));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -7680,7 +7738,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · barra do play mais fina
+                Versão 2026.12.27 · tela mais limpa e compacta
               </p>
             </div>
           </div>
@@ -7829,20 +7887,14 @@ export default function App() {
               )}
             <section className="mixer-songline" aria-label="Linha da música">
               <div className="mixer-songline-head">
-                <strong>LINHA DA MÚSICA</strong>
-                <span className="mixer-songline-hint">
-                  pinça com dois dedos dá zoom · faixa 1 principal fixa · bordas cortam
-                </span>
                 {tracks.length > 0 && (
-                  <span className="lane-zoom-controls" role="group" aria-label="Zoom das pistas" title="Pinça com dois dedos também dá zoom">
-                    <span className="lane-pinch-hint" aria-hidden="true">pinça p/ zoom</span>
-                    <span className="lane-zoom-label">Tempo</span>
+                  <span className="lane-zoom-controls" role="group" aria-label="Zoom das pistas">
+                    <span className="lane-zoom-axis" aria-hidden="true">↔</span>
                     <button type="button" className="lane-zoom-btn" aria-label="Diminuir zoom do tempo" disabled={laneZoomX <= LANE_ZOOM_X_LEVELS[0]}
                       onClick={() => setLaneZoomX((z) => stepZoomLevel(z, LANE_ZOOM_X_LEVELS, -1))}>−</button>
-                    <span className="lane-zoom-value" aria-label={`Zoom do tempo ${laneZoomX.toFixed(1).replace(".", ",")} vezes`}>{(Math.round(laneZoomX * 10) / 10).toString().replace(".", ",")}×</span>
                     <button type="button" className="lane-zoom-btn" aria-label="Aumentar zoom do tempo" disabled={laneZoomX >= LANE_ZOOM_X_LEVELS[LANE_ZOOM_X_LEVELS.length - 1]}
                       onClick={() => setLaneZoomX((z) => stepZoomLevel(z, LANE_ZOOM_X_LEVELS, 1))}>+</button>
-                    <span className="lane-zoom-label">Faixas</span>
+                    <span className="lane-zoom-axis" aria-hidden="true">↕</span>
                     <button type="button" className="lane-zoom-btn" aria-label="Mostrar mais faixas (pistas menores)" disabled={laneZoomY <= LANE_ZOOM_Y_LEVELS[0]}
                       onClick={() => setLaneZoomY((z) => stepZoomLevel(z, LANE_ZOOM_Y_LEVELS, -1))}>−</button>
                     <button type="button" className="lane-zoom-btn" aria-label="Faixas maiores (menos faixas na tela)" disabled={laneZoomY >= LANE_ZOOM_Y_LEVELS[LANE_ZOOM_Y_LEVELS.length - 1]}
@@ -7850,7 +7902,7 @@ export default function App() {
                     {(laneZoomX !== 1 || laneZoomY !== 1) && (
                       <button type="button" className="lane-zoom-btn lane-zoom-reset" aria-label="Voltar ao zoom normal, música inteira e todas as faixas"
                         onClick={() => { setLaneZoomX(1); setLaneZoomY(1); if (lanesRef.current) { lanesRef.current.scrollLeft = 0; lanesRef.current.scrollTop = 0; } }}>
-                        Normal
+                        ⟲
                       </button>
                     )}
                   </span>
@@ -7859,12 +7911,13 @@ export default function App() {
                   <button
                     type="button"
                     className="btn btn-ghost btn-small mixer-undo"
+                    aria-label="Desfazer edição"
                     onClick={undoEdit}
                   >
-                    DESFAZER
+                    ↩
                   </button>
                 )}
-                <span>
+                <span className="mixer-songline-time" aria-hidden="true">
                   {formatTime(displayPosition)} / {formatTime(duration)}
                   {repeatRegions.length > 0 ? ` · ${repeatAreasLabel}` : ""}
                   {currentPassLabel ? ` · ${currentPassLabel}` : ""}
@@ -7956,6 +8009,13 @@ export default function App() {
                     onPointerMove={lanePointerMove}
                     onPointerUp={lanePointerEnd}
                     onPointerCancel={lanePointerEnd}
+                    onContextMenu={(e) => {
+                      const row = (e.target as HTMLElement).closest<HTMLElement>("[data-lane-track-id]");
+                      if (row?.dataset.laneTrackId) {
+                        e.preventDefault();
+                        openLaneActions(row.dataset.laneTrackId);
+                      }
+                    }}
                   >
                     {tracks.map((track, index) => {
                       const clip = clipOf(track);
@@ -7980,13 +8040,24 @@ export default function App() {
                           tracksRefEarly.current.find((t) => t.id === track.id) ?? track
                         );
                       return (
-                        <div className="mixer-track-row" key={track.id}>
+                        <div className="mixer-track-row" key={track.id} data-lane-track-id={track.id}>
                           <span
                             className="mixer-track-row-name"
+                            role="button"
+                            tabIndex={0}
+                            aria-haspopup="menu"
+                            aria-label={`Faixa ${index + 1}, ${track.name}. Segure ou pressione Enter para RPT, duplicar e excluir.`}
                             style={{
                               background: `linear-gradient(180deg, ${track.color}, ${track.color}dd)`,
                             }}
-                            title={principal ? "Faixa principal: referência fixa, não se movimenta" : track.name}
+                            title={principal ? "Faixa principal: referência fixa, não se movimenta. Segure para opções." : `${track.name}. Segure para opções.`}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " " || e.key === "ContextMenu") {
+                                e.preventDefault();
+                                openLaneActions(track.id);
+                              }
+                            }}
+                            onContextMenu={(e) => { e.preventDefault(); openLaneActions(track.id); }}
                           >
                             {index + 1} {track.name}
                             {track.loading ? " ⏳" : ""}
@@ -8040,6 +8111,11 @@ export default function App() {
                                   );
                                 }}
                                 onKeyDown={(e) => {
+                                  if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+                                    e.preventDefault();
+                                    openLaneActions(track.id);
+                                    return;
+                                  }
                                   const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
                                   if (!step) return;
                                   e.preventDefault();
@@ -8124,37 +8200,6 @@ export default function App() {
                               aria-hidden="true"
                             />
                           </div>
-                          <span className="mixer-lane-actions">
-                            <button
-                              type="button"
-                              className={`toggle-btn toggle-repeat${track.repeat ? " toggle-on" : ""}`}
-                              aria-pressed={track.repeat}
-                              aria-label={`Repetir faixa ${track.name} na área de repetição selecionada`}
-                              title="Incluir esta faixa na repetição de faixas selecionadas (RPT)"
-                              onClick={() => updateTrack(track.id, { repeat: !track.repeat })}
-                            >
-                              RPT
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-small"
-                              disabled={track.loading}
-                              onClick={() => duplicateTrack(track)}
-                              aria-label={`Duplicar faixa ${track.name}`}
-                              title="Duplicar faixa (com o mesmo corte)"
-                            >
-                              ⧉
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-small"
-                              onClick={() => { pushEditUndo(); removeTrack(track); }}
-                              aria-label={`Excluir faixa ${track.name}`}
-                              title="Excluir faixa"
-                            >
-                              ✕
-                            </button>
-                          </span>
                         </div>
                       );
                     })}
@@ -8176,7 +8221,6 @@ export default function App() {
                             aria-hidden="true"
                           />
                         </div>
-                        <span className="mixer-lane-actions" aria-hidden="true" />
                       </div>
                     )}
                   </div>
@@ -8300,6 +8344,90 @@ export default function App() {
                 )}
               </span>
             </div>
+            {laneActionTrackId && (() => {
+              const actionTrack = tracks.find((t) => t.id === laneActionTrackId);
+              if (!actionTrack) return null;
+              const actionIndex = tracks.findIndex((t) => t.id === actionTrack.id);
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="lane-track-menu-backdrop"
+                    aria-label="Fechar opções da faixa"
+                    onClick={() => {
+                      // Soltar o dedo do toque longo gera um clique:
+                      // ele não pode fechar o menu que acabou de abrir.
+                      if (performance.now() - laneMenuOpenedAt.current > 700) {
+                        setLaneActionTrackId(null);
+                      }
+                    }}
+                  />
+                  <div
+                    className="lane-track-menu"
+                    role="menu"
+                    aria-label={`Opções da faixa ${actionTrack.name}`}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setLaneActionTrackId(null);
+                    }}
+                  >
+                    <span
+                      className="lane-track-menu-name"
+                      style={{ borderColor: actionTrack.color }}
+                    >
+                      {actionIndex + 1} {actionTrack.name}
+                    </span>
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={actionTrack.repeat}
+                      data-action="rpt"
+                      className={`lane-track-menu-btn${actionTrack.repeat ? " lane-track-menu-on" : ""}`}
+                      autoFocus
+                      onClick={() => {
+                        updateTrack(actionTrack.id, { repeat: !actionTrack.repeat });
+                        setLaneActionTrackId(null);
+                      }}
+                    >
+                      RPT
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="duplicate"
+                      className="lane-track-menu-btn"
+                      disabled={actionTrack.loading}
+                      onClick={() => {
+                        setLaneActionTrackId(null);
+                        duplicateTrack(actionTrack);
+                      }}
+                    >
+                      ⧉ Duplicar
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="delete"
+                      className="lane-track-menu-btn lane-track-menu-danger"
+                      onClick={() => {
+                        setLaneActionTrackId(null);
+                        pushEditUndo();
+                        removeTrack(actionTrack);
+                      }}
+                    >
+                      ✕ Excluir
+                    </button>
+                    <button
+                      type="button"
+                      className="lane-track-menu-close"
+                      aria-label="Fechar opções da faixa"
+                      onClick={() => setLaneActionTrackId(null)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
             {tracks.length === 0 ? (
               <div className="channel-bank" aria-label="Canais do mixer">
                 {masterStrip}

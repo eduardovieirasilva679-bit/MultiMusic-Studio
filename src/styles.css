@@ -5912,3 +5912,379 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 .channel-master .channel-db-display:has(.clip-badge) .channel-db-unit {
   display: none;
 }
+
+/* ---------- Tela do mixer mais limpa e compacta ----------
+   Pedido com prints do aparelho: sem legenda “LINHA DA MÚSICA”,
+   zoom só com símbolos −/+, play/stop ainda menores, RPT/duplicar/
+   excluir só ao segurar a faixa e pistas mais baixas. A largura que
+   os botões fixos ocupavam vai para a linha musical. */
+.panel-mixer { gap: 4px; padding: 6px; }
+.mixer-songline {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 56dvh;
+  gap: 3px;
+  padding: 6px;
+  border-radius: 12px;
+}
+.mixer-songline-head {
+  min-height: 28px;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+.lane-zoom-controls {
+  margin-left: 0;
+  gap: 2px;
+}
+.lane-zoom-axis {
+  width: 14px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 900;
+  line-height: 1;
+}
+.lane-zoom-btn {
+  min-width: 28px;
+  min-height: 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  font-size: 16px;
+}
+.mixer-undo {
+  min-width: 28px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0 5px;
+}
+.mixer-songline-time {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px);
+  font-variant-numeric: tabular-nums;
+}
+.mixer-songline-wave {
+  flex: none;
+  min-height: 0;
+  max-height: calc(56dvh - 43px);
+  display: flex;
+}
+.mixer-track-lanes {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  min-height: 0;
+  max-height: calc(56dvh - 43px);
+  gap: 3px;
+  padding: 3px;
+}
+.mixer-track-row {
+  flex: none;
+  height: var(--lane-row-h, 36px);
+  min-height: var(--lane-row-h, 36px);
+  gap: 5px;
+  padding: 2px;
+  border-radius: 8px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.mixer-track-row-name {
+  width: 84px;
+  height: 100%;
+  min-height: 0;
+  padding: 1px 6px;
+  border-radius: 7px;
+  font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px);
+  line-height: 1.05;
+  cursor: pointer;
+}
+.mixer-track-row-name:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mixer-principal-badge {
+  padding: 0 4px;
+  font-size: 8px;
+  line-height: 1.35;
+}
+.mixer-clip-block {
+  top: 2px;
+  bottom: 2px;
+  border-width: 1.5px;
+  border-radius: 7px;
+}
+.clip-handle { width: 16px; }
+.clip-peaks { padding: 3px 1px; }
+.channel-bank {
+  flex: 1 1 0;
+  min-height: 196px;
+}
+
+/* Menu ao segurar a faixa: folha compacta embaixo, sem ocupar a pista. */
+.lane-track-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 58;
+  border: none;
+  padding: 0;
+  background: rgba(0, 0, 0, 0.42);
+  cursor: pointer;
+}
+.lane-track-menu {
+  position: fixed;
+  z-index: 59;
+  left: 50%;
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: min(430px, calc(100vw - 16px));
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--panel), var(--panel-2));
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58);
+}
+.lane-track-menu-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 8px;
+  border-left: 5px solid var(--accent);
+  color: var(--text);
+  font-weight: 900;
+  font-size: clamp(12px, calc(13px * var(--font-scale)), 15px);
+}
+.lane-track-menu-btn,
+.lane-track-menu-close {
+  flex: none;
+  min-height: 42px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--input-bg);
+  color: var(--text);
+  font-weight: 900;
+  font-size: clamp(12px, calc(13px * var(--font-scale)), 15px);
+  cursor: pointer;
+}
+.lane-track-menu-btn:disabled { opacity: 0.4; }
+.lane-track-menu-on {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.lane-track-menu-danger { color: #ff8a8e; }
+.lane-track-menu-close {
+  width: 42px;
+  padding: 0;
+  color: var(--muted);
+}
+.lane-track-menu-btn:focus-visible,
+.lane-track-menu-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Barra do play ainda menor que a versão do print. */
+.mixer-limit-bar {
+  min-height: 28px;
+  gap: 3px;
+  padding: 1px 3px;
+  border-radius: 8px;
+}
+.limit-play,
+.limit-stop {
+  width: 32px;
+  min-height: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.limit-live-btn {
+  min-width: 28px;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 3px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.limit-time {
+  font-size: clamp(10px, calc(11px * var(--font-scale)), 12.5px);
+}
+.limit-chip {
+  min-height: 24px;
+  height: 24px;
+  padding: 0 6px;
+  font-size: clamp(10px, calc(11px * var(--font-scale)), 12.5px);
+}
+
+@media (max-width: 640px) {
+  .mixer-track-row-name { width: 80px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .panel-mixer { padding: 4px; gap: 3px; }
+  .mixer-songline {
+    flex-basis: auto;
+    max-height: 38dvh;
+    padding: 4px 6px;
+    gap: 2px;
+  }
+  .mixer-songline-head { min-height: 26px; }
+  .lane-zoom-btn,
+  .mixer-undo {
+    min-width: 26px;
+    width: 26px;
+    min-height: 26px;
+    height: 26px;
+  }
+  .mixer-songline-wave,
+  .mixer-track-lanes { max-height: calc(38dvh - 36px); }
+  .mixer-track-row-name { width: 88px; }
+  .mixer-limit-bar { min-height: 28px; padding: 1px 4px; }
+  .limit-play, .limit-stop { width: 34px; min-height: 24px; height: 24px; }
+  .limit-live-btn { min-width: 30px; min-height: 24px; height: 24px; }
+  .limit-chip { min-height: 24px; height: 24px; }
+}
+@media (min-width: 700px) and (max-width: 1365px) and (orientation: portrait) {
+  .mixer-songline { max-height: 58dvh; }
+  .mixer-songline-wave,
+  .mixer-track-lanes { max-height: calc(58dvh - 43px); }
+  .mixer-track-row-name { width: 112px; }
+  .mixer-limit-bar { min-height: 32px; }
+  .limit-play, .limit-stop { width: 40px; min-height: 28px; height: 28px; }
+  .limit-live-btn { min-width: 34px; min-height: 28px; height: 28px; }
+  .limit-chip { min-height: 28px; height: 28px; }
+}
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .mixer-songline {
+    flex-basis: auto;
+    max-height: 34dvh;
+  }
+  .mixer-songline-wave,
+  .mixer-track-lanes { max-height: calc(34dvh - 43px); }
+  .mixer-track-row-name { width: 112px; }
+  .mixer-limit-bar { min-height: 32px; }
+  .limit-play, .limit-stop { width: 40px; min-height: 28px; height: 28px; }
+  .limit-live-btn { min-width: 34px; min-height: 28px; height: 28px; }
+  .limit-chip { min-height: 28px; height: 28px; }
+}
+@media (min-width: 1366px) {
+  .mixer-songline { max-height: 42dvh; }
+  .mixer-songline-wave,
+  .mixer-track-lanes { max-height: calc(42dvh - 43px); }
+  .mixer-track-row-name { width: 124px; }
+  .lane-zoom-btn,
+  .mixer-undo {
+    min-width: 30px;
+    width: 30px;
+    min-height: 30px;
+    height: 30px;
+  }
+  .mixer-limit-bar { min-height: 34px; }
+  .limit-play, .limit-stop { width: 42px; min-height: 30px; height: 30px; }
+  .limit-live-btn { min-width: 36px; min-height: 30px; height: 30px; }
+  .limit-chip { min-height: 30px; height: 30px; }
+}
+
+/* Ajuste de equilíbrio + paisagem curta sem corte.
+   Retrato/tablet: o banco ganha altura, mas sem virar fader gigante;
+   a área das pistas absorve o restante e rola com muitas faixas.
+   Celular deitado: cabeçalho fino, pistas ~26px por padrão (4 visíveis
+   em 915x412), barra de 28px e banco inteiro, mesmo em 360px de altura. */
+.mixer-songline {
+  flex: 1 1 0;
+  max-height: none;
+}
+.mixer-songline-wave,
+.mixer-track-lanes {
+  max-height: none;
+  height: 100%;
+}
+.channel-bank {
+  flex: 1 1 0;
+  min-height: 210px;
+  max-height: 46dvh;
+}
+@media (min-width: 700px) and (orientation: portrait) {
+  .channel-bank { max-height: 430px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-header { padding: 2px 6px; }
+  .header-menu,
+  .header-settings,
+  .header-import {
+    min-width: 32px;
+    min-height: 30px;
+    height: 30px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+  .header-page-badge { padding: 3px 9px; font-size: 13px; }
+  .panel-mixer { padding: 3px; gap: 3px; }
+  .mixer-songline {
+    flex: 0 1 38dvh;
+    max-height: 38dvh;
+    padding: 3px 5px;
+    gap: 2px;
+  }
+  .mixer-songline-head { min-height: 24px; }
+  .lane-zoom-btn,
+  .mixer-undo {
+    min-width: 24px;
+    width: 24px;
+    min-height: 24px;
+    height: 24px;
+    font-size: 14px;
+  }
+  .mixer-songline-wave,
+  .mixer-track-lanes {
+    height: auto;
+    max-height: calc(38dvh - 35px);
+  }
+  .mixer-track-lanes { padding: 2px; gap: 2px; }
+  .mixer-track-row {
+    height: calc(var(--lane-row-h, 36px) * 0.72);
+    min-height: calc(var(--lane-row-h, 36px) * 0.72);
+    padding: 1px;
+    gap: 4px;
+  }
+  .mixer-track-row-name {
+    width: 82px;
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
+  .mixer-principal-badge { display: none; }
+  .channel-bank {
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: none;
+  }
+  .channel-strip { gap: 1px; padding-top: 2px; }
+  .channel-bank .channel-db-display { min-height: 20px; }
+  .channel-bank .pan,
+  .channel-bank .master-spacer { height: 15px; }
+  .channel-bank .pan-thumb { height: 13px; }
+  .channel-bank .toggle-btn { min-height: 20px; height: 20px; }
+  .channel-bank .channel-name-below {
+    min-height: 22px;
+    height: 22px;
+  }
+}
+.mixer-songline-wave { flex: 1 1 0; min-height: 0; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .mixer-songline-wave { flex: none; }
+}

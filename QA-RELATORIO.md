@@ -1615,3 +1615,43 @@ retrato e 28px no celular deitado (abaixo dos 44px ideais, a
 pedido de afinar bem a barra); arrasto do fader do MASTER com
 28-30px de largura no celular. Nada confirmado ainda no
 aparelho dele.
+
+## Tela mais limpa e compacta + paisagem — 27/12/2026
+
+Selo: "Versão 2026.12.27 · tela mais limpa e compacta". Pedidos com
+prints do aparelho: tirar a legenda "LINHA DA MÚSICA", zoom só com
+−/+, play/stop menores, RPT/duplicar/excluir ao segurar a faixa,
+pistas menores e paisagem virada sem corte (uma pista gigante, barra
+alta e mixer quase invisível no print dele, zoom de tempo 1,5x).
+
+Medidas antes -> depois (8 faixas importadas):
+- Retrato 412x915: cabeçalho das pistas 72 -> 28px, sem legenda nem
+  palavras de zoom (↔ −/+ ↕ −/+); pista 51 -> 36px, 8/8 visíveis;
+  linha musical 148 -> 288px sem botões fixos; barra 34 -> 28px,
+  play/stop 36x30 -> 32x24px; banco 253 -> 401px, fim em 909/915.
+- Paisagem 915x412: cabeçalho 38 -> 24px, zoom 38 -> 24px só com
+  símbolos; pista 46 -> 26px, visíveis 1 -> 4; barra 32 -> 28px,
+  play/stop 38x28 -> 34x24px; banco 174 -> 180px, fim em 409/412.
+  Com zoom de tempo 1,5x (estado do print): 4 pistas visíveis,
+  barra de 28px e banco inteiro.
+- Paisagem 915x360 e 800x360, zoom 1,5x: 3 pistas visíveis, barra
+  de 28px, banco de 148px terminando em 357/360, sem corte.
+- iPad retrato 820x1180: pista 78 -> 36px, 8/8 visíveis, barra
+  38 -> 32px, banco 333 -> 430px. iPad paisagem 1180x820: pista
+  46 -> 36px, visíveis 3 -> 8, barra 38 -> 32px, banco 465 -> 352px
+  (altura redistribuída para as pistas), fim em 814/820.
+
+Prova (`qa-shots/tela-compacta.mjs`, fotos
+`qa-shots/tela-compacta-antes-*.png`, `tela-compacta-depois-*.png`,
+menu em `tela-compacta-depois-menu-retrato.png` e comparação em
+`tela-compacta-comparacao.png`): segurar a faixa (toque longo
+simulado) abre RPT/duplicar/excluir; RPT alterna e fecha, duplicar
+8 -> 9 faixas, excluir 9 -> 8; zoom tempo/faixas só com símbolos
+funciona e ⟲ restaura; play/stop na barra menor funcionam; fonte
+muito grande sem estouro e barra mantida em 28px. Dois defeitos
+achados e corrigidos no caminho: soltar o dedo do toque longo
+fechava o menu recém-aberto pelo clique no fundo, e o ponteiro
+ficava preso fazendo o próximo toque virar falsa pinça.
+Limites de toque: play/stop 24px de altura e zoom 24-28px no
+celular, abaixo dos 44px ideais, a pedido de compactar. Nada
+confirmado ainda no aparelho dele.
