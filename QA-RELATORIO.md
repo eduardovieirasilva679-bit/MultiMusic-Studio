@@ -1571,3 +1571,47 @@ Fonte muito grande no retrato sem estouro e com o banco inteiro;
 nomes longos abreviam com reticências e a cor continua visível.
 tsc, 192/192 testes e build verdes (JS `main.1656d851.js`, CSS
 `main.854d6382.css`). Nada confirmado ainda no aparelho dele.
+
+## Barra do play mais fina + MASTER estreito/preto — 27/12/2026
+
+Selo: "Versão 2026.12.27 · barra do play mais fina". Pedido do
+usuário com print marcado em verde (linha horizontal na barra do
+play/stop e vertical no MASTER), mais o cap do MASTER preto em
+vez de vermelho. Somente local, sem publicação.
+
+Medidas antes -> depois (8 faixas importadas, tocando):
+- Celular retrato 412x915: barra 60 -> 34px (play/stop
+  48x46 -> 36x30px; tempo, 120 BPM e "Tom Lá maior" legíveis),
+  MASTER 64 -> 50px (mostrador 43x24px, fader 28px de largura,
+  cap preto 20x28px, nome MASTER inteiro), pistas
+  519 -> 545px (+26px), banco mantido em 253px.
+- Celular paisagem 915x412: barra 50 -> 32px (play/stop
+  52x40 -> 38x28px), MASTER 68 -> 54px (cap 20x24px), banco
+  156 -> 174px (+18px), pistas mantidas em 147px.
+- iPad retrato 820x1180: barra 64 -> 38px, MASTER 78 -> 64px,
+  pistas 700 -> 726px (+26px).
+- iPad paisagem 1180x820: barra 64 -> 38px, MASTER 80 -> 66px,
+  banco 439 -> 465px (+26px).
+- Computador 1366x768 e 1920x1080: barra 68 -> 40px, MASTER
+  88 -> 72px, banco +28px nos dois.
+
+Cap do MASTER: grafite/preto com ranhuras e linha central clara,
+mais escuro que os prateados; borda inferior do nome MASTER
+também saiu do vermelho para preto. CLIP continua vermelho
+(rgb(229,72,77) medido); com CLIP aceso, a unidade "dB" do
+mostrador do MASTER some para o número ficar inteiro.
+
+Prova (`qa-shots/barra-fina-master.mjs`, fotos
+`qa-shots/barra-fina-antes-*.png`, `barra-fina-depois-*.png` e
+comparação `barra-fina-comparacao.png`): retrato, paisagem, iPad
+retrato/paisagem e computador 1366/1920 com play funcionando,
+BPM/tom visíveis, banco inteiro e sem estouro horizontal; no
+retrato, stop zera, play/pausa funciona, chip BPM abre Tempo/Tom,
+volta ao mixer e digitar -3,5 no MASTER estreito funciona.
+Mesa vazia (estado do print) com barra de 34px e MASTER de 50px;
+fonte muito grande sem estouro e barra mantida em 34px.
+Limites honestos de toque: play/stop com 30px de altura no
+retrato e 28px no celular deitado (abaixo dos 44px ideais, a
+pedido de afinar bem a barra); arrasto do fader do MASTER com
+28-30px de largura no celular. Nada confirmado ainda no
+aparelho dele.

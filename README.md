@@ -587,3 +587,23 @@ entorno (padding, escala e LEDs). Celular deitado: 76px por canal
 e 68px de MASTER, com os 8 canais de teste visíveis sem rolar.
 Tablet: 90px em retrato e 94px em paisagem; computador: 102px,
 sem deixar a tira fina demais em tela grande.
+
+## Barra do play mais fina e MASTER preto (2026-12-27)
+
+Selo: "Versão 2026.12.27 · barra do play mais fina". A pedido do
+usuário, com print marcado em verde, a barra-limite entre as pistas
+e o mixer ficou bem mais fina e o MASTER mais estreito, devolvendo
+espaço à tela. Celular retrato (412x915): barra 60 -> 34px
+(play/stop 36x30px, tempo/BPM/tom legíveis) e MASTER 64 -> 50px,
+com as pistas ganhando 26px de altura. Celular paisagem
+(915x412): barra 50 -> 32px, MASTER 68 -> 54px e banco de canais
+156 -> 174px. iPad retrato/paisagem: barra 64 -> 38px e MASTER
+78/80 -> 64/66px. Computador: barra 68 -> 40px e MASTER
+88 -> 72px. O cap do MASTER deixou o vermelho e virou
+grafite/preto com ranhuras e linha central clara, mais escuro que
+os caps prateados dos canais; a borda inferior do nome acompanhou
+para preto. O indicador CLIP continua vermelho, pois é alerta;
+com ele aceso no MASTER estreito, a unidade "dB" some para o
+número continuar inteiro. Limite de toque: play/stop ficam com
+30px de altura no retrato e 28px no celular deitado, e a área de
+arrasto do fader do MASTER com 28-30px de largura no celular.

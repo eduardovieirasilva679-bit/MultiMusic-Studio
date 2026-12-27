@@ -6402,7 +6402,10 @@ export default function App() {
           })
         }
       >
-        {formatDbDisplay(volume)}
+        <span className="channel-db-value">
+          {formatDbDisplay(volume).replace(" dB", "")}
+        </span>
+        <span className="channel-db-unit">dB</span>
         {clip && <span className="clip-badge">CLIP</span>}
       </button>
     );
@@ -7677,7 +7680,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · canais mais estreitos
+                Versão 2026.12.27 · barra do play mais fina
               </p>
             </div>
           </div>

@@ -5642,3 +5642,273 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .channel-bank .fader-thumb { width: 26px; height: 28px; }
   .channel-bank .channel-master .fader-thumb { width: 20px; height: 24px; }
 }
+
+/* ---------- Barra do play fina + MASTER estreito/preto ----------
+   Pedido com print marcado em verde: a barra-limite ocupava altura
+   demais e o MASTER ainda estava largo. A barra cai de 60 para
+   34px no celular retrato (botões de 36x30px, chips de 30px) e o
+   MASTER de 64 para 50px; o espaço ganho vai para pistas/canais.
+   O cap do MASTER deixa o vermelho e vira grafite/preto com
+   ranhuras e linha central clara; CLIP continua vermelho. */
+.mixer-limit-bar {
+  min-height: 34px;
+  gap: 4px;
+  padding: 1px 4px;
+  border-width: 1px;
+  border-radius: 9px;
+}
+.limit-play,
+.limit-stop {
+  width: 36px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 7px;
+  font-size: clamp(13px, calc(15px * var(--font-scale)), 17px);
+}
+.limit-live-btn {
+  min-width: 32px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 7px;
+  font-size: clamp(12px, calc(13px * var(--font-scale)), 15px);
+}
+.limit-time {
+  flex: 0 1 auto;
+  font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px);
+  letter-spacing: -0.02em;
+}
+.limit-chip {
+  min-height: 30px;
+  height: 30px;
+  gap: 3px;
+  padding: 0 7px;
+  font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px);
+  letter-spacing: -0.01em;
+}
+.limit-bpm { flex: none; }
+.limit-key {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.limit-key-confidence {
+  font-size: clamp(8px, calc(9px * var(--font-scale)), 10px);
+}
+
+/* MASTER bem estreito: entorno encolhe, mostrador/nome continuam
+   inteiros e o fader mantém uma área de arrasto utilizável. */
+.channel-bank { --master-width: 50px; }
+.channel-master {
+  padding-left: 2px;
+  padding-right: 2px;
+}
+.channel-master .channel-db-display {
+  gap: 1px;
+  padding: 0 1px;
+  font-size: clamp(8.5px, calc(9.5px * var(--font-scale)), 10.5px);
+  letter-spacing: -0.04em;
+}
+.channel-db-unit {
+  margin-left: 1px;
+  font-size: 0.72em;
+}
+.channel-master .clip-badge {
+  margin-left: 1px;
+  padding: 0 1px;
+  font-size: 6.5px;
+  letter-spacing: 0;
+}
+.channel-master .channel-buttons { gap: 0; }
+.channel-master .toggle-btn {
+  min-height: 26px;
+  padding: 1px 0;
+  font-size: clamp(8px, calc(9px * var(--font-scale)), 10px);
+}
+.channel-master .channel-fader-row { gap: 1px; }
+.channel-master .led-meter { width: 5px; }
+.channel-master .fader-wrap { gap: 1px; }
+.channel-master .fader-scale { width: 11px; }
+.channel-master .fader-scale-mark {
+  right: 3px;
+  font-size: 6.5px;
+}
+.channel-master .fader-scale-mark::after { width: 2px; }
+.channel-master .fader {
+  min-width: 28px;
+  background:
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 9px)
+      left calc(50% - 11px) top var(--cap-half) / 6px calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 9px)
+      left calc(50% + 5px) top var(--cap-half) / 6px calc(100% - var(--cap-half) * 2) no-repeat,
+    linear-gradient(180deg, #1d1f24, #23262c);
+}
+.channel-bank .channel-master .fader-thumb {
+  width: 20px;
+  height: 28px;
+  border-color: #050607;
+  background:
+    linear-gradient(180deg, transparent 44%, rgba(255,255,255,0.16) 44% 56%, transparent 56%),
+    linear-gradient(90deg, rgba(255,255,255,0.34), rgba(255,255,255,0.03) 24%, rgba(0,0,0,0.42) 62%, rgba(0,0,0,0.78)),
+    linear-gradient(180deg, #4a5057 0%, #24282d 28%, #08090b 55%, #2b3036 78%, #050607 100%);
+}
+.channel-bank .channel-master .fader-thumb::before {
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(255,255,255,0.55) 0 1px,
+    rgba(0,0,0,0.95) 1px 3px,
+    transparent 3px 5px
+  );
+}
+.channel-bank .channel-master .fader-thumb::after {
+  height: 2px;
+  background: linear-gradient(180deg, #ffffff, #c9d1d8);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.9);
+}
+.channel-bank .scribble-master {
+  margin-left: -2px;
+  margin-right: -2px;
+  padding-left: 1px;
+  padding-right: 1px;
+  border-bottom-color: #050607;
+}
+.channel-bank .scribble-master-name {
+  font-size: clamp(9px, calc(10px * var(--font-scale)), 11px);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+/* Tablet em retrato: barra e MASTER proporcionais à tela maior. */
+@media (min-width: 700px) and (max-width: 1365px) and (orientation: portrait) {
+  .mixer-limit-bar { min-height: 38px; gap: 6px; padding: 1px 6px; }
+  .limit-play, .limit-stop { width: 44px; min-height: 34px; height: 34px; }
+  .limit-live-btn { min-width: 38px; min-height: 34px; height: 34px; }
+  .limit-time { font-size: clamp(11.5px, calc(12.5px * var(--font-scale)), 14px); }
+  .limit-chip {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 9px;
+    font-size: clamp(11.5px, calc(12.5px * var(--font-scale)), 14px);
+  }
+  .channel-bank { --master-width: 64px; }
+  .channel-master { padding-left: 3px; padding-right: 3px; }
+  .channel-master .channel-db-display {
+    font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 11.5px);
+  }
+  .channel-master .led-meter { width: 6px; }
+  .channel-master .fader-scale { width: 13px; }
+  .channel-master .fader-scale-mark { font-size: 7px; }
+  .channel-master .fader { min-width: 36px; }
+  .channel-bank .channel-master .fader-thumb { width: 24px; height: 32px; }
+  .channel-bank .scribble-master { margin-left: -3px; margin-right: -3px; }
+  .channel-bank .scribble-master-name {
+    font-size: clamp(10px, calc(11px * var(--font-scale)), 12px);
+  }
+}
+
+/* iPad deitado: altura curta pede barra fina, sem apertar o toque. */
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .mixer-limit-bar { min-height: 38px; gap: 6px; padding: 1px 6px; }
+  .limit-play, .limit-stop { width: 44px; min-height: 34px; height: 34px; }
+  .limit-live-btn { min-width: 38px; min-height: 34px; height: 34px; }
+  .limit-time { font-size: clamp(11.5px, calc(12.5px * var(--font-scale)), 14px); }
+  .limit-chip {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 9px;
+    font-size: clamp(11.5px, calc(12.5px * var(--font-scale)), 14px);
+  }
+  .channel-bank { --master-width: 66px; }
+  .channel-master { padding-left: 3px; padding-right: 3px; }
+  .channel-master .channel-db-display {
+    font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 11.5px);
+  }
+  .channel-master .led-meter { width: 6px; }
+  .channel-master .fader-scale { width: 13px; }
+  .channel-master .fader-scale-mark { font-size: 7px; }
+  .channel-master .fader { min-width: 38px; }
+  .channel-bank .channel-master .fader-thumb { width: 24px; height: 36px; }
+  .channel-bank .scribble-master { margin-left: -3px; margin-right: -3px; }
+  .channel-bank .scribble-master-name {
+    font-size: clamp(10px, calc(11px * var(--font-scale)), 12px);
+  }
+}
+
+/* Computador: ainda compacto, com alvos maiores de mouse/teclado. */
+@media (min-width: 1366px) {
+  .mixer-limit-bar { min-height: 40px; gap: 7px; padding: 1px 8px; }
+  .limit-play, .limit-stop { width: 46px; min-height: 36px; height: 36px; }
+  .limit-live-btn { min-width: 40px; min-height: 36px; height: 36px; }
+  .limit-time { font-size: clamp(12px, calc(13px * var(--font-scale)), 14.5px); }
+  .limit-chip {
+    min-height: 36px;
+    height: 36px;
+    padding: 0 10px;
+    font-size: clamp(12px, calc(13px * var(--font-scale)), 14.5px);
+  }
+  .channel-bank { --master-width: 72px; }
+  .channel-master { padding-left: 4px; padding-right: 4px; }
+  .channel-master .channel-db-display {
+    font-size: clamp(10px, calc(11px * var(--font-scale)), 12px);
+  }
+  .channel-master .led-meter { width: 7px; }
+  .channel-master .fader-scale { width: 15px; }
+  .channel-master .fader-scale-mark { font-size: 7.5px; }
+  .channel-master .fader { min-width: 40px; }
+  .channel-bank .channel-master .fader-thumb { width: 26px; height: 38px; }
+  .channel-bank .scribble-master { margin-left: -4px; margin-right: -4px; }
+  .channel-bank .scribble-master-name {
+    font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 12.5px);
+  }
+}
+
+/* Celular deitado: a barra mais fina de todas, pois a altura é
+   curta; MASTER proporcionalmente estreito. Vem por último para
+   vencer a faixa de tablet pela largura. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .mixer-limit-bar {
+    min-height: 32px;
+    gap: 5px;
+    padding: 1px 5px;
+    border-width: 1px;
+    border-radius: 8px;
+  }
+  .limit-play, .limit-stop {
+    width: 38px;
+    min-height: 28px;
+    height: 28px;
+    font-size: clamp(12.5px, calc(14px * var(--font-scale)), 16px);
+  }
+  .limit-live-btn { min-width: 34px; min-height: 28px; height: 28px; }
+  .limit-time { font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px); }
+  .limit-chip {
+    min-height: 28px;
+    height: 28px;
+    padding: 0 8px;
+    font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px);
+  }
+  .channel-bank { --master-width: 54px; }
+  .channel-master { padding-left: 2px; padding-right: 2px; }
+  .channel-master .channel-db-display {
+    min-height: 21px;
+    font-size: clamp(8.5px, calc(9.5px * var(--font-scale)), 10.5px);
+  }
+  .channel-master .toggle-btn { min-height: 23px; height: 23px; }
+  .channel-master .led-meter { width: 5px; }
+  .channel-master .fader-scale { width: 12px; }
+  .channel-master .fader { min-width: 30px; }
+  .channel-bank .channel-master .fader-thumb { width: 20px; height: 24px; }
+  .channel-bank .scribble-master { margin-left: -2px; margin-right: -2px; }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .channel-bank { --master-width: 52px; }
+  .channel-bank .channel-master .fader-thumb { width: 19px; height: 23px; }
+}
+
+/* Com CLIP aceso, o MASTER estreito troca a unidade pelo alerta
+   para o número continuar inteiro e legível. */
+.channel-master .channel-db-display:has(.clip-badge) .channel-db-unit {
+  display: none;
+}
