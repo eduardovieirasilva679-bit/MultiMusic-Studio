@@ -83,6 +83,7 @@ import {
   isTrackInPass,
   programPhaseAtElapsed,
   programPositionAtElapsed,
+  repeatPlanPlayDecision,
   sanitizePersistedRepeatPlan,
   sectionRegion,
   sortRepeatBlocks,
@@ -1367,7 +1368,6 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrubRef = useRef<number | null>(null);
   const meterBuffer = useRef<Float32Array>(new Float32Array(2048));
-  const warnedConfigKey = useRef<string>("");
   const planTimer = useRef<number | null>(null);
   const planSchedule = useRef<{ pb: Playback; nextTransition: number } | null>(
     null
@@ -1597,6 +1597,15 @@ export default function App() {
     duration,
     tracks,
   ]);
+
+  // Repetição é opcional: plano ligado mas incompleto/inválido (ex.:
+  // estado salvo de outra música, bloco sem parte selecionada) NÃO
+  // bloqueia o play — a música toca normal e um aviso diz o que falta.
+  const repeatDecision = repeatPlanPlayDecision(
+    repeatEnabled,
+    repeatValidation.errors
+  );
+  const repeatUsable = repeatDecision.usePlan;
 
   const updateRepeatBlock = (id: string, changes: Partial<RepeatBlockState>) =>
     setRepeatBlocks((old) =>
@@ -3935,7 +3944,7 @@ export default function App() {
 
   /** Duração musical exportada (com repetições), ou null se infinito. */
   const exportMusicalDuration = (): number | null => {
-    if (!repeatEnabled) return duration;
+    if (!repeatUsable) return duration;
     if (hasInfiniteBlock) return null;
     return buildRepeatProgram(0, duration, orderedBlocks, repeatFinish)
       .totalElapsed;
@@ -3998,7 +4007,7 @@ export default function App() {
     const master = offline.createGain();
     master.gain.value = onlyTrackId ? 1 : volumeMaster;
     master.connect(offline.destination);
-    const program = repeatEnabled
+    const program = repeatUsable
       ? buildRepeatProgram(0, duration, orderedBlocks, repeatFinish)
       : null;
     const plan: PlaybackPlan | null = program
@@ -4222,13 +4231,6 @@ export default function App() {
       showStatus("error", "Importe pelo menos uma faixa para exportar.");
       return;
     }
-    if (repeatEnabled && repeatValidation.errors.length > 0) {
-      showStatus(
-        "error",
-        `Plano de repetições inválido: ${repeatValidation.errors[0]}`
-      );
-      return;
-    }
     const format = exportFormatById(exportFormatId);
     if (!exportMimeFor(format)) {
       showStatus(
@@ -4247,7 +4249,7 @@ export default function App() {
         downloadBlob(blob, fileName);
         showStatus(
           "success",
-          `Mixagem exportada: ${fileName} (${formatMemory(blob.size)}, ${formatTime(rendered.duration)}). Veja nos Downloads/arquivos do aparelho.`
+          `Mixagem exportada: ${fileName} (${formatMemory(blob.size)}, ${formatTime(rendered.duration)}). Veja nos Downloads/arquivos do aparelho.${repeatDecision.warning ? ` ${repeatDecision.warning}` : ""}`
         );
       } else {
         for (let i = 0; i < tracks.length; i++) {
@@ -4263,7 +4265,7 @@ export default function App() {
         }
         showStatus(
           "success",
-          `${tracks.length} faixa(s) exportada(s) em ${format.label}, uma por arquivo. Se o navegador pedir, permita vários downloads.`
+          `${tracks.length} faixa(s) exportada(s) em ${format.label}, uma por arquivo. Se o navegador pedir, permita vários downloads.${repeatDecision.warning ? ` ${repeatDecision.warning}` : ""}`
         );
       }
     } catch (error) {
@@ -4312,10 +4314,11 @@ export default function App() {
       );
       return;
     }
-    if (repeatEnabled && repeatValidation.errors.length > 0) {
-      showStatus("error", `Plano de repetições inválido: ${repeatValidation.errors[0]}`);
-      return;
-    }
+    // Plano incompleto/inválido não trava o play: toca a música
+    // normal e o aviso final diz o que falta corrigir.
+    const repeatWarning = repeatDecision.warning
+      ? `Tocando sem repetições. ${repeatDecision.warning}`
+      : null;
 
     const longest = duration;
     let startAt = Math.max(0, startOverride ?? position);
@@ -4332,7 +4335,7 @@ export default function App() {
 
     // Programação inteira congelada no play: blocos ordenados pela
     // posição; bloco cuja área já passou não executa neste play.
-    const program = repeatEnabled
+    const program = repeatUsable
       ? buildRepeatProgram(startAt, longest, orderedBlocks, repeatFinish)
       : null;
     const plan: PlaybackPlan | null = program
@@ -4365,7 +4368,7 @@ export default function App() {
     const transformReady =
       useRealtime || !needsTransform || isTransformReady(startAt);
     if (!transformReady) {
-      pendingPlay.current = { startAt, reason };
+      pendingPlay.current = { startAt, reason: repeatWarning ?? reason };
       showStatus(
         "info",
         "Ajustando as faixas com BPM e tom independentes… o play começa assim que ficar pronto, sem mudar o que não deve mudar."
@@ -4572,7 +4575,8 @@ export default function App() {
     setPaused(false);
     showStatus(
       "info",
-      reason ??
+      repeatWarning ??
+        reason ??
         (startAt > 0
           ? `Reproduzindo a partir de ${formatTime(startAt)}.`
           : "Reproduzindo...")
@@ -4675,16 +4679,6 @@ export default function App() {
       pb.offsetSeconds = offsetSeconds;
       const context = audioContext.current;
       if (context) startClickScheduler(context, pb);
-      return;
-    }
-    if (repeatEnabled && repeatValidation.errors.length > 0) {
-      if (warnedConfigKey.current !== repeatKeyNow) {
-        warnedConfigKey.current = repeatKeyNow;
-        showStatus(
-          "error",
-          `Nova configuração inválida (${repeatValidation.errors[0]}) A reprodução atual foi mantida.`
-        );
-      }
       return;
     }
     const timer = setTimeout(() => {
@@ -4942,7 +4936,7 @@ export default function App() {
       0,
       ...trackSnapshot.map((t) => t.duration)
     );
-    const useWindow = !repeatEnabled && totalDuration > 45;
+    const useWindow = !repeatUsable && totalDuration > 45;
     type Chunk = { a: number; b: number };
     const chunks: Chunk[] = [];
     if (!useWindow) {
@@ -5614,7 +5608,7 @@ export default function App() {
     offsetSeconds
   );
   const loopTotalMusical =
-    repeatEnabled && repeatValidation.errors.length === 0 && duration > 0
+    repeatUsable && duration > 0
       ? buildRepeatProgram(0, duration, orderedBlocks, repeatFinish)
           .totalElapsed
       : null;
@@ -5652,7 +5646,7 @@ export default function App() {
             })
           );
         });
-  const repeatRegions = repeatEnabled
+  const repeatRegions = repeatUsable
     ? orderedBlocks.map((b) => ({ start: b.region.start, end: b.region.end }))
     : [];
   const repeatAreasLabel = orderedBlocks
@@ -7120,7 +7114,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.26 · voz guia sem mudar o tom
+                Versão 2026.12.26 · play sem precisar de repetição
               </p>
             </div>
           </div>
@@ -8987,6 +8981,10 @@ export default function App() {
                   {repeatValidation.errors.map((err, i) => (
                     <div key={i}>• {err}</div>
                   ))}
+                  <div>
+                    Enquanto isso, o play toca a música sem repetições —
+                    selecionar uma parte não é requisito para tocar.
+                  </div>
                 </div>
               )}
               {repeatEnabled && repeatValidation.warnings.length > 0 && (
@@ -9358,7 +9356,7 @@ export default function App() {
                         )
                       )}.`
                     : ""}
-                  {hasInfiniteBlock && repeatEnabled
+                  {hasInfiniteBlock && repeatUsable
                     ? " O plano está em infinito: troque o último bloco para uma quantidade finita para exportar."
                     : ""}
                 </p>

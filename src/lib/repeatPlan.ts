@@ -470,6 +470,37 @@ export function validateRepeatBlocks(
   return { errors, warnings };
 }
 
+/* --- Repetição é opcional: nunca bloqueia o play --- */
+
+export interface RepeatPlayDecision {
+  /** true só com plano ligado E válido; senão a música toca normal. */
+  usePlan: boolean;
+  /** O que falta corrigir (primeiro erro), ou null sem aviso. */
+  warning: string | null;
+}
+
+/**
+ * Decisão do play/exportação diante do plano de repetições.
+ * Plano desligado: toca normal, sem aviso. Plano ligado e válido:
+ * aplica a programação. Plano ligado mas incompleto/inválido (ex.:
+ * bloco sem parte selecionada, estado salvo de outra música): toca a
+ * música normal e avisa o que falta — selecionar uma parte para
+ * repetição nunca é requisito para dar play.
+ */
+export function repeatPlanPlayDecision(
+  enabled: boolean,
+  errors: string[]
+): RepeatPlayDecision {
+  if (!enabled) return { usePlan: false, warning: null };
+  if (errors.length === 0) return { usePlan: true, warning: null };
+  return {
+    usePlan: false,
+    warning:
+      `Repetições não aplicadas: ${errors[0]} ` +
+      "Corrija no Plano de repetições, na aba Linha da música, ou desative o plano.",
+  };
+}
+
 /* --- Persistência (localStorage), com leitura segura e migração --- */
 
 export interface PersistedRepeatBlock {

@@ -1350,3 +1350,32 @@ repetições programadas”.
   metade do andamento). Suíte 160/160, tsc e build verdes
   (JS `main.8a292402.js`). Selo: "Versão 2026.12.26 · voz guia sem
   mudar o tom". Nada confirmado ainda no aparelho dele.
+
+## Play sem precisar de repetição (2026-12-26)
+
+- **Defeito (print do aparelho do Eduardo):** mixer com faixas
+  importadas, play recusado com o aviso vermelho "Plano de repetições
+  inválido: Bloco 1 (A/B manual): Informe o ponto A (início da
+  repetição) em segundos." Causa raiz: `playAudio` retornava sem tocar
+  quando `repeatEnabled && repeatValidation.errors.length > 0`; o plano
+  ligado persistido com bloco incompleto virava requisito para tocar.
+  A exportação tinha o mesmo bloqueio.
+- **Correção:** decisão pura `repeatPlanPlayDecision` em
+  `src/lib/repeatPlan.ts` — plano só é aplicado se ligado **e** válido;
+  ligado e inválido toca/exporta a música normal com aviso "Tocando
+  sem repetições. Repetições não aplicadas: <primeiro erro> Corrija no
+  Plano de repetições, na aba Linha da música, ou desative o plano."
+  A caixa de erros do plano também avisa que o play não trava. Mudar a
+  programação durante o play para um estado inválido reinicia normal
+  com o mesmo aviso, em vez de manter a programação antiga com erro.
+- **Prova:** regressão em `repeatPlan.test.ts` (desligado, válido,
+  sem parte selecionada, estado antigo persistido inválido) e roteiro
+  `qa-shots/play-sem-repeticao.mjs` no navegador (412×915, 2 faixas):
+  antes da correção, 3 de 5 cenários com play bloqueado na posição
+  00:00; depois, 7/7 tocando com posição avançando (00:01) — padrão,
+  plano antigo sem parte, bloco incompleto B<A, plano válido (Rep 1/2
+  no transporte), formato antigo migrado, **exato do print (A/B manual
+  sem ponto A nem B)** e só com B. Foto:
+  `qa-shots/play-sem-repeticao-print.png`. Suíte 164/164, tsc e build
+  verdes (JS `main.c64f4ece.js`). Selo: "Versão 2026.12.26 · play sem
+  precisar de repetição". Nada confirmado ainda no aparelho dele.

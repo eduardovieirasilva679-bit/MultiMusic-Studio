@@ -464,3 +464,17 @@ acompanhar a música. As outras faixas mudam de tom normalmente, com o
 quadrado de tom independente. A tela avisa junto da voz guia: "A voz
 guia não muda com o tom — é a única faixa que permanece natural."
 Selo: "Versão 2026.12.26 · voz guia sem mudar o tom".
+
+### Play sem precisar de repetição (2026-12-26)
+
+Defeito reportado pelo Eduardo com print do aparelho: com o plano de
+repetições ligado e o bloco A/B manual sem ponto A definido, o play era
+recusado com "Plano de repetições inválido: Bloco 1 (A/B manual):
+Informe o ponto A..." e a música não tocava. Correção: **repetição é
+opcional** — com faixas prontas, o play sempre toca. Plano ligado mas
+incompleto/inválido (bloco sem parte selecionada, A/B inválido, estado
+salvo de outra música) toca a música normal, sem repetições, com aviso
+em português dizendo o que falta corrigir ou desativar o plano; o
+mesmo vale para a exportação. Plano ligado e válido continua
+aplicando a programação normalmente. Selo: "Versão 2026.12.26 · play
+sem precisar de repetição".

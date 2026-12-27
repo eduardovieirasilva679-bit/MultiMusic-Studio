@@ -11,6 +11,7 @@ import {
   isTrackInPass,
   normalizePasses,
   passAtElapsed,
+  repeatPlanPlayDecision,
   passInterval,
   sanitizePersistedRepeatPlan,
   sectionRegion,
@@ -350,5 +351,60 @@ describe("múltiplos blocos programados (verso depois refrão)", () => {
     }));
     expect(validateRepeatBlocks(blocks).errors.join(" ")).toMatch(/Máximo de 6/);
     expect(validateRepeatBlocks([]).errors).not.toHaveLength(0);
+  });
+});
+
+describe("play sem precisar de repetição (regressão)", () => {
+  it("plano desligado toca normal, sem aviso", () => {
+    expect(repeatPlanPlayDecision(false, [])).toEqual({
+      usePlan: false,
+      warning: null,
+    });
+    // Mesmo com erro guardado, desligado não avisa nem bloqueia.
+    expect(repeatPlanPlayDecision(false, ["qualquer erro"])).toEqual({
+      usePlan: false,
+      warning: null,
+    });
+  });
+
+  it("plano ligado e válido aplica a programação", () => {
+    expect(repeatPlanPlayDecision(true, [])).toEqual({
+      usePlan: true,
+      warning: null,
+    });
+  });
+
+  it("plano ligado sem parte selecionada toca normal e avisa o que falta", () => {
+    const decision = repeatPlanPlayDecision(true, [
+      "Bloco 1 (A/B manual): Informe o ponto A (início da repetição) em segundos.",
+    ]);
+    expect(decision.usePlan).toBe(false);
+    expect(decision.warning).toMatch(/Repetições não aplicadas/);
+    expect(decision.warning).toMatch(/Informe o ponto A/);
+    expect(decision.warning).toMatch(/desative o plano/);
+  });
+
+  it("estado antigo persistido inválido não vira requisito de play", () => {
+    const plan = sanitizePersistedRepeatPlan({
+      enabled: true,
+      areaMode: "section",
+      sectionName: "REFRÃO",
+      sectionStart: null,
+      sectionEnd: null,
+    });
+    expect(plan.enabled).toBe(true);
+    const validation = validateRepeatPlan({
+      totalPasses: 3,
+      patternLength: 3,
+      passes: plan.blocks[0].passes,
+      trackKeys: ["baixo.wav"],
+      region: null,
+      areaMode: plan.blocks[0].areaMode,
+      sectionName: plan.blocks[0].sectionName,
+    });
+    expect(validation.errors.length).toBeGreaterThan(0);
+    const decision = repeatPlanPlayDecision(plan.enabled, validation.errors);
+    expect(decision.usePlan).toBe(false);
+    expect(decision.warning).toMatch(/não foi encontrada/);
   });
 });
