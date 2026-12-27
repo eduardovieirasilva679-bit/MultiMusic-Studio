@@ -70,6 +70,9 @@ export class RealtimeStretchEngine {
   private monoOla: Float32Array;
   private windowSum: Float32Array;
   private window: Float32Array;
+  /** Tabela do sinc janelado: 1024 fases × 32 coeficientes, pronta no
+   *  construtor para a leitura não calcular sin/cos por amostra. */
+  private sincTable: Float32Array;
   private queue: Float32Array[];
   private queuePos = 0;
   private queueLength = 0;
@@ -107,6 +110,24 @@ export class RealtimeStretchEngine {
     for (let i = 0; i < 2048; i++) {
       this.window[i] =
         0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (2048 - 1));
+    }
+    this.sincTable = new Float32Array(1024 * 32);
+    for (let phase = 0; phase < 1024; phase++) {
+      const frac = phase / 1024;
+      let sum = 0;
+      for (let i = -15; i <= 16; i++) {
+        const x = frac - i;
+        const sinc = x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+        const t = (i + 15.5) / 32;
+        const blackman =
+          0.42 - 0.5 * Math.cos(2 * Math.PI * t) + 0.08 * Math.cos(4 * Math.PI * t);
+        const w = sinc * blackman;
+        this.sincTable[phase * 32 + (i + 15)] = w;
+        sum += w;
+      }
+      if (sum !== 0) {
+        for (let i = 0; i < 32; i++) this.sincTable[phase * 32 + i] /= sum;
+      }
     }
     this.ola = this.channels.map(() => new Float32Array(2048));
     this.monoOla = new Float32Array(2048);
@@ -207,19 +228,20 @@ export class RealtimeStretchEngine {
     const frac = p - base;
     const last = data.length - 1;
     if (last < 0) return 0;
-    const at = (i: number) => data[i < 0 ? 0 : i > last ? last : i] || 0;
-    const p0 = at(base - 1);
-    const p1 = at(base);
-    const p2 = at(base + 1);
-    const p3 = at(base + 2);
-    // Catmull-Rom, igual à reamostragem do caminho offline.
-    return (
-      0.5 *
-      (2 * p1 +
-        (-p0 + p2) * frac +
-        (2 * p0 - 5 * p1 + 4 * p2 - p3) * frac * frac +
-        (-p0 + 3 * p1 - 3 * p2 + p3) * frac * frac * frac)
-    );
+    if (frac === 0) return data[base < 0 ? 0 : base > last ? last : base] || 0;
+    // Sinc janelado (Blackman, 32 coeficientes): a antiga interpolação
+    // cúbica apagava os agudos ao reamostrar (16 kHz perdia ~37% de
+    // 44,1k para 48k; faixa reduzida a 24k perdia quase tudo e gerava
+    // alias — medido em 2026-12-27, "áudio com baixa qualidade").
+    const phase = Math.min(1023, Math.round(frac * 1024)) * 32;
+    let acc = 0;
+    for (let i = -15; i <= 16; i++) {
+      const idx = base + i;
+      acc +=
+        (data[idx < 0 ? 0 : idx > last ? last : idx] || 0) *
+        this.sincTable[phase + i + 15];
+    }
+    return acc;
   }
 
   /** Sintetiza o próximo quadro de 512 amostras na fila. */

@@ -6705,11 +6705,13 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   left: 6px;
   max-width: none;
 }
+/* Linha do play: canto esquerdo no início, centro no meio, canto
+   direito no fim — a posição vem do App (left inline). */
 .capcut-center-playhead {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 50%;
+  left: 4px;
   width: 2px;
   margin-left: -1px;
   background: #ffffff;

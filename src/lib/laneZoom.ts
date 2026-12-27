@@ -149,31 +149,41 @@ export function anchoredScrollTop(params: {
 }
 
 /**
- * Linha da música estilo CapCut: a linha do play fica FIXA no centro
- * da área das pistas e quem anda é a música embaixo dela. O conteúdo
- * tem meia tela de respiro antes do início e depois do fim, então a
- * rolagem que centraliza um instante é simplesmente a fração dele na
- * largura da pista: scrollLeft = (tempo / duração) * largura.
+ * Linha da música estilo CapCut, começando no canto esquerdo (escolha
+ * do usuário em 2026-12-27: sem metade da tela vazia no início).
+ * A rolagem é limitada entre 0 e (largura da pista − tela), sem
+ * respiro de meia tela: no início as faixas começam no canto e a
+ * linha do play anda da esquerda até o meio; passando do meio ela
+ * fixa no centro e a música desliza embaixo; no trecho final ela
+ * anda do centro até o canto direito. Música que cabe inteira na
+ * tela não rola: a linha anda sobre ela.
  */
-export function centerScrollLeft(
+export function followScrollLeft(
   time: number,
   duration: number,
-  laneWidth: number
+  laneWidth: number,
+  viewportWidth: number
 ): number {
-  if (duration <= 0 || laneWidth <= 0) return 0;
-  const ratio = Math.max(0, Math.min(1, time / duration));
-  return ratio * laneWidth;
+  if (duration <= 0 || laneWidth <= 0 || viewportWidth <= 0) return 0;
+  const timePx = Math.max(0, Math.min(1, time / duration)) * laneWidth;
+  const maxScroll = Math.max(0, laneWidth - viewportWidth);
+  return Math.max(0, Math.min(maxScroll, timePx - viewportWidth / 2));
 }
 
-/** Instante que está sob a linha central para uma rolagem dada. */
-export function centerTime(
-  scrollLeft: number,
+/**
+ * Posição da linha do play na tela (px a partir da esquerda da área
+ * das pistas) para um instante, seguindo a mesma regra da rolagem:
+ * canto esquerdo no início, centro no meio, canto direito no fim.
+ */
+export function playheadScreenX(
+  time: number,
   duration: number,
-  laneWidth: number
+  laneWidth: number,
+  viewportWidth: number
 ): number {
-  if (duration <= 0 || laneWidth <= 0) return 0;
-  const ratio = Math.max(0, Math.min(1, scrollLeft / laneWidth));
-  return ratio * duration;
+  if (duration <= 0 || laneWidth <= 0 || viewportWidth <= 0) return 0;
+  const timePx = Math.max(0, Math.min(1, time / duration)) * laneWidth;
+  return timePx - followScrollLeft(time, duration, laneWidth, viewportWidth);
 }
 
 /**

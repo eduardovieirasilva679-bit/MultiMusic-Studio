@@ -97,8 +97,8 @@ import {
 import {
   anchoredScrollLeft,
   anchoredScrollTop,
-  centerScrollLeft,
-  centerTime,
+  followScrollLeft,
+  playheadScreenX,
   laneRowHeight,
   rulerStepSeconds,
   pinchAxis,
@@ -191,6 +191,9 @@ type Track = {
   duration: number;
   peaks: number[];
   memoryBytes: number;
+  /** true = guardada com metade da taxa para caber na memória (selo
+   *  na faixa e aviso na importação; menos brilho acima de ~11 kHz). */
+  reducedRate?: boolean;
   /** true enquanto o arquivo ainda está decodificando: o canal já está
    *  na mesa (nome/cor/fader), mas ainda não toca. */
   loading?: boolean;
@@ -343,6 +346,9 @@ type Playback = {
   transformQuality: boolean;
   /** true = BPM/tom processados em tempo real (AudioWorklet). */
   realtime?: boolean;
+  /** true = todas as faixas estão no motor (BPM/tom global ligado);
+   *  false = só as faixas com efeito próprio, o resto toca direto. */
+  realtimeAll?: boolean;
   /** Só a programação de repetições (sem BPM/tom/clique). */
   repeatKey?: string;
   originalBpm: number;
@@ -1207,6 +1213,7 @@ export default function App() {
   const [laneBaseWidth, setLaneBaseWidth] = useState(320);
   const [laneViewportWidth, setLaneViewportWidth] = useState(360);
   const laneScrollAnim = useRef<number | null>(null);
+  const lanePlayheadRef = useRef<HTMLSpanElement | null>(null);
   const laneManualScrollAt = useRef(0);
   const laneProgrammaticScroll = useRef(false);
   // Pinça com dois dedos nas pistas + rolagem manual com um dedo.
@@ -1228,6 +1235,7 @@ export default function App() {
     startY: number;
     startScrollLeft: number;
     startScrollTop: number;
+    startTime: number;
     moved: boolean;
     seekLane: HTMLElement | null;
   }>(null);
@@ -1524,6 +1532,7 @@ export default function App() {
         duration: number;
         peaks: number[];
         memoryBytes: number;
+        reducedRate?: boolean;
       }
     >
   >(new Map());
@@ -1619,6 +1628,7 @@ export default function App() {
           duration: number;
           peaks: number[];
           memoryBytes: number;
+          reducedRate?: boolean;
         }
       >
     >
@@ -2049,6 +2059,15 @@ export default function App() {
   const transformKey = `${playbackRate.toFixed(4)}|${effectiveSemitones}|${stretchSignature}`;
   const needsTransform =
     playbackRate !== 1 || effectiveSemitones !== 0 || anyStretch;
+  // Qualidade: só a faixa com efeito passa pelo motor/buffer calculado.
+  // Sem efeito próprio (ex.: só o click esticado), a faixa toca direto
+  // do buffer original com a reamostragem do navegador — passar pelo
+  // motor reamostrava com interpolação pobre e apagava os agudos de
+  // TODAS as faixas ("áudio com baixa qualidade", 2026-12-27).
+  const trackNeedsTransform = (track: Track): boolean =>
+    playbackRate !== 1 ||
+    effectiveSemitones !== 0 ||
+    Math.abs((track.stretch ?? 1) - 1) > 0.001;
   // Tempo real guarda uma cópia dos dados de cada faixa no worklet:
   // acima deste total decodificado, cai para o cálculo prévio com
   // aviso, em vez de dobrar a memória e travar o celular.
@@ -3353,7 +3372,7 @@ export default function App() {
     if (!parts) {
       showStatus(
         "info",
-        `Para dividir ${current.name}, arraste a linha do tempo até a linha central ficar no meio dela e tente de novo.`
+        `Para dividir ${current.name}, arraste a linha do tempo até a linha do play ficar no meio dela e tente de novo.`
       );
       return;
     }
@@ -3609,6 +3628,7 @@ export default function App() {
       duration: number;
       peaks: number[];
       memoryBytes: number;
+      reducedRate?: boolean;
     } | null = null;
     if (fileExtension(file.name) === "wav") {
       try {
@@ -3642,6 +3662,7 @@ export default function App() {
           duration: decoded.duration,
           peaks: decoded.peaks,
           memoryBytes: decodedMemoryBytes(stored.frames, stored.channels.length),
+          reducedRate: reduce,
         };
       } catch (error) {
         const wavError = error as WavError;
@@ -3675,6 +3696,7 @@ export default function App() {
           duration: buffer.duration,
           peaks: computePeaks(channels),
           memoryBytes: decodedMemoryBytes(stored.frames, stored.channels.length),
+          reducedRate: true,
         };
       } else {
         entry = {
@@ -3822,6 +3844,7 @@ export default function App() {
                 duration: entry.duration,
                 peaks: entry.peaks,
                 memoryBytes: entry.memoryBytes,
+                reducedRate: entry.reducedRate,
                 loading: false,
                 offset: savedEdit.offset,
                 trimStart: savedEdit.trimStart,
@@ -3839,6 +3862,7 @@ export default function App() {
             duration: entry.duration,
             peaks: entry.peaks,
             memoryBytes: entry.memoryBytes,
+                reducedRate: entry.reducedRate,
             loading: false,
           };
           newTracks.push(track);
@@ -3883,7 +3907,7 @@ export default function App() {
         newTracks.reduce((sum, t) => sum + t.memoryBytes, 0);
       const reducedNote =
         reducedTracksRef.current > 0
-          ? ` ${reducedTracksRef.current} faixa(s) pesada(s) guardada(s) com metade da taxa para caber na memória (menos brilho acima de 12 kHz nelas).`
+          ? ` ${reducedTracksRef.current} faixa(s) pesada(s) guardada(s) com metade da taxa para caber na memória (menos brilho acima de ~11 kHz nelas; selo “metade da taxa” na faixa).`
           : "";
       reducedTracksRef.current = 0;
       const memoryWarning =
@@ -4042,6 +4066,7 @@ export default function App() {
           duration: entry.duration,
           peaks: entry.peaks,
           memoryBytes: entry.memoryBytes,
+                reducedRate: entry.reducedRate,
           offset: savedEdit.offset,
           trimStart: savedEdit.trimStart,
           trimEnd: savedEdit.trimEnd,
@@ -4101,6 +4126,7 @@ export default function App() {
           duration: number;
           peaks: number[];
           memoryBytes: number;
+          reducedRate?: boolean;
         }
       >();
       const files = next.files.slice(0, MAX_TRACKS);
@@ -4276,6 +4302,7 @@ export default function App() {
             file,
             duration: entry.duration,
             memoryBytes: entry.memoryBytes,
+                reducedRate: entry.reducedRate,
           };
         } catch (error) {
           return { file, problem: decodeProblemMessage(file, error) };
@@ -4424,6 +4451,7 @@ export default function App() {
       const context = getAudioContext();
       for (let i = 0; i < tracks.length; i++) {
         const track = tracks[i];
+        if (!trackNeedsTransform(track)) continue;
         const entry = stretchedBuffers.current.get(track.id);
         if (entry?.key === transformKey && entry.quality) continue;
         const original = buffers.current.get(track.id);
@@ -4484,7 +4512,7 @@ export default function App() {
       .forEach((track) => {
         const originalBuffer = buffers.current.get(track.id);
         if (!originalBuffer) return;
-        const buffer = needsTransform
+        const buffer = trackNeedsTransform(track)
           ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
           : originalBuffer;
         const planGain = offline.createGain();
@@ -4753,7 +4781,7 @@ export default function App() {
   // estágio de qualidade menor nem caminho acoplado.
   const isTransformReady = (atPosition?: number): boolean =>
     !needsTransform ||
-    tracks.every((track) => {
+    tracks.filter(trackNeedsTransform).every((track) => {
       const entry = stretchedBuffers.current.get(track.id);
       if (entry?.key !== transformKey) return false;
       if (entry.quality || atPosition === undefined) return true;
@@ -4765,7 +4793,7 @@ export default function App() {
     });
   const isTransformQualityReady = (): boolean =>
     !needsTransform ||
-    tracks.every((track) => {
+    tracks.filter(trackNeedsTransform).every((track) => {
       const entry = stretchedBuffers.current.get(track.id);
       return entry?.key === transformKey && entry.quality;
     });
@@ -4878,8 +4906,10 @@ export default function App() {
     tracks.forEach((track) => {
       const originalBuffer = buffers.current.get(track.id);
       if (!originalBuffer) return;
+      const clip = clipOf(track);
+      const trackNeeds = trackNeedsTransform(track);
       const buffer =
-        needsTransform && transformReady
+        trackNeeds && transformReady
           ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
           : originalBuffer;
       const planGain = context.createGain();
@@ -4901,7 +4931,6 @@ export default function App() {
       // A faixa repete um bloco se o RPT permite e ela alcança o fim
       // da área; quem não repete toca a música normalmente, sem o
       // plano calar a faixa naquele bloco.
-      const clip = clipOf(track);
       const clipEnd = clipSpan(clip).end;
       const executed = program?.executedBlocks ?? [];
       const appliesBlocks = executed.map(
@@ -4983,8 +5012,9 @@ export default function App() {
         // arquivo (offset/corte/esticamento), para os dois motores
         // tocarem igual.
         audioSegs = mapClipSegments(audioSegs, clip);
-        if (useRealtime) {
-          // Motor em tempo real: lê os dados originais da faixa e
+        if (useRealtime && trackNeeds) {
+          // Motor em tempo real só para a faixa com efeito: lê os
+          // dados originais dela e
           // aplica andamento/tom em fluxo, com os mesmos trechos.
           // Faixa esticada: taxa dividida pelo fator e elapsed dos
           // trechos na mesma razão — duração muda, tom não.
@@ -5047,6 +5077,7 @@ export default function App() {
       transformKey,
       transformQuality,
       realtime: useRealtime,
+      realtimeAll: useRealtime && (rate !== 1 || effectiveSemitones !== 0),
       repeatKey: repeatOnlyKey(),
       originalBpm,
       beatsPerBar,
@@ -5316,7 +5347,10 @@ export default function App() {
         quality: true,
       });
       if (playingRef.current && playback.current) {
-        if (playback.current.realtime) {
+        if (
+          playback.current.realtime &&
+          (playback.current.realtimeAll || (rate === 1 && semitonesNow === 0))
+        ) {
           if (playback.current.transformKey !== key) applyLiveRealtime();
         } else {
           // Estava tocando direto/calculado: troca para o tempo real
@@ -5363,7 +5397,7 @@ export default function App() {
 
     // Cache: voltar a um ajuste já calculado entra na hora, sem gerar.
     let allCached = trackSnapshot.length > 0;
-    for (const track of trackSnapshot) {
+    for (const track of trackSnapshot.filter(trackNeedsTransform)) {
       const current = stretchedBuffers.current.get(track.id);
       if (current?.key === key && current.quality) continue;
       const cached = transformCache.current.get(`${track.id}|${key}`);
@@ -5454,6 +5488,7 @@ export default function App() {
     }
 
     const missing = trackSnapshot.filter((track) => {
+      if (!trackNeedsTransform(track)) return false;
       const entry = stretchedBuffers.current.get(track.id);
       return entry?.key !== key || !entry.quality;
     });
@@ -5911,7 +5946,7 @@ export default function App() {
     const el = lanesRef.current;
     if (!el || duration <= 0) return;
     laneProgrammaticScroll.current = true;
-    el.scrollLeft = centerScrollLeft(time, duration, laneBaseWidth * zoom);
+    el.scrollLeft = followScrollLeft(time, duration, laneBaseWidth * zoom, el.clientWidth);
     laneProgrammaticScroll.current = false;
   };
   const enterLaneEditMode = (
@@ -5949,7 +5984,9 @@ export default function App() {
     );
   };
   // Gestos na linha estilo CapCut, por zona, sem um roubar o outro:
-  // - a linha do play é FIXA no centro; a música desliza embaixo dela;
+  // - as faixas começam no canto esquerdo; a linha do play anda até
+  //   o meio, fixa no centro com a música deslizando, e no fim anda
+  //   até o canto direito (sem metade da tela vazia);
   // - ARRASTAR a linha do tempo (régua/fundo) navega e busca ao soltar;
   // - toque curto na faixa (nome ou bloco) seleciona e abre as opções
   //   na barra do play; ARRASTAR o bloco movimenta a faixa (sempre);
@@ -6036,6 +6073,7 @@ export default function App() {
           startY: e.clientY,
           startScrollLeft: el.scrollLeft,
           startScrollTop: el.scrollTop,
+          startTime: displayPositionRef.current,
           moved: false,
           seekLane: target.closest(".mixer-track-lane, .capcut-ruler") as HTMLElement | null,
         };
@@ -6089,14 +6127,20 @@ export default function App() {
           Math.max(24, Math.abs(dx)),
           LANE_ZOOM_X_LEVELS
         );
-        // Zoom ancorado no CENTRO: o instante sob a linha fixa não
-        // muda (respiro de meia tela antes do início = nameWidth).
-        const maxScrollLeft = laneBaseWidth * nextZoom;
+        // Zoom ancorado na linha do play: o instante dela não muda
+        // de lugar na tela (canto no início/fim, centro no meio).
+        const anchorX = playheadScreenX(
+          displayPositionRef.current,
+          duration,
+          laneBaseWidth * pinch.startZoomX,
+          el.clientWidth
+        );
+        const maxScrollLeft = Math.max(0, laneBaseWidth * nextZoom - el.clientWidth);
         const nextScroll = anchoredScrollLeft({
           startScrollLeft: pinch.startScrollLeft,
-          startAnchorX: el.clientWidth / 2,
-          currentAnchorX: el.clientWidth / 2,
-          nameWidth: el.clientWidth / 2,
+          startAnchorX: anchorX,
+          currentAnchorX: anchorX,
+          nameWidth: 0,
           baseWidth: laneBaseWidth,
           startZoom: pinch.startZoomX,
           newZoom: nextZoom,
@@ -6144,11 +6188,13 @@ export default function App() {
       if (pan.moved) {
         laneManualScrollAt.current = performance.now();
         laneProgrammaticScroll.current = true;
-        if (Math.abs(dx) >= Math.abs(dy)) {
-          // Arrastar a linha do tempo: a música desliza sob o centro
-          // fixo e o tempo acompanha; ao soltar, busca onde parou.
-          el.scrollLeft = pan.startScrollLeft - dx;
-          const t = centerTime(el.scrollLeft, duration, laneBaseWidth * laneZoomX);
+        if (Math.abs(dx) >= Math.abs(dy) && duration > 0) {
+          // Arrastar a linha do tempo: o tempo anda na proporção do
+          // dedo (vale também no início/fim, onde a rolagem está no
+          // limite e quem anda é a linha do play); ao soltar, busca.
+          const pxPerSecond = (laneBaseWidth * laneZoomX) / duration;
+          const t = clamp(pan.startTime - dx / pxPerSecond, 0, duration);
+          el.scrollLeft = followScrollLeft(t, duration, laneBaseWidth * laneZoomX, el.clientWidth);
           scrubRef.current = t;
           setScrub(t);
         } else {
@@ -6499,21 +6545,36 @@ export default function App() {
     ro.observe(el);
     return () => ro.disconnect();
   });
-  // Linha estilo CapCut: a linha do play é fixa no centro e a música
-  // desliza embaixo dela. A rolagem segue a posição (com interpolação
-  // suave entre os tiques de 100ms do relógio), sem brigar com o
-  // arrasto da linha do tempo nem com a pinça.
+  // Linha estilo CapCut começando no canto esquerdo: a rolagem segue
+  // a posição limitada entre 0 e (largura − tela) — linha do play do
+  // canto ao centro, fixa no centro no meio, centro ao canto no fim.
+  // Interpolação suave entre os tiques de 100ms do relógio, sem
+  // brigar com o arrasto da linha do tempo nem com a pinça. A linha
+  // do play é posicionada direto no DOM a partir da rolagem real.
   useEffect(() => {
     const el = lanesRef.current;
     if (!el || duration <= 0 || tracks.length === 0) return;
-    if (lanePan.current || lanePinch.current || laneEditMode || laneDragActive.current) return;
-    const target = centerScrollLeft(displayPosition, duration, laneBaseWidth * laneZoomX);
+    const laneW = laneBaseWidth * laneZoomX;
+    const paintPlayhead = () => {
+      const head = lanePlayheadRef.current;
+      if (head) {
+        const timePx = clamp(displayPosition / duration, 0, 1) * laneW;
+        head.style.left = `${4 + timePx - el.scrollLeft}px`;
+      }
+    };
+    if (lanePan.current || lanePinch.current || laneEditMode || laneDragActive.current) {
+      paintPlayhead();
+      return;
+    }
+    const target = followScrollLeft(displayPosition, duration, laneW, el.clientWidth);
+    paintPlayhead();
     if (Math.abs(el.scrollLeft - target) < 0.5) return;
     if (laneScrollAnim.current !== null) cancelAnimationFrame(laneScrollAnim.current);
     if (!playing || Math.abs(el.scrollLeft - target) > laneBaseWidth * 0.6) {
       laneProgrammaticScroll.current = true;
       el.scrollLeft = target;
       laneProgrammaticScroll.current = false;
+      paintPlayhead();
       return;
     }
     const from = el.scrollLeft;
@@ -6523,6 +6584,7 @@ export default function App() {
       laneProgrammaticScroll.current = true;
       el.scrollLeft = from + (target - from) * k;
       laneProgrammaticScroll.current = false;
+      paintPlayhead();
       laneScrollAnim.current = k < 1 ? requestAnimationFrame(step) : null;
     };
     laneScrollAnim.current = requestAnimationFrame(step);
@@ -8132,7 +8194,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · zoom só na pinça
+                Versão 2026.12.27 · faixas começando no canto
               </p>
             </div>
           </div>
@@ -8382,8 +8444,18 @@ export default function App() {
                         );
                       }
                     }}
-                    onScroll={() => {
+                    onScroll={(e) => {
                       if (!laneProgrammaticScroll.current) laneManualScrollAt.current = performance.now();
+                      // Linha do play acompanha a rolagem real (pinça,
+                      // arrasto e edição mexem na rolagem sem render).
+                      const head = lanePlayheadRef.current;
+                      if (head && duration > 0) {
+                        const timePx =
+                          clamp(displayPositionRef.current / duration, 0, 1) *
+                          laneBaseWidth *
+                          laneZoomX;
+                        head.style.left = `${4 + timePx - e.currentTarget.scrollLeft}px`;
+                      }
                     }}
                     onPointerDownCapture={lanePointerDownCapture}
                     onPointerDown={lanePointerDown}
@@ -8401,9 +8473,7 @@ export default function App() {
                     <div
                       className="capcut-lanes-inner"
                       style={{
-                        width: `${Math.round(laneViewportWidth + laneBaseWidth * laneZoomX)}px`,
-                        paddingLeft: `${Math.round(laneViewportWidth / 2)}px`,
-                        paddingRight: `${Math.round(laneViewportWidth / 2)}px`,
+                        width: `${Math.round(Math.max(laneViewportWidth, laneBaseWidth * laneZoomX))}px`,
                       }}
                     >
                       <div
@@ -8584,6 +8654,14 @@ export default function App() {
                             {principal && (
                               <span className="mixer-principal-badge">principal</span>
                             )}
+                            {track.reducedRate && (
+                              <span
+                                className="mixer-principal-badge"
+                                title="Faixa pesada guardada com metade da taxa para caber na memória (menos brilho acima de ~11 kHz)"
+                              >
+                                metade da taxa
+                              </span>
+                            )}
                           </span>
                                 <span
                                   className="clip-handle clip-handle-left"
@@ -8716,8 +8794,29 @@ export default function App() {
                     )}
                     </div>
                   </div>
-                  <span className="capcut-center-playhead" aria-hidden="true">
-                    <span className="capcut-center-knob">▼</span>
+                  <span
+                    className="capcut-center-playhead"
+                    ref={lanePlayheadRef}
+                    aria-hidden="true"
+                    style={{
+                      left: `${4 + playheadScreenX(displayPosition, duration, laneBaseWidth * laneZoomX, laneViewportWidth)}px`,
+                    }}
+                  >
+                    <span
+                      className="capcut-center-knob"
+                      style={{
+                        transform: `translateX(${
+                          playheadScreenX(displayPosition, duration, laneBaseWidth * laneZoomX, laneViewportWidth) < 16
+                            ? "-12%"
+                            : playheadScreenX(displayPosition, duration, laneBaseWidth * laneZoomX, laneViewportWidth) >
+                                laneViewportWidth - 16
+                              ? "-88%"
+                              : "-50%"
+                        })`,
+                      }}
+                    >
+                      ▼
+                    </span>
                   </span>
                 </div>
               )}

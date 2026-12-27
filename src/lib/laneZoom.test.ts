@@ -1,6 +1,6 @@
 import {
-  centerScrollLeft,
-  centerTime,
+  followScrollLeft,
+  playheadScreenX,
   clampZoomIndex,
   followPlayheadScrollLeft,
   laneRowHeight,
@@ -128,17 +128,31 @@ describe("pinça com dois dedos", () => {
   });
 });
 
-describe("linha central estilo CapCut", () => {
-  it("centraliza início, meio e fim", () => {
-    expect(centerScrollLeft(0, 8, 400)).toBe(0);
-    expect(centerScrollLeft(4, 8, 400)).toBe(200);
-    expect(centerScrollLeft(8, 8, 400)).toBe(400);
-    expect(centerScrollLeft(99, 8, 400)).toBe(400);
+describe("linha estilo CapCut começando no canto esquerdo", () => {
+  // Pista de 4000px numa tela de 400px (música longa com zoom).
+  it("início no canto: sem rolagem e linha no canto esquerdo", () => {
+    expect(followScrollLeft(0, 100, 4000, 400)).toBe(0);
+    expect(playheadScreenX(0, 100, 4000, 400)).toBe(0);
+    // 2,5s = 100px: linha ainda andando da esquerda para o meio.
+    expect(followScrollLeft(2.5, 100, 4000, 400)).toBe(0);
+    expect(playheadScreenX(2.5, 100, 4000, 400)).toBe(100);
   });
-  it("instante sob o centro é o inverso da rolagem", () => {
-    expect(centerTime(200, 8, 400)).toBe(4);
-    expect(centerTime(0, 8, 400)).toBe(0);
-    expect(centerTime(9999, 8, 400)).toBe(8);
+  it("meio: linha fixa no centro e a música desliza", () => {
+    expect(followScrollLeft(50, 100, 4000, 400)).toBe(1800);
+    expect(playheadScreenX(50, 100, 4000, 400)).toBe(200);
+    expect(playheadScreenX(60, 100, 4000, 400)).toBe(200);
+  });
+  it("fim: linha anda do centro até o canto direito, sem vazio", () => {
+    expect(followScrollLeft(100, 100, 4000, 400)).toBe(3600);
+    expect(playheadScreenX(100, 100, 4000, 400)).toBe(400);
+    expect(playheadScreenX(97.5, 100, 4000, 400)).toBe(300);
+    expect(followScrollLeft(999, 100, 4000, 400)).toBe(3600);
+  });
+  it("música que cabe inteira na tela não rola", () => {
+    expect(followScrollLeft(50, 100, 380, 400)).toBe(0);
+    expect(playheadScreenX(0, 100, 380, 400)).toBe(0);
+    expect(playheadScreenX(50, 100, 380, 400)).toBe(190);
+    expect(playheadScreenX(100, 100, 380, 400)).toBe(380);
   });
   it("régua escolhe passo legível pelo zoom", () => {
     expect(rulerStepSeconds(50)).toBe(2); // 8s em 400px

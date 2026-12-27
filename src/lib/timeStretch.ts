@@ -375,9 +375,11 @@ export function pitchFactorFor(semitones: number): number {
 }
 
 /**
- * Reamostragem com interpolação cúbica (Catmull-Rom): lê a entrada a
- * `factor` amostras por amostra de saída. factor > 1 sobe o tom e
- * encurta; factor < 1 desce o tom e alonga.
+ * Reamostragem com sinc janelado (Blackman, 32 coeficientes, com
+ * passa-baixas quando factor > 1 para não gerar alias): lê a entrada
+ * a `factor` amostras por amostra de saída. factor > 1 sobe o tom e
+ * encurta; factor < 1 desce o tom e alonga. A antiga interpolação
+ * cúbica apagava os agudos (medido em 2026-12-27).
  */
 export function resampleChannel(input: Float32Array, factor: number): Float32Array {
   if (input.length === 0 || !Number.isFinite(factor) || factor <= 0) {
@@ -386,8 +388,6 @@ export function resampleChannel(input: Float32Array, factor: number): Float32Arr
   if (Math.abs(factor - 1) < 1e-9) return Float32Array.from(input, sanitize);
   const outputLength = Math.max(1, Math.round(input.length / factor));
   const out = new Float32Array(outputLength);
-  // Uma varredura só: áudio real é finito e o laço lê direto, sem
-  // sanitize/clamp por amostra (eram 4 chamadas por amostra de saída).
   let clean = input;
   for (let i = 0; i < input.length; i++) {
     if (!Number.isFinite(input[i])) {
@@ -396,21 +396,33 @@ export function resampleChannel(input: Float32Array, factor: number): Float32Arr
     }
   }
   const last = clean.length - 1;
+  const cutoff = Math.min(1, 1 / factor);
+  const halfTaps = 16;
+  const blackmanWindow = new Float64Array(2 * halfTaps);
+  for (let k = -halfTaps + 1; k <= halfTaps; k++) {
+    const t = (k + halfTaps - 0.5) / (2 * halfTaps);
+    blackmanWindow[k + halfTaps - 1] =
+      0.42 - 0.5 * Math.cos(2 * Math.PI * t) + 0.08 * Math.cos(4 * Math.PI * t);
+  }
   for (let i = 0; i < outputLength; i++) {
     const pos = i * factor;
     const base = Math.floor(pos);
     const frac = pos - base;
-    const p0 = clean[base > 0 ? base - 1 : 0];
-    const p1 = clean[base <= last ? base : last];
-    const p2 = clean[base + 1 <= last ? base + 1 : last];
-    const p3 = clean[base + 2 <= last ? base + 2 : last];
-    // Catmull-Rom
-    out[i] =
-      0.5 *
-      (2 * p1 +
-        (-p0 + p2) * frac +
-        (2 * p0 - 5 * p1 + 4 * p2 - p3) * frac * frac +
-        (-p0 + 3 * p1 - 3 * p2 + p3) * frac * frac * frac);
+    if (frac === 0) {
+      out[i] = clean[base <= last ? base : last];
+      continue;
+    }
+    let acc = 0;
+    let weightSum = 0;
+    for (let k = -halfTaps + 1; k <= halfTaps; k++) {
+      const idx = base + k;
+      const x = (frac - k) * cutoff;
+      const sinc = x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+      const w = sinc * blackmanWindow[k + halfTaps - 1] * cutoff;
+      acc += clean[idx < 0 ? 0 : idx > last ? last : idx] * w;
+      weightSum += w;
+    }
+    out[i] = weightSum !== 0 ? acc / weightSum : acc;
   }
   return out;
 }
