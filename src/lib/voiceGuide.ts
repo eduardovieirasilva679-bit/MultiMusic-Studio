@@ -237,3 +237,53 @@ export function pickVoiceByKind<T extends VoiceLike>(
     portugueseCount: pt.length,
   };
 }
+
+/* --- Regra: a voz guia NÃO muda com o tom --- */
+
+/**
+ * A faixa VOZ GUIA é a única que permanece natural: nem o tom (semitons)
+ * nem o BPM alteram a altura ou a velocidade da fala/gravação. O BPM só
+ * muda ONDE o anúncio entra (a posição acompanha a música); a voz em si
+ * toca sempre como foi falada/gravada. Vale para feminina, masculina,
+ * minha voz gravada, anúncios durante a música e exportação.
+ */
+export const GUIDE_VOICE_NATURAL = {
+  /** Semitons aplicados à voz guia: sempre zero. */
+  semitones: 0,
+  /** Razão de duração aplicada à voz guia: sempre 1 (sem esticar). */
+  durationRatio: 1,
+  /** playbackRate da fonte da gravação: sempre 1. */
+  playbackRate: 1,
+  /** detune da fonte da gravação, em cents: sempre 0. */
+  detuneCents: 0,
+  /** pitch da fala sintetizada: sempre 1 (natural). */
+  utterancePitch: 1,
+  /** rate da fala sintetizada: sempre 1 (natural). */
+  utteranceRate: 1,
+} as const;
+
+/**
+ * Transformação da voz guia diante do tom/BPM valendo para as outras
+ * faixas: ignora os dois e devolve sempre o natural. Existe para a regra
+ * ficar explícita e testável, não depender de "ninguém chamou o motor".
+ */
+export function guideVoiceTransform(_music: {
+  semitones: number;
+  playbackRate: number;
+}): typeof GUIDE_VOICE_NATURAL {
+  return GUIDE_VOICE_NATURAL;
+}
+
+/**
+ * Instante (em segundos de relógio) em que o anúncio entra: a posição
+ * musical acompanha o BPM (ann.time / rate), mas a fala/gravação em si
+ * não acelera nem muda de tom.
+ */
+export function guideAnnouncementStartSeconds(
+  musicalTime: number,
+  playbackRate: number
+): number {
+  const rate =
+    Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+  return Math.max(0, musicalTime) / rate;
+}

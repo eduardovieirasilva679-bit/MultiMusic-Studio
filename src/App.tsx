@@ -32,7 +32,12 @@ import type {
   CustomAnnouncement,
   VoiceGuideSettings,
 } from "./lib/voiceGuide";
-import { pickVoiceByKind, resolveAnnouncements } from "./lib/voiceGuide";
+import {
+  guideAnnouncementStartSeconds,
+  guideVoiceTransform,
+  pickVoiceByKind,
+  resolveAnnouncements,
+} from "./lib/voiceGuide";
 import type { VoiceKind } from "./lib/voiceGuide";
 import {
   deleteRecording,
@@ -1957,6 +1962,13 @@ export default function App() {
     await context.resume().catch(() => undefined);
     const source = context.createBufferSource();
     source.buffer = buffer;
+    // Regra da voz guia: nunca passa pelo tom/BPM das outras faixas.
+    const natural = guideVoiceTransform({
+      semitones: effectiveSemitones,
+      playbackRate,
+    });
+    source.playbackRate.value = natural.playbackRate;
+    source.detune.value = natural.detuneCents;
     const gain = context.createGain();
     gain.gain.value = volume;
     source.connect(gain);
@@ -2012,7 +2024,14 @@ export default function App() {
     );
     const voice = choice.voice ?? pickPortugueseVoice(window.speechSynthesis.getVoices());
     if (voice) utterance.voice = voice as SpeechSynthesisVoice;
-    utterance.rate = 1;
+    // Regra da voz guia: altura e velocidade da fala sempre naturais,
+    // mesmo com o quadrado de tom/BPM marcado para as outras faixas.
+    const natural = guideVoiceTransform({
+      semitones: effectiveSemitones,
+      playbackRate,
+    });
+    utterance.pitch = natural.utterancePitch;
+    utterance.rate = natural.utteranceRate;
     utterance.volume = settings.volume;
     // Cancela a fala anterior para nunca enfileirar anúncios atrasados.
     window.speechSynthesis.cancel();
@@ -4109,11 +4128,19 @@ export default function App() {
         if (!buffer) continue;
         const source = offline.createBufferSource();
         source.buffer = buffer;
+        // Exportação: a voz gravada entra natural, sem o tom aplicado
+        // às outras faixas; só a posição acompanha o BPM.
+        const natural = guideVoiceTransform({
+          semitones: effectiveSemitones,
+          playbackRate: rate,
+        });
+        source.playbackRate.value = natural.playbackRate;
+        source.detune.value = natural.detuneCents;
         const gain = offline.createGain();
         gain.gain.value = voiceGuide.volume;
         source.connect(gain);
         gain.connect(master);
-        source.start(ann.time / rate);
+        source.start(guideAnnouncementStartSeconds(ann.time, rate));
       }
     }
     onProgress("Renderizando a mixagem…");
@@ -7093,7 +7120,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.26 · linha da música editável com voz guia
+                Versão 2026.12.26 · voz guia sem mudar o tom
               </p>
             </div>
           </div>
@@ -7634,6 +7661,10 @@ export default function App() {
                   />
                   Anunciar durante a música
                 </label>
+                <small className="muted" id="voice-guide-hint">
+                  A voz guia não muda com o tom — é a única faixa que
+                  permanece natural. O BPM só muda onde o anúncio entra.
+                </small>
                 {voiceGuide.enabled && (
                   <>
                     <div
@@ -9276,7 +9307,7 @@ export default function App() {
                   quando este aparelho consegue gerá-los de verdade.
                   {voiceGuide.enabled
                     ? voiceGuide.voiceKind === "minha"
-                      ? " Sua voz gravada entra na mixagem exportada (com “anunciar durante a música” ligado)."
+                      ? " Sua voz gravada entra na mixagem exportada (com “anunciar durante a música” ligado), sempre natural: a voz guia não muda com o tom aplicado às outras faixas."
                       : " A voz guia do aparelho não entra no arquivo exportado; só a sua voz gravada entraria."
                     : ""}
                 </p>

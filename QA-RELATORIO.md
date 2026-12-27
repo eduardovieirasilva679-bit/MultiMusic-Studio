@@ -1331,3 +1331,22 @@ repetições programadas”.
   aparelho dele; gravação depende de permissão de microfone; nada
   confirmado ainda no aparelho. Selo: "Versão 2026.12.26 · linha da
   música editável com voz guia".
+
+## Voz guia sem mudar o tom (2026-12-26)
+
+- Regra explícita em `src/lib/voiceGuide.ts`
+  (`GUIDE_VOICE_NATURAL`/`guideVoiceTransform`/
+  `guideAnnouncementStartSeconds`): semitons 0, razão de duração 1,
+  playbackRate 1, detune 0, pitch/rate da fala 1 — ignorando tom e BPM
+  valendo para as outras faixas. Aplicada na fala sintetizada, na
+  gravação tocando ao vivo e na fonte da exportação (só a posição do
+  anúncio acompanha o BPM: `ann.time / rate`). Linha na tela junto da
+  voz guia e texto da exportação atualizados.
+- **Prova com números** (`voiceGuide.test.ts`, senoide de 220 Hz):
+  com tom +12 e −12, a saída da voz guia é amostra por amostra igual ao
+  original (220 Hz, mesma duração), enquanto a faixa comum vai a
+  ~440 Hz (+12) e ~110 Hz (−12); com BPM dobrado, a duração da fala não
+  muda e o anúncio de 30 s musicais entra aos 15 s de relógio (60 s com
+  metade do andamento). Suíte 160/160, tsc e build verdes
+  (JS `main.8a292402.js`). Selo: "Versão 2026.12.26 · voz guia sem
+  mudar o tom". Nada confirmado ainda no aparelho dele.

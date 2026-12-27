@@ -452,3 +452,15 @@ Mais vozes e importar voz ficam como recurso futuro do **MultiMusic Pro**
 (pago futuramente), apenas apresentados como "em breve no Pro", sem trava
 no que já é grátis. Selo: "Versão 2026.12.26 · linha da música editável
 com voz guia".
+
+### Voz guia sem mudar o tom (2026-12-26)
+
+Regra do Eduardo: a faixa **VOZ GUIA é a única que não muda quando o tom
+muda** — permanece natural. Vale para feminina, masculina, MINHA VOZ
+gravada, anúncios durante a música e exportação: a fala/gravação nunca
+passa pelo pitch-shift (tempo real, cálculo prévio ou exportação) nem
+acelera com o BPM; o BPM só muda **onde** o anúncio entra, para
+acompanhar a música. As outras faixas mudam de tom normalmente, com o
+quadrado de tom independente. A tela avisa junto da voz guia: "A voz
+guia não muda com o tom — é a única faixa que permanece natural."
+Selo: "Versão 2026.12.26 · voz guia sem mudar o tom".
