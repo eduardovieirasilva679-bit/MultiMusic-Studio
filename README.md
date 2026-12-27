@@ -27,17 +27,17 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 
 - Importação de até 18 arquivos de áudio — **WAV, MP3, M4A/AAC, OGG, FLAC e o áudio de MP4/MOV** (e outros que o navegador decodifique) — no mixer e na biblioteca do Modo ao vivo, com validação por decodificação real: arquivo corrompido, vazio, renomeado, de formato não aceito ou acima do limite é recusado com o motivo, sem derrubar os válidos. O suporte a cada formato depende do navegador/aparelho; formato comprimido mantém a qualidade do arquivo original e, decodificado, ocupa a mesma memória que um WAV da mesma duração.
 - **Exportar/salvar no aparelho** (aba PROJETO): baixa a mixagem do jeito que você ouve (volume, pan, mute/solo, master, BPM/tom aplicados e repetições programadas finitas) ou cada faixa separada, com nome editável e formato à escolha — **WAV sempre** (codificado pelo app) e **MP3/M4A/OGG/WEBM somente quando o navegador consegue gerá-los de verdade** (MediaRecorder; o que o aparelho não gera aparece desabilitado com o motivo). Comprimido é gerado em tempo real a ~192 kbps.
-- Reprodução com tocar / pausar / retomar da posição / parar, linha do tempo com busca (arrastar e soltar) e marcadores clicáveis.
+- Reprodução com tocar / pausar / retomar da posição / parar, linha da música com busca (arrastar e soltar) e marcadores clicáveis.
 - Volume, pan, mute e solo por faixa — tudo ao vivo durante a reprodução, inclusive no trecho depois do ponto B.
 - Repetição A/B: trecho, quantidade de repetições adicionais (ou infinito), repetir só faixas selecionadas e continuar depois do B ou parar no B. Configurações inválidas são explicadas na tela.
 - Waveform e meters reais (picos do áudio decodificado e nível via `AnalyserNode`).
-- **Detecção automática de seções**: botão na linha do tempo analisa a energia e as faixas ativas e sugere marcadores de intro/verso/pré-refrão/refrão/ponte/final. É uma estimativa editável, não uma certeza — confira e ajuste.
+- **Detecção automática de seções**: botão na linha da música analisa a energia e as faixas ativas e sugere marcadores de intro/verso/pré-refrão/refrão/ponte/final. É uma estimativa editável, não uma certeza — confira e ajuste.
 - **Tempo/Tom e metrônomo**: BPM original e alvo (fader horizontal realista estilo mesa, igual ao fader de volume girado, com escala 30–300 e duplo toque para voltar ao original; botões −5/−1/+1/+5/÷2/×2 e tap tempo) e tom em semitons (−12 a +12). **As alterações só entram no som quando os quadrados “Ativar alteração de BPM” e “Ativar alteração de tom” estão marcados** (padrão: desmarcados; mexer nos controles só prepara o valor). Com o quadrado marcado, mudar o BPM **preserva o tom** e mudar o tom **preserva o andamento** (time-stretch WSOLA + reamostragem, gerado em segundo plano com aviso “ajustando…”); BPM e tom são independentes e combináveis. Compasso de 1/4 a 16/4, subdivisões do clique (1–4 por tempo), primeiro tempo, clique sincronizado acompanhando o BPM que está valendo para as faixas e metrônomo independente ficam em **Criar faixa** (menu principal), para preparar a gravação — o metrônomo toca no BPM original e no compasso configurados lá. As configurações continuam valendo para o projeto inteiro: o transporte mostra o compasso (ex.: “162 BPM · Tom +4 · 4/4”) e a aba TEMPO/TOM indica onde compasso e clique foram parar. O transporte mostra sempre o BPM e o tom que estão valendo (ex.: “170 BPM · Tom 0”). Os valores preparados ficam salvos neste dispositivo, mas os quadrados sempre começam desmarcados ao abrir o app — nada interfere sem um clique novo. A geração do ajuste roda em paralelo por faixa (workers, com fallback) e o primeiro som ouvido já é o ajuste com qualidade; enquanto gera, o som anterior continua e o diagnóstico mostra a porcentagem.
 - **Introdução e menu principal**: o app abre numa capa em tela cheia no tema escolhido, com animação de equalizador e um único botão, “TOQUE PARA ENTRAR”, que entra com som curto de abertura. O menu principal tem **Novo projeto**, **Projetos salvos**, **Criar faixa**, **Conhecer MultiMusic Pro** e **Configurações**; com faixas carregadas, também aparece **Continuar projeto atual**. Da mesa, o botão MENU no cabeçalho volta ao menu sem apagar as faixas (pausando a reprodução).
-- **Interface de mesa digital compacta, sem rolagem de página**: cabeçalho enxuto (projeto, configurações, importar), abas **MIXER | LINHA DO TEMPO | TEMPO/TOM | PROJETO** (trocar de aba não interrompe a reprodução) e transporte fixo embaixo com play/pause/stop, posição, BPM/compasso e master. Rolagem só dentro do painel ou do banco de canais.
+- **Interface de mesa digital compacta, sem rolagem de página**: cabeçalho enxuto (projeto, configurações, importar), abas **MIXER | LINHA DA MÚSICA | TEMPO/TOM | PROJETO** (trocar de aba não interrompe a reprodução) e transporte fixo embaixo com play/pause/stop, posição, BPM/compasso e master. Rolagem só dentro do painel ou do banco de canais.
 - **Mixer como mesa**: cada faixa é um canal vertical (channel strip) com etiqueta colorida e nome editável, pan arrastável (duplo toque centraliza), botões MUTE/SOLO/RPT que acendem, medidor de LEDs vertical, fader vertical igual ao cap de mesa da referência — botão alto grafite com cintura côncava, ranhuras fortes e linha central branca, slot preto e escala em dB densa com tracinhos dos dois lados (duplo toque volta a 0 dB, setas do teclado funcionam) e canal MASTER destacado fixo à direita, um pouco menor e mais estreito que os canais (faixa e cap de fader menores, mesmo desenho realista; caps estreitos: canais 38px e master 30px de largura no retrato, alturas 84px/72px). No celular os canais rolam na horizontal; no iPad/desktop cabem mais canais de uma vez.
 - **Cor do sistema nas Configurações**: Azul (grafite/azul com ciano), Laranja (preto com laranja), Amarelo (cinza com amarelo/verde) e Verde, com amostras de cor; aplica na hora em todas as telas e fica salva neste dispositivo. No cabeçalho da mesa, a engrenagem abre as Configurações sem sair do projeto.
-- **Tamanho da fonte nas Configurações**: Pequena, Normal (padrão), Grande e Muito grande, com prévia “Aa” em cada opção; aplica na hora em todas as telas (capa, menu, mesa, linha do tempo, tempo/BPM e projeto) e fica salvo neste dispositivo. Na paisagem de altura curta, a mesa usa uma escala máxima um pouco menor para o fader continuar inteiro ao rotacionar.
+- **Tamanho da fonte nas Configurações**: Pequena, Normal (padrão), Grande e Muito grande, com prévia “Aa” em cada opção; aplica na hora em todas as telas (capa, menu, mesa, linha da música, tempo/BPM e projeto) e fica salvo neste dispositivo. Na paisagem de altura curta, a mesa usa uma escala máxima um pouco menor para o fader continuar inteiro ao rotacionar.
 - Layout responsivo com rotação: retrato compacto; ao girar para paisagem a mesa aproveita a largura sem cortar nada — no celular deitado cabeçalho, abas e transporte ficam finos, os canais/master cabem inteiros e organizados na altura (fader completo visível, cap menor, master sem itens duplicados e escala só com 0/−10/−40 deitado) e rolam na horizontal quando não couberem todos; no iPad deitado os controles ficam grandes. Vale para celular deitado, iPad nos dois sentidos e desktop.
 - Salvar/duplicar/excluir **nomes** de projetos neste dispositivo e compartilhar o nome do projeto.
 
@@ -91,7 +91,7 @@ não os arquivos WAV). O MASTER continua na cor do sistema.
 
 ## Mixer com linha da música
 
-Na aba **MIXER**, a parte de cima mostra sempre a **linha da música**: forma de onda combinada real das faixas, playhead, marcadores/seções, região A/B e toque/arrasto para buscar a posição. Embaixo fica o banco de canais com faders mais baixos e o MASTER menor à direita. A aba **LINHA DO TEMPO** continua com as ferramentas completas de seções, marcadores e repetição A/B.
+Na aba **MIXER**, a parte de cima mostra sempre a **linha da música**: forma de onda combinada real das faixas, playhead, marcadores/seções, região A/B e toque/arrasto para buscar a posição. Embaixo fica o banco de canais com faders mais baixos e o MASTER menor à direita. A aba **LINHA DA MÚSICA** continua com as ferramentas completas de seções, marcadores e repetição A/B.
 
 ## Faders bem menores no mixer (2026.12.25)
 
@@ -106,7 +106,7 @@ Selo: “Versão 2026.12.25 · faders bem menores”.
 
 ## Plano de repetições: vários blocos programados (2026.12.25)
 
-Na aba **LINHA DO TEMPO**, o cartão **PLANO DE REPETIÇÕES** programa
+Na aba **LINHA DA MÚSICA**, o cartão **PLANO DE REPETIÇÕES** programa
 **até 6 blocos de repetição na mesma música** — ex.: repetir o VERSO e
 depois o REFRÃO. A música toca normal, repete cada bloco ao chegar
 nele, continua e repete o próximo; depois do último bloco vale o fim
@@ -212,7 +212,7 @@ Matriz varrida com Chrome/Puppeteer local, fotografando e auditando
 corte/sobreposição/rolagem em 16 estados por viewport (introdução,
 menu, Configurações, Projetos salvos, Criar faixa, MultiMusic Pro,
 Modo ao vivo vazio/com música, trocar capa, mixer vazio/com faixas,
-paleta de cor, LINHA DO TEMPO, TEMPO/TOM, PROJETO): celular
+paleta de cor, LINHA DA MÚSICA, TEMPO/TOM, PROJETO): celular
 412×915, 360×740, 915×412, 800×360, 740×360; iPad 820×1180,
 768×1024, 1180×820, 1024×768; computador 1366×768 e 1920×1080 —
 240 auditorias sem estouro horizontal. Extras: fonte Muito grande
@@ -423,3 +423,32 @@ valor anterior com aviso. Com o quadrado de BPM marcado, o valor
 digitado entra em tempo real; desmarcado, só prepara. O BPM original
 em Criar faixa já era campo e ganhou o mesmo teclado decimal.
 Selo: "Versão 2026.12.25 · digitar o BPM".
+
+## Linha da música editável com voz guia (2026-12-26)
+
+A aba **LINHA DO TEMPO** virou **LINHA DA MÚSICA** em tudo que a pessoa
+vê. Nela, o cartão **EDIÇÃO DAS FAIXAS** mostra cada faixa como um bloco
+numa pista: arrastar o bloco **movimenta** a faixa no tempo (com silêncio
+antes, se começar depois do zero), arrastar as bordas **corta** início/fim
+sem apagar o áudio (arrastar de volta expande), ⧉ **duplica** a faixa com
+o mesmo corte para posicionar em outro lugar, ↺ volta ao original e
+**DESFAZER** desfaz os últimos passos. A edição vale no play, no plano de
+repetições, no BPM/tom em tempo real e na exportação, e fica lembrada
+neste aparelho pelo nome do arquivo (reimportar o mesmo arquivo reaplica).
+
+A **VOZ GUIA** (interruptor na aba, começa desligada para não falar sem
+pedir; ao ligar, fala um exemplo) diz o nome da parte ao tocar nela e,
+com "anunciar durante a música", avisa ao entrar em cada parte. Ao ligar,
+ela vira uma **faixa do projeto**: canal VOZ GUIA no mixer (volume, mute,
+solo, cor) e pista própria na edição, com um bloco de anúncio por parte
+que dá para movimentar, editar o texto, duplicar e apagar/restaurar.
+Três vozes: **FEMININA** e **MASCULINA** usam as vozes em português do
+próprio aparelho (escolhidas pelo nome conhecido; se o aparelho só tem
+uma voz em português, a tela avisa que podem soar iguais) e **MINHA VOZ**
+grava a voz da pessoa por anúncio pelo microfone, guardada no aparelho
+(IndexedDB) para reabrir sem regravar. Na exportação, a voz gravada entra
+na mixagem; a voz sintetizada do aparelho não entra (avisado na tela).
+Mais vozes e importar voz ficam como recurso futuro do **MultiMusic Pro**
+(pago futuramente), apenas apresentados como "em breve no Pro", sem trava
+no que já é grátis. Selo: "Versão 2026.12.26 · linha da música editável
+com voz guia".

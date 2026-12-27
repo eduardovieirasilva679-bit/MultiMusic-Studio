@@ -21,6 +21,36 @@ import {
 } from "./lib/tempo";
 import { detectSections } from "./lib/sectionDetection";
 import {
+  pickPortugueseVoice,
+  sanitizeVoiceGuideSettings,
+  sectionAtPosition,
+  spokenSectionName,
+} from "./lib/voiceGuide";
+import type {
+  Announcement,
+  AnnouncementOverride,
+  CustomAnnouncement,
+  VoiceGuideSettings,
+} from "./lib/voiceGuide";
+import { pickVoiceByKind, resolveAnnouncements } from "./lib/voiceGuide";
+import type { VoiceKind } from "./lib/voiceGuide";
+import {
+  deleteRecording,
+  loadAllRecordings,
+  saveRecording,
+} from "./lib/recordingStore";
+import {
+  clipSpan,
+  defaultClipEdit,
+  isClipEdited,
+  mapClipSegments,
+  moveClip,
+  normalizeClipEdit,
+  trimClipEnd,
+  trimClipStart,
+} from "./lib/clipEdit";
+import type { ClipEdit } from "./lib/clipEdit";
+import {
   clampSemitones,
   transformChannelsAsync,
   transformWorkerSource,
@@ -121,7 +151,22 @@ type Track = {
   /** true enquanto o arquivo ainda está decodificando: o canal já está
    *  na mesa (nome/cor/fader), mas ainda não toca. */
   loading?: boolean;
+  /** Edição do bloco na linha da música (movimentar/cortar). */
+  offset?: number;
+  trimStart?: number;
+  trimEnd?: number;
 };
+
+/** Edição normalizada do bloco de uma faixa. */
+function clipOf(track: Track): ClipEdit {
+  return normalizeClipEdit(
+    { offset: track.offset, trimStart: track.trimStart, trimEnd: track.trimEnd },
+    track.duration
+  );
+}
+function clipEndOf(track: Track): number {
+  return clipSpan(clipOf(track)).end;
+}
 
 type Marker = { id: string; name: string; time: number };
 
@@ -209,6 +254,49 @@ const FONT_SIZE_KEY = "multimusic-font-size";
 const TRACK_COLORS_KEY = "multimusic-track-colors";
 const REPEAT_PLAN_KEY = "multimusic-repeat-plan";
 const SETLIST_KEY = "multimusic-setlist";
+const VOICE_GUIDE_KEY = "multimusic-voice-guide";
+const TRACK_EDITS_KEY = "multimusic-track-edits";
+
+function readTrackEdits(): Record<string, ClipEdit> {
+  try {
+    const raw = localStorage.getItem(TRACK_EDITS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, Partial<ClipEdit>>;
+    const out: Record<string, ClipEdit> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v === "object") {
+        out[k] = {
+          offset: typeof v.offset === "number" ? v.offset : 0,
+          trimStart: typeof v.trimStart === "number" ? v.trimStart : 0,
+          trimEnd: typeof v.trimEnd === "number" ? v.trimEnd : 0,
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveTrackEdit(sourceName: string, edit: ClipEdit, duration: number) {
+  try {
+    const all = readTrackEdits();
+    if (isClipEdited(edit, duration)) all[sourceName.toLowerCase()] = edit;
+    else delete all[sourceName.toLowerCase()];
+    localStorage.setItem(TRACK_EDITS_KEY, JSON.stringify(all));
+  } catch {
+    /* sem armazenamento: a edição vale só nesta sessão */
+  }
+}
+
+function readVoiceGuideSettings(): VoiceGuideSettings {
+  try {
+    const raw = localStorage.getItem(VOICE_GUIDE_KEY);
+    return sanitizeVoiceGuideSettings(raw ? JSON.parse(raw) : null);
+  } catch {
+    return sanitizeVoiceGuideSettings(null);
+  }
+}
 
 function readSetlist() {
   try {
@@ -981,6 +1069,77 @@ export default function App() {
   const [masterMeter, setMasterMeter] = useState(0);
   const [trackMeters, setTrackMeters] = useState<Record<string, number>>({});
   const [markers, setMarkers] = useState<Marker[]>([]);
+  // Voz guia das partes: começa desligada (sem surpresa sonora) e a
+  // escolha fica salva no aparelho.
+  const [voiceGuide, setVoiceGuide] = useState<VoiceGuideSettings>(() =>
+    readVoiceGuideSettings()
+  );
+  const voiceGuideRef = useRef(voiceGuide);
+  voiceGuideRef.current = voiceGuide;
+  const lastAnnouncedSectionId = useRef<string | null>(null);
+  // Blocos editáveis da faixa VOZ GUIA (edições valem nesta sessão).
+  const [announcementOverrides, setAnnouncementOverrides] = useState<
+    Record<string, AnnouncementOverride>
+  >({});
+  const [customAnnouncements, setCustomAnnouncements] = useState<
+    CustomAnnouncement[]
+  >([]);
+  const [selectedAnnouncementId, setSelectedAnnouncementId] = useState<
+    string | null
+  >(null);
+  const spokenAnnouncementIds = useRef<Set<string>>(new Set());
+  const prevAnnouncePosition = useRef<number | null>(null);
+  // Desfazer da edição de faixas (últimos passos).
+  const [editUndoStack, setEditUndoStack] = useState<Track[][]>([]);
+  const restartAfterEdit = useRef(false);
+  // Gravações da própria voz por anúncio (chave estável por parte/texto).
+  const [recordings, setRecordings] = useState<
+    Record<string, { url: string; buffer: AudioBuffer | null }>
+  >({});
+  const recordingsRef = useRef(recordings);
+  recordingsRef.current = recordings;
+  const [recordingForId, setRecordingForId] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const [deviceVoices, setDeviceVoices] = useState<SpeechSynthesisVoice[]>([]);
+  useEffect(() => {
+    if (!("speechSynthesis" in window)) return;
+    const update = () => setDeviceVoices(window.speechSynthesis.getVoices());
+    update();
+    window.speechSynthesis.addEventListener?.("voiceschanged", update);
+    return () =>
+      window.speechSynthesis.removeEventListener?.("voiceschanged", update);
+  }, []);
+  // Carrega as gravações guardadas no aparelho.
+  useEffect(() => {
+    let cancelled = false;
+    loadAllRecordings()
+      .then((map) => {
+        if (cancelled || map.size === 0) return;
+        setRecordings((old) => {
+          const next = { ...old };
+          map.forEach((blob, key) => {
+            if (!next[key]) {
+              next[key] = { url: URL.createObjectURL(blob), buffer: null };
+            }
+          });
+          return next;
+        });
+      })
+      .catch(() => {
+        /* sem IndexedDB: gravações valem só na sessão, avisado ao gravar */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const voiceUnavailableWarned = useRef(false);
+  useEffect(() => {
+    try {
+      localStorage.setItem(VOICE_GUIDE_KEY, JSON.stringify(voiceGuide));
+    } catch {
+      /* armazenamento indisponível: vale só nesta sessão */
+    }
+  }, [voiceGuide]);
   const [status, setStatus] = useState<Status>(null);
   // Avisos de sucesso/info somem sozinhos para não cobrir os faders;
   // erro fica até a pessoa fechar, para não perder a informação.
@@ -1249,7 +1408,18 @@ export default function App() {
       {
         tracks: Record<
           string,
-          Pick<Track, "volume" | "pan" | "mute" | "solo" | "repeat" | "color">
+          Pick<
+          Track,
+          | "volume"
+          | "pan"
+          | "mute"
+          | "solo"
+          | "repeat"
+          | "color"
+          | "offset"
+          | "trimStart"
+          | "trimEnd"
+        >
         >;
         markers: Marker[];
       }
@@ -1274,7 +1444,7 @@ export default function App() {
   const tapTimes = useRef<number[]>([]);
 
   const duration = useMemo(
-    () => (tracks.length ? Math.max(...tracks.map((t) => t.duration)) : 0),
+    () => (tracks.length ? Math.max(...tracks.map((t) => clipEndOf(t))) : 0),
     [tracks]
   );
   const sortedMarkers = useMemo(
@@ -1748,6 +1918,246 @@ export default function App() {
   const showStatus = (kind: StatusKind, text: string) =>
     setStatus({ kind, text });
 
+  // Voz guia com 3 opções: feminina/masculina são vozes em português do
+  // próprio aparelho (speechSynthesis, nada é baixado); "minha voz" toca
+  // a gravação da pessoa para aquele anúncio.
+  const recordingKeyFor = (ann: Announcement): string => {
+    if (ann.markerId) {
+      const marker = markersRef.current.find((m) => m.id === ann.markerId);
+      return `parte:${(marker?.name ?? ann.text).toLowerCase()}`;
+    }
+    return `copia:${ann.text.toLowerCase()}@${Math.round(ann.time)}`;
+  };
+
+  const decodeRecording = async (
+    key: string
+  ): Promise<AudioBuffer | null> => {
+    const entry = recordingsRef.current[key];
+    if (!entry) return null;
+    if (entry.buffer) return entry.buffer;
+    try {
+      const context = getAudioContext();
+      const response = await fetch(entry.url);
+      const buffer = await context.decodeAudioData(
+        await response.arrayBuffer()
+      );
+      setRecordings((old) =>
+        old[key] ? { ...old, [key]: { ...old[key], buffer } } : old
+      );
+      return buffer;
+    } catch {
+      return null;
+    }
+  };
+
+  const playRecording = async (key: string, volume: number) => {
+    const buffer = await decodeRecording(key);
+    if (!buffer) return false;
+    const context = getAudioContext();
+    await context.resume().catch(() => undefined);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    const gain = context.createGain();
+    gain.gain.value = volume;
+    source.connect(gain);
+    gain.connect(masterGainRef.current ?? context.destination);
+    source.start();
+    return true;
+  };
+
+  const speakGuide = (
+    text: string,
+    force = false,
+    opts?: { kind?: VoiceKind; announcement?: Announcement }
+  ) => {
+    const spoken = spokenSectionName(text);
+    if (!spoken) return;
+    const settings = voiceGuideRef.current;
+    if (!force) {
+      const trackSolo = tracksRefEarly.current.some((t) => t.solo && !t.mute);
+      if (settings.mute || (trackSolo && !settings.solo)) return;
+    }
+    const kind = opts?.kind ?? settings.voiceKind;
+    if (kind === "minha" && opts?.announcement) {
+      const key = recordingKeyFor(opts.announcement);
+      if (recordingsRef.current[key]) {
+        void playRecording(key, settings.volume);
+        return;
+      }
+      if (!voiceUnavailableWarned.current) {
+        voiceUnavailableWarned.current = true;
+        showStatus(
+          "info",
+          "Este anúncio ainda não tem a sua voz gravada; por enquanto falo com a voz do aparelho. Toque no bloco do anúncio para gravar."
+        );
+      }
+      // Sem gravação: cai para a voz feminina do aparelho, avisado acima.
+    }
+    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
+      if (!voiceUnavailableWarned.current) {
+        voiceUnavailableWarned.current = true;
+        showStatus(
+          "info",
+          "Este aparelho/navegador não tem voz para a voz guia. O resto do programa funciona normalmente."
+        );
+      }
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(spoken);
+    utterance.lang = "pt-BR";
+    const deviceKind = kind === "masculina" ? "masculina" : "feminina";
+    const choice = pickVoiceByKind(
+      window.speechSynthesis.getVoices(),
+      deviceKind
+    );
+    const voice = choice.voice ?? pickPortugueseVoice(window.speechSynthesis.getVoices());
+    if (voice) utterance.voice = voice as SpeechSynthesisVoice;
+    utterance.rate = 1;
+    utterance.volume = settings.volume;
+    // Cancela a fala anterior para nunca enfileirar anúncios atrasados.
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const speakSectionIfGuideOn = (name: string, markerId?: string) => {
+    if (!voiceGuideRef.current.enabled) return;
+    const ann = markerId
+      ? announcementsRef.current.find((a) => a.markerId === markerId)
+      : undefined;
+    if (ann?.deleted) return;
+    speakGuide(ann?.text ?? name, false, { announcement: ann });
+  };
+
+  /* Gravar a própria voz para um anúncio (microfone só ao gravar). */
+  const startRecording = async (ann: Announcement) => {
+    if (recordingForId) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      showStatus(
+        "error",
+        "Este aparelho/navegador não permite gravar pelo microfone aqui. Use a voz feminina ou masculina do aparelho."
+      );
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      showStatus(
+        "error",
+        "Microfone não liberado. Permita o microfone para gravar a sua voz, ou use a voz feminina/masculina do aparelho."
+      );
+      return;
+    }
+    const chunks: Blob[] = [];
+    const recorder = new MediaRecorder(stream);
+    mediaRecorderRef.current = recorder;
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      setRecordingForId(null);
+      const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+      if (blob.size === 0) {
+        showStatus("error", "A gravação ficou vazia; tente de novo.");
+        return;
+      }
+      const key = recordingKeyFor(ann);
+      setRecordings((old) => {
+        if (old[key]) URL.revokeObjectURL(old[key].url);
+        return { ...old, [key]: { url: URL.createObjectURL(blob), buffer: null } };
+      });
+      saveRecording(key, blob)
+        .then(() =>
+          showStatus(
+            "success",
+            `Sua voz para “${ann.text}” gravada e guardada neste aparelho.`
+          )
+        )
+        .catch(() =>
+          showStatus(
+            "info",
+            `Sua voz para “${ann.text}” gravada nesta sessão; este aparelho não deixou guardar, então ao reabrir precisa regravar.`
+          )
+        );
+    };
+    recorder.start();
+    setRecordingForId(ann.id);
+    showStatus("info", `Gravando… fale “${ann.text}” e toque em PARAR.`);
+  };
+
+  const stopRecording = () => {
+    mediaRecorderRef.current?.stop();
+  };
+
+  const eraseRecording = (ann: Announcement) => {
+    const key = recordingKeyFor(ann);
+    setRecordings((old) => {
+      if (old[key]) URL.revokeObjectURL(old[key].url);
+      const next = { ...old };
+      delete next[key];
+      return next;
+    });
+    void deleteRecording(key).catch(() => undefined);
+    showStatus("info", `Gravação de “${ann.text}” apagada.`);
+  };
+
+  const toggleVoiceGuide = (enabled: boolean) => {
+    setVoiceGuide((old) => ({ ...old, enabled }));
+    lastAnnouncedSectionId.current = null;
+    if (enabled) {
+      // Exemplo na hora, para a pessoa confirmar que a voz funciona.
+      speakGuide("Voz guia ligada. Exemplo: refrão.", true);
+    } else if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  };
+
+  // Anúncios resolvidos da faixa VOZ GUIA (partes + edições + cópias).
+  const announcements = useMemo(
+    () =>
+      resolveAnnouncements(
+        sortedMarkers,
+        announcementOverrides,
+        customAnnouncements
+      ),
+    [sortedMarkers, announcementOverrides, customAnnouncements]
+  );
+  const announcementsRef = useRef<Announcement[]>([]);
+  announcementsRef.current = announcements;
+
+  // Anúncio durante a reprodução (opção separada, desligada por padrão):
+  // fala ao cruzar o bloco do anúncio na linha da música. Voltar a
+  // posição (seek ou volta de repetição) rearma os anúncios à frente,
+  // como uma faixa guia de verdade tocando de novo na passagem.
+  useEffect(() => {
+    if (!playing) {
+      prevAnnouncePosition.current = null;
+      return;
+    }
+    if (!voiceGuide.enabled || !voiceGuide.announceDuringPlayback) return;
+    const prev = prevAnnouncePosition.current ?? position - 0.35;
+    if (position < prev - 0.5) {
+      for (const id of Array.from(spokenAnnouncementIds.current)) {
+        const ann = announcementsRef.current.find((a) => a.id === id);
+        if (ann && ann.time > position) spokenAnnouncementIds.current.delete(id);
+      }
+    } else {
+      for (const ann of announcementsRef.current) {
+        if (ann.deleted) continue;
+        if (
+          ann.time > prev &&
+          ann.time <= position &&
+          !spokenAnnouncementIds.current.has(ann.id)
+        ) {
+          spokenAnnouncementIds.current.add(ann.id);
+          speakGuide(ann.text, false, { announcement: ann });
+        }
+      }
+    }
+    prevAnnouncePosition.current = position;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, position, voiceGuide]);
   const repeatConfigKey = () =>
     JSON.stringify({
       e: repeatEnabled,
@@ -1928,7 +2338,9 @@ export default function App() {
   useEffect(() => {
     const context = audioContext.current;
     if (!context) return;
-    const hasSolo = tracks.some((t) => t.solo && !t.mute);
+    const hasSolo =
+      tracks.some((t) => t.solo && !t.mute) ||
+      (voiceGuide.enabled && voiceGuide.solo && !voiceGuide.mute);
     tracks.forEach((track) => {
       const current = nodes.current.get(track.id);
       if (!current) return;
@@ -1940,7 +2352,7 @@ export default function App() {
       );
       current.pan.pan.setTargetAtTime(track.pan, context.currentTime, 0.02);
     });
-  }, [tracks]);
+  }, [tracks, voiceGuide]);
 
   const scheduleClick = (
     context: AudioContext,
@@ -2454,6 +2866,123 @@ export default function App() {
     setTracks((old) => old.map((t) => (t.id === id ? { ...t, ...changes } : t)));
   };
 
+  /* ---------- Edição de faixas na linha da música ---------- */
+
+  const pushEditUndo = () => {
+    // Captura agora: dentro do updater o ref já apontaria para o estado novo.
+    const snapshot = tracksRefEarly.current;
+    setEditUndoStack((old) => [...old.slice(-19), snapshot]);
+  };
+
+  const commitClipEdit = (track: Track) => {
+    saveTrackEdit(track.sourceName, clipOf(track), track.duration);
+    if (playingRef.current) {
+      restartAfterEdit.current = true;
+      // Força o efeito de reinício mesmo sem nova mudança de estado.
+      setTracks((old) => old.slice());
+    }
+  };
+
+  const applyClipEdit = (track: Track, edit: ClipEdit) => {
+    updateTrack(track.id, {
+      offset: edit.offset,
+      trimStart: edit.trimStart,
+      trimEnd: edit.trimEnd,
+    });
+  };
+
+  /**
+   * Arrasto de bloco/borda/anúncio com toque ou mouse: captura o ponteiro,
+   * converte pixels em segundos pela largura da pista e chama onDelta com
+   * o deslocamento total desde o início do arrasto.
+   */
+  const startLaneDrag = (
+    e: React.PointerEvent,
+    onDelta: (deltaSeconds: number) => void,
+    onDone: () => void
+  ) => {
+    const lane = (e.currentTarget as HTMLElement).closest(".edit-lane");
+    if (!lane || duration <= 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const laneWidth = lane.getBoundingClientRect().width;
+    const startX = e.clientX;
+    const move = (ev: PointerEvent) => {
+      onDelta(((ev.clientX - startX) / laneWidth) * duration);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      onDone();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const duplicateTrack = (track: Track) => {
+    if (tracksRefEarly.current.length >= MAX_TRACKS) {
+      showStatus(
+        "error",
+        `A mesa já tem ${MAX_TRACKS} faixas, o máximo. Remova uma para duplicar.`
+      );
+      return;
+    }
+    pushEditUndo();
+    const used = new Set(
+      tracksRefEarly.current.map((t) => t.name.toLowerCase())
+    );
+    let name = `${track.name} cópia`;
+    let suffix = 2;
+    while (used.has(name.toLowerCase())) {
+      name = `${track.name} cópia ${suffix}`;
+      suffix += 1;
+    }
+    const copy: Track = { ...track, id: newId(), name, solo: false };
+    const buffer = buffers.current.get(track.id);
+    if (buffer) buffers.current.set(copy.id, buffer);
+    setTracks((old) => {
+      const index = old.findIndex((t) => t.id === track.id);
+      const next = [...old];
+      next.splice(index + 1, 0, copy);
+      return next;
+    });
+    if (playingRef.current) restartAfterEdit.current = true;
+    showStatus(
+      "success",
+      `Faixa “${name}” duplicada com o mesmo corte; arraste o bloco dela na linha da música para outra posição.`
+    );
+  };
+
+  const resetClip = (track: Track) => {
+    pushEditUndo();
+    const edit = defaultClipEdit(track.duration);
+    applyClipEdit(track, edit);
+    saveTrackEdit(track.sourceName, edit, track.duration);
+    if (playingRef.current) restartAfterEdit.current = true;
+    showStatus("info", `Bloco de “${track.name}” voltou ao original.`);
+  };
+
+  const undoEdit = () => {
+    const previous = editUndoStack[editUndoStack.length - 1];
+    if (!previous) return;
+    setEditUndoStack((old) => old.slice(0, -1));
+    const keepIds = new Set(previous.map((t) => t.id));
+    for (const id of Array.from(buffers.current.keys())) {
+      if (!keepIds.has(id)) buffers.current.delete(id);
+    }
+    for (const id of Array.from(stretchedBuffers.current.keys())) {
+      if (!keepIds.has(id)) stretchedBuffers.current.delete(id);
+    }
+    previous.forEach((t) =>
+      saveTrackEdit(t.sourceName, clipOf(t), t.duration)
+    );
+    setTracks(previous);
+    if (playingRef.current) restartAfterEdit.current = true;
+    showStatus("info", "Edição desfeita.");
+  };
+
   /** Motivo de recusa de um arquivo: específico quando o parser WAV
    *  sabe o que houve (truncado, sem áudio), genérico nos demais. */
   const decodeProblemMessage = (file: File, error: unknown): string => {
@@ -2820,12 +3349,19 @@ export default function App() {
             old.map((t) => {
               if (t.id !== placeholder.id) return t;
               // Preserva o que a pessoa já mexeu no canal carregando.
+              const savedEdit = normalizeClipEdit(
+                readTrackEdits()[t.sourceName.toLowerCase()],
+                entry.duration
+              );
               readyTrack = {
                 ...t,
                 duration: entry.duration,
                 peaks: entry.peaks,
                 memoryBytes: entry.memoryBytes,
                 loading: false,
+                offset: savedEdit.offset,
+                trimStart: savedEdit.trimStart,
+                trimEnd: savedEdit.trimEnd,
               };
               return readyTrack;
             })
@@ -2919,7 +3455,7 @@ export default function App() {
     const remaining = tracks.filter((t) => t.id !== track.id);
     setTracks(remaining);
     const newLongest = remaining.length
-      ? Math.max(...remaining.map((t) => t.duration))
+      ? Math.max(...remaining.map((t) => clipEndOf(t)))
       : 0;
     if (position > newLongest) setPosition(newLongest);
     if (remaining.length === 0) {
@@ -2940,7 +3476,18 @@ export default function App() {
     if (!id) return;
     const settings: Record<
       string,
-      Pick<Track, "volume" | "pan" | "mute" | "solo" | "repeat" | "color">
+      Pick<
+          Track,
+          | "volume"
+          | "pan"
+          | "mute"
+          | "solo"
+          | "repeat"
+          | "color"
+          | "offset"
+          | "trimStart"
+          | "trimEnd"
+        >
     > = {};
     tracksRef.current.forEach((t) => {
       settings[t.sourceName.toLowerCase()] = {
@@ -2950,6 +3497,9 @@ export default function App() {
         solo: t.solo,
         repeat: t.repeat,
         color: t.color,
+        offset: t.offset,
+        trimStart: t.trimStart,
+        trimEnd: t.trimEnd,
       };
     });
     songSettings.current.set(id, { tracks: settings, markers: markersRef.current });
@@ -2988,6 +3538,12 @@ export default function App() {
           cached?.get(baseName.toLowerCase()) ??
           (await decodeAudioFile(context, file));
         const preset = saved?.tracks[baseName.toLowerCase()];
+        const savedEdit = normalizeClipEdit(
+          preset?.trimEnd !== undefined
+            ? preset
+            : readTrackEdits()[baseName.toLowerCase()],
+          entry.duration
+        );
         const track: Track = {
           id: newId(),
           file,
@@ -3005,6 +3561,9 @@ export default function App() {
           duration: entry.duration,
           peaks: entry.peaks,
           memoryBytes: entry.memoryBytes,
+          offset: savedEdit.offset,
+          trimStart: savedEdit.trimStart,
+          trimEnd: savedEdit.trimEnd,
         };
         return { track, buffer: entry.buffer };
       }
@@ -3370,7 +3929,7 @@ export default function App() {
     const musical = exportMusicalDuration();
     if (musical === null) {
       throw new Error(
-        "O plano de repetições está em infinito: para exportar, troque o último bloco para uma quantidade finita (1x a 10x) na aba LINHA DO TEMPO."
+        "O plano de repetições está em infinito: para exportar, troque o último bloco para uma quantidade finita (1x a 10x) na aba LINHA DA MÚSICA."
       );
     }
     if (needsTransform && !isTransformQualityReady()) {
@@ -3453,11 +4012,13 @@ export default function App() {
         planGain.connect(gain);
         gain.connect(pan);
         pan.connect(master);
+        const clip = clipOf(track);
+        const clipEnd = clipSpan(clip).end;
         const executed = program?.executedBlocks ?? [];
         const appliesBlocks = executed.map(
           (block) =>
             (!repeatSelectedOnly || track.repeat) &&
-            block.region.end <= track.duration
+            block.region.end <= clipEnd
         );
         if (plan && program) {
           plan.applies[track.id] = appliesBlocks;
@@ -3497,30 +4058,64 @@ export default function App() {
           return source;
         };
         if (!program) {
-          makeSource().start(0, 0, track.duration / rate);
+          // Bloco editado: começa no offset, do corte inicial ao final.
+          makeSource().start(
+            clip.offset / rate,
+            clip.trimStart / rate,
+            (clip.trimEnd - clip.trimStart) / rate
+          );
         } else {
           const trackProgram = buildRepeatProgram(
             0,
-            track.duration,
+            clipEnd,
             executed.filter((_, i) => appliesBlocks[i]),
             "continue"
           );
-          trackProgram.segments.forEach((seg) => {
-            if (seg.infinite || seg.elapsedStart >= musical) return;
-            const cappedEnd = Math.min(seg.elapsedEnd, musical);
-            const musicalEnd = Math.min(
-              seg.musicalStart + (cappedEnd - seg.elapsedStart),
-              track.duration
-            );
-            if (musicalEnd <= seg.musicalStart) return;
+          const timelineSegs = trackProgram.segments
+            .filter((seg) => !seg.infinite && seg.elapsedStart < musical)
+            .map((seg) => {
+              const cappedEnd = Math.min(seg.elapsedEnd, musical);
+              return {
+                elapsedStart: seg.elapsedStart,
+                musicalStart: seg.musicalStart,
+                musicalEnd: Math.min(
+                  seg.musicalStart + (cappedEnd - seg.elapsedStart),
+                  clipEnd
+                ),
+              };
+            })
+            .filter((seg) => seg.musicalEnd > seg.musicalStart);
+          mapClipSegments(timelineSegs, clip).forEach((seg) => {
             makeSource().start(
               seg.elapsedStart / rate,
               seg.musicalStart / rate,
-              (musicalEnd - seg.musicalStart) / rate
+              (seg.musicalEnd - seg.musicalStart) / rate
             );
           });
         }
       });
+    // Voz guia gravada pela pessoa entra na mixagem exportada; a voz
+    // sintetizada do aparelho não pode ser gravada no arquivo.
+    if (
+      onlyTrackId === null &&
+      voiceGuide.enabled &&
+      voiceGuide.announceDuringPlayback &&
+      voiceGuide.voiceKind === "minha" &&
+      !voiceGuide.mute
+    ) {
+      for (const ann of announcementsRef.current) {
+        if (ann.deleted) continue;
+        const buffer = await decodeRecording(recordingKeyFor(ann));
+        if (!buffer) continue;
+        const source = offline.createBufferSource();
+        source.buffer = buffer;
+        const gain = offline.createGain();
+        gain.gain.value = voiceGuide.volume;
+        source.connect(gain);
+        gain.connect(master);
+        source.start(ann.time / rate);
+      }
+    }
     onProgress("Renderizando a mixagem…");
     return offline.startRendering();
   };
@@ -3763,7 +4358,9 @@ export default function App() {
     stopSources();
     pruneRealtimeNodes();
     const rate = playbackRate;
-    const hasSolo = tracks.some((t) => t.solo && !t.mute);
+    const hasSolo =
+      tracks.some((t) => t.solo && !t.mute) ||
+      (voiceGuide.enabled && voiceGuide.solo && !voiceGuide.mute);
     const ctxStart = context.currentTime + (useRealtime ? 0.03 : 0.05);
     if (useRealtime) {
       setStretching(null);
@@ -3800,11 +4397,13 @@ export default function App() {
       // A faixa repete um bloco se o RPT permite e ela alcança o fim
       // da área; quem não repete toca a música normalmente, sem o
       // plano calar a faixa naquele bloco.
+      const clip = clipOf(track);
+      const clipEnd = clipSpan(clip).end;
       const executed = program?.executedBlocks ?? [];
       const appliesBlocks = executed.map(
         (block) =>
           (!repeatSelectedOnly || track.repeat) &&
-          block.region.end <= track.duration
+          block.region.end <= clipEnd
       );
       if (plan && program) {
         plan.applies[track.id] = appliesBlocks;
@@ -3816,7 +4415,7 @@ export default function App() {
       }
 
       const sources: AudioBufferSourceNode[] = [];
-      if (startAt < track.duration) {
+      if (startAt < clipEnd) {
         // Trechos musicais desta faixa (com ou sem plano de
         // repetições): os mesmos alimentam o buffer calculado e o
         // motor em tempo real, então repetir/seek/fim não mudam.
@@ -3827,7 +4426,7 @@ export default function App() {
             {
               elapsedStart: 0,
               musicalStart: startAt,
-              musicalEnd: Math.min(track.duration, startAt + wall),
+              musicalEnd: Math.min(clipEnd, startAt + wall),
             },
           ];
         } else {
@@ -3835,7 +4434,7 @@ export default function App() {
           // o fim "parar" é imposto pelo teto do relógio da programação.
           const trackProgram = buildRepeatProgram(
             startAt,
-            track.duration,
+            clipEnd,
             executed.filter((_, i) => appliesBlocks[i]),
             "continue"
           );
@@ -3847,7 +4446,7 @@ export default function App() {
               ? seg.musicalEnd
               : Math.min(
                   seg.musicalStart + (cappedElapsedEnd - seg.elapsedStart),
-                  track.duration
+                  clipEnd
                 );
             if (!seg.infinite && musicalEnd <= seg.musicalStart) return;
             const prev = audioSegs[audioSegs.length - 1];
@@ -3873,6 +4472,9 @@ export default function App() {
             }
           });
         }
+        // Bloco editado: trechos da linha da música viram trechos do
+        // arquivo (offset/corte), para os dois motores tocarem igual.
+        audioSegs = mapClipSegments(audioSegs, clip);
         if (useRealtime) {
           // Motor em tempo real: lê os dados originais da faixa e
           // aplica andamento/tom em fluxo, com os mesmos trechos.
@@ -3978,6 +4580,20 @@ export default function App() {
   // atual com a nova configuração (fontes já criadas não mudam sozinhas).
   const playAudioRef = useRef(playAudio);
   playAudioRef.current = playAudio;
+
+  // Edição de bloco durante o play: reinicia da posição atual já com o
+  // bloco novo (as fontes antigas não mudam sozinhas).
+  useEffect(() => {
+    if (!restartAfterEdit.current) return;
+    restartAfterEdit.current = false;
+    if (playingRef.current) {
+      void playAudioRef.current(
+        currentVisualPosition(),
+        "Edição aplicada; tocando da mesma posição."
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracks]);
 
   // Música da setlist recém-carregada: toca assim que as faixas dela
   // entram no estado (play com o estado já atualizado).
@@ -4720,6 +5336,11 @@ export default function App() {
       showStatus("info", "Você foi até o final da música.");
       return;
     }
+    const section = sectionAtPosition(sortedMarkers, value);
+    if (section) {
+      lastAnnouncedSectionId.current = section.id;
+      speakSectionIfGuideOn(section.name, section.id);
+    }
     if (playing) {
       void playAudio(value, `Posição alterada para ${formatTime(value)}.`);
     } else {
@@ -4984,11 +5605,26 @@ export default function App() {
     ? Math.round(originalMemory + originalMemory / playbackRate)
     : originalMemory;
   const overallPeaks =
-    tracks.length === 0
+    tracks.length === 0 || duration <= 0
       ? Array.from({ length: 64 }, () => 0)
-      : Array.from({ length: 64 }, (_, i) =>
-          Math.max(...tracks.map((t) => t.peaks[i] ?? 0))
-        );
+      : Array.from({ length: 64 }, (_, i) => {
+          const time = ((i + 0.5) / 64) * duration;
+          return Math.max(
+            0,
+            ...tracks.map((t) => {
+              const clip = clipOf(t);
+              const span = clipSpan(clip);
+              if (time < span.start || time > span.end || t.duration <= 0)
+                return 0;
+              const bufferTime = clip.trimStart + (time - clip.offset);
+              const idx = Math.min(
+                t.peaks.length - 1,
+                Math.floor((bufferTime / t.duration) * t.peaks.length)
+              );
+              return t.peaks[idx] ?? 0;
+            })
+          );
+        });
   const repeatRegions = repeatEnabled
     ? orderedBlocks.map((b) => ({ start: b.region.start, end: b.region.end }))
     : [];
@@ -5024,7 +5660,7 @@ export default function App() {
 
   const tabs: { id: TabId; label: string }[] = [
     { id: "mixer", label: "MIXER" },
-    { id: "linha-do-tempo", label: "LINHA DO TEMPO" },
+    { id: "linha-do-tempo", label: "LINHA DA MÚSICA" },
     { id: "tempo", label: "TEMPO/TOM" },
     { id: "projeto", label: "PROJETO" },
   ];
@@ -6346,6 +6982,8 @@ export default function App() {
                 <li><strong>Projeto completo salvo</strong><span>Faixas, mixagem e marcadores juntos.</span></li>
                 <li><strong>Apresentação ao vivo</strong><span>Lista de músicas e cenas para o palco.</span></li>
                 <li><strong>Exportar mixagem</strong><span>Gerar o áudio final do projeto.</span></li>
+                <li><strong>Mais vozes da voz guia</strong><span>Além da feminina, masculina e da sua voz gravada da versão atual. Em breve no Pro.</span></li>
+                <li><strong>Importar voz</strong><span>Trazer uma voz de fora para a voz guia do aplicativo. Em breve no Pro.</span></li>
               </ul>
               <button className="btn btn-ghost btn-large btn-block" disabled aria-disabled="true">
                 PRO EM DESENVOLVIMENTO
@@ -6455,7 +7093,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.25 · digitar o BPM
+                Versão 2026.12.26 · linha da música editável com voz guia
               </p>
             </div>
           </div>
@@ -6748,6 +7386,89 @@ export default function App() {
                     </article>
                   );
                 })}
+                {voiceGuide.enabled && (
+                  <article
+                    className="channel-strip channel-voice-guide"
+                    aria-label="Canal da voz guia"
+                    style={{ "--track-color": voiceGuide.color } as CSSProperties}
+                  >
+                    <div
+                      className="scribble"
+                      style={{
+                        background: `linear-gradient(180deg, ${voiceGuide.color}, ${voiceGuide.color}dd)`,
+                      }}
+                    >
+                      <span className="channel-number">🔊</span>
+                      <span className="scribble-name scribble-static">
+                        VOZ GUIA
+                      </span>
+                      <button
+                        type="button"
+                        className="channel-color-btn"
+                        onClick={() => {
+                          const idx = CHANNEL_COLORS.indexOf(voiceGuide.color);
+                          const next =
+                            CHANNEL_COLORS[(idx + 1) % CHANNEL_COLORS.length];
+                          setVoiceGuide((old) => ({ ...old, color: next }));
+                        }}
+                        aria-label="Trocar a cor da faixa voz guia"
+                        title="Cor da voz guia"
+                      >
+                        <span
+                          className="channel-color-dot"
+                          style={{ background: voiceGuide.color }}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
+                    <div className="channel-meta">voz do aparelho</div>
+                    <div className="master-spacer" aria-hidden="true" />
+                    <div className="channel-buttons">
+                      <button
+                        className={`toggle-btn toggle-mute${voiceGuide.mute ? " toggle-on" : ""}`}
+                        aria-pressed={voiceGuide.mute}
+                        aria-label="Mudo da voz guia"
+                        onClick={() =>
+                          setVoiceGuide((old) => ({ ...old, mute: !old.mute }))
+                        }
+                      >
+                        MUTE
+                      </button>
+                      <button
+                        className={`toggle-btn toggle-solo${voiceGuide.solo ? " toggle-on" : ""}`}
+                        aria-pressed={voiceGuide.solo}
+                        aria-label="Solo da voz guia"
+                        onClick={() =>
+                          setVoiceGuide((old) => ({ ...old, solo: !old.solo }))
+                        }
+                      >
+                        SOLO
+                      </button>
+                      <button
+                        className="toggle-btn toggle-repeat"
+                        aria-label="Ouvir exemplo da voz guia"
+                        title="Ouvir exemplo"
+                        onClick={() => speakGuide("Refrão.", true)}
+                      >
+                        ▶ VOZ
+                      </button>
+                    </div>
+                    <div className="channel-fader-row">
+                      <LedMeter value={0} label="Nível da voz guia" />
+                      <VerticalFader
+                        value={voiceGuide.volume}
+                        onChange={(volume) =>
+                          setVoiceGuide((old) => ({ ...old, volume }))
+                        }
+                        label="Volume da voz guia"
+                      />
+                    </div>
+                    <div className="channel-value">
+                      {Math.round(voiceGuide.volume * 100)}% ·{" "}
+                      {formatDb(voiceGuide.volume)}
+                    </div>
+                  </article>
+                )}
 
                 {masterStrip}
               </div>
@@ -6834,7 +7555,7 @@ export default function App() {
           >
             <div className="card timeline-card">
               <div className="card-head">
-                <h2>LINHA DO TEMPO</h2>
+                <h2>LINHA DA MÚSICA</h2>
                 <strong className="accent-text">
                   {formatTime(displayPosition)} / {formatTime(duration)}
                 </strong>
@@ -6883,6 +7604,117 @@ export default function App() {
                   : ""}
                 {currentPassLabel ? ` ${currentPassLabel}.` : ""}
               </small>
+              <div className="voice-guide-box">
+                <label className="switch-label" htmlFor="voice-guide">
+                  <input
+                    id="voice-guide"
+                    type="checkbox"
+                    checked={voiceGuide.enabled}
+                    onChange={(e) => toggleVoiceGuide(e.target.checked)}
+                    aria-describedby="voice-guide-hint"
+                  />
+                  🔊 VOZ GUIA {voiceGuide.enabled ? "LIGADA" : "DESLIGADA"}
+                </label>
+                <label
+                  className="switch-label voice-guide-sub"
+                  htmlFor="voice-guide-announce"
+                >
+                  <input
+                    id="voice-guide-announce"
+                    type="checkbox"
+                    checked={voiceGuide.announceDuringPlayback}
+                    disabled={!voiceGuide.enabled}
+                    onChange={(e) => {
+                      lastAnnouncedSectionId.current = null;
+                      setVoiceGuide((old) => ({
+                        ...old,
+                        announceDuringPlayback: e.target.checked,
+                      }));
+                    }}
+                  />
+                  Anunciar durante a música
+                </label>
+                {voiceGuide.enabled && (
+                  <>
+                    <div
+                      className="voice-kind-row"
+                      role="radiogroup"
+                      aria-label="Tipo de voz da voz guia"
+                    >
+                      {(
+                        [
+                          ["feminina", "♀ FEMININA"],
+                          ["masculina", "♂ MASCULINA"],
+                          ["minha", "🎙 MINHA VOZ"],
+                        ] as [VoiceKind, string][]
+                      ).map(([kind, label]) => (
+                        <button
+                          key={kind}
+                          type="button"
+                          role="radio"
+                          aria-checked={voiceGuide.voiceKind === kind}
+                          className={`btn btn-ghost btn-small voice-kind-btn${voiceGuide.voiceKind === kind ? " voice-kind-selected" : ""}`}
+                          onClick={() => {
+                            setVoiceGuide((old) => ({
+                              ...old,
+                              voiceKind: kind,
+                            }));
+                            voiceUnavailableWarned.current = false;
+                            if (kind === "minha") {
+                              showStatus(
+                                "info",
+                                "Toque num bloco de anúncio na edição abaixo e grave a sua voz para cada parte."
+                              );
+                            } else {
+                              speakGuide(
+                                kind === "feminina"
+                                  ? "Voz feminina. Exemplo: refrão."
+                                  : "Voz masculina. Exemplo: refrão.",
+                                true,
+                                { kind }
+                              );
+                            }
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {(() => {
+                      const choice = pickVoiceByKind(deviceVoices, "feminina");
+                      if (choice.portugueseCount === 0) {
+                        return (
+                          <small className="muted">
+                            Este aparelho não mostrou voz em português; a voz
+                            guia pode falar com a voz padrão ou não falar.
+                            Grave a sua voz em MINHA VOZ se preferir.
+                          </small>
+                        );
+                      }
+                      if (!choice.distinguishable) {
+                        return (
+                          <small className="muted">
+                            Seu aparelho tem uma voz em português
+                            {choice.voice ? ` (${choice.voice.name})` : ""}:
+                            feminina e masculina podem soar iguais aqui.
+                          </small>
+                        );
+                      }
+                      return null;
+                    })()}
+                    <small className="muted">
+                      No MultiMusic Pro (em breve, pago): mais vozes e
+                      importar voz para o aplicativo.
+                    </small>
+                  </>
+                )}
+                <small className="muted" id="voice-guide-hint">
+                  Com a voz guia ligada, tocar numa parte (verso, refrão,
+                  ponte…) faz a voz do aparelho dizer o nome dela. Com
+                  “anunciar durante a música”, ela avisa ao entrar em cada
+                  parte nova, sem repetir nas voltas de repetição.
+                </small>
+              </div>
               <button
                 className="btn btn-primary btn-block"
                 disabled={tracks.length === 0 || detectingSections}
@@ -6934,10 +7766,30 @@ export default function App() {
                       />
                       <button
                         className="btn btn-primary btn-small"
-                        onClick={() => void playAudio(marker.time)}
+                        onClick={() => {
+                          speakSectionIfGuideOn(marker.name, marker.id);
+                          void playAudio(marker.time);
+                        }}
                         aria-label={`Tocar a partir do marcador ${marker.name} em ${formatTime(marker.time)}`}
                       >
                         ▶ {formatTime(marker.time)}
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-small"
+                        onClick={() => {
+                          if (!voiceGuide.enabled) {
+                            showStatus(
+                              "info",
+                              "Ligue a VOZ GUIA acima para ouvir o nome das partes."
+                            );
+                            return;
+                          }
+                          speakGuide(marker.name);
+                        }}
+                        aria-label={`Ouvir o nome da parte ${marker.name}`}
+                        title="Ouvir o nome da parte"
+                      >
+                        🔊
                       </button>
                       <button
                         className="btn btn-danger btn-small"
@@ -6951,6 +7803,463 @@ export default function App() {
                       </button>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            <div className="card edit-card">
+              <div className="card-head">
+                <h2>EDIÇÃO DAS FAIXAS</h2>
+                <button
+                  className="btn btn-ghost btn-small"
+                  disabled={editUndoStack.length === 0}
+                  onClick={undoEdit}
+                >
+                  ↩ DESFAZER
+                </button>
+              </div>
+              <p className="muted">
+                Arraste o bloco para movimentar a faixa, arraste as bordas
+                para cortar o início/fim (o áudio não é apagado: arraste de
+                volta para expandir) e use ⧉ para duplicar. A edição vale no
+                play, nas repetições, no BPM/tom e na exportação, e fica
+                lembrada neste aparelho pelo nome do arquivo.
+              </p>
+              {tracks.length === 0 ? (
+                <p className="muted">
+                  Importe faixas para editar os blocos aqui.
+                </p>
+              ) : (
+                <div className="edit-lanes">
+                  {voiceGuide.enabled && (
+                    <div className="edit-lane-row">
+                      <div className="edit-lane-head">
+                        <span
+                          className="edit-lane-dot"
+                          style={{ background: voiceGuide.color }}
+                          aria-hidden="true"
+                        />
+                        <strong>VOZ GUIA</strong>
+                        <span className="muted">
+                          anúncios das partes · toque num bloco para editar
+                        </span>
+                      </div>
+                      <div
+                        className="edit-lane"
+                        aria-label="Pista da voz guia com os anúncios das partes"
+                      >
+                        {announcements.map((ann) => {
+                          const left =
+                            duration > 0 ? (ann.time / duration) * 100 : 0;
+                          const selected = selectedAnnouncementId === ann.id;
+                          return (
+                            <button
+                              key={ann.id}
+                              type="button"
+                              className={`announcement-block${selected ? " announcement-selected" : ""}${ann.deleted ? " announcement-deleted" : ""}`}
+                              style={{
+                                left: `${Math.min(96, left)}%`,
+                                background: voiceGuide.color,
+                              }}
+                              aria-label={`Anúncio ${ann.text} em ${formatTime(ann.time)}${ann.deleted ? ", apagado" : ""}. Arraste para movimentar, toque para editar.`}
+                              onClick={() => setSelectedAnnouncementId(ann.id)}
+                              onPointerDown={(e) => {
+                                const startTime = ann.time;
+                                let moved = false;
+                                startLaneDrag(
+                                  e,
+                                  (delta) => {
+                                    if (Math.abs(delta) > 0.05) moved = true;
+                                    const time = Math.max(
+                                      0,
+                                      Math.min(duration, startTime + delta)
+                                    );
+                                    if (ann.markerId) {
+                                      const marker = markers.find(
+                                        (m) => m.id === ann.markerId
+                                      );
+                                      if (!marker) return;
+                                      setAnnouncementOverrides((old) => ({
+                                        ...old,
+                                        [ann.markerId!]: {
+                                          ...old[ann.markerId!],
+                                          delta: time - marker.time,
+                                        },
+                                      }));
+                                    } else {
+                                      setCustomAnnouncements((old) =>
+                                        old.map((c) =>
+                                          c.id === ann.id ? { ...c, time } : c
+                                        )
+                                      );
+                                    }
+                                  },
+                                  () => {
+                                    if (moved) {
+                                      setSelectedAnnouncementId(ann.id);
+                                      showStatus(
+                                        "info",
+                                        `Anúncio “${ann.text}” movido.`
+                                      );
+                                    }
+                                  }
+                                );
+                              }}
+                            >
+                              🔊 {ann.text}
+                            </button>
+                          );
+                        })}
+                        <span
+                          className="edit-playhead"
+                          style={{
+                            left: `${duration > 0 ? (displayPosition / duration) * 100 : 0}%`,
+                          }}
+                          aria-hidden="true"
+                        />
+                      </div>
+                      {(() => {
+                        const ann = announcements.find(
+                          (a) => a.id === selectedAnnouncementId
+                        );
+                        if (!ann) return null;
+                        return (
+                          <div className="announcement-editor">
+                            <label
+                              className="sr-only"
+                              htmlFor="announcement-text"
+                            >
+                              Texto falado do anúncio
+                            </label>
+                            <input
+                              id="announcement-text"
+                              className="text-input"
+                              value={ann.text}
+                              maxLength={60}
+                              onChange={(e) => {
+                                const text = e.target.value;
+                                if (ann.markerId) {
+                                  setAnnouncementOverrides((old) => ({
+                                    ...old,
+                                    [ann.markerId!]: {
+                                      ...old[ann.markerId!],
+                                      text,
+                                    },
+                                  }));
+                                } else {
+                                  setCustomAnnouncements((old) =>
+                                    old.map((c) =>
+                                      c.id === ann.id ? { ...c, text } : c
+                                    )
+                                  );
+                                }
+                              }}
+                            />
+                            <span className="muted">
+                              em {formatTime(ann.time)}
+                            </span>
+                            <button
+                              className="btn btn-ghost btn-small"
+                              onClick={() => speakGuide(ann.text, true, { announcement: ann })}
+                            >
+                              ▶ OUVIR
+                            </button>
+                            {voiceGuide.voiceKind === "minha" &&
+                              (recordingForId === ann.id ? (
+                                <button
+                                  className="btn btn-danger btn-small"
+                                  onClick={stopRecording}
+                                >
+                                  ■ PARAR GRAVAÇÃO
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    className="btn btn-primary btn-small"
+                                    onClick={() => void startRecording(ann)}
+                                  >
+                                    🎙{" "}
+                                    {recordings[recordingKeyFor(ann)]
+                                      ? "REGRAVAR"
+                                      : "GRAVAR MINHA VOZ"}
+                                  </button>
+                                  {recordings[recordingKeyFor(ann)] && (
+                                    <button
+                                      className="btn btn-danger btn-small"
+                                      onClick={() => eraseRecording(ann)}
+                                    >
+                                      APAGAR GRAVAÇÃO
+                                    </button>
+                                  )}
+                                </>
+                              ))}
+                            <button
+                              className="btn btn-ghost btn-small"
+                              onClick={() => {
+                                const copy: CustomAnnouncement = {
+                                  id: newId(),
+                                  text: ann.text,
+                                  time: Math.min(duration, ann.time + 2),
+                                };
+                                setCustomAnnouncements((old) => [
+                                  ...old,
+                                  copy,
+                                ]);
+                                setSelectedAnnouncementId(copy.id);
+                                showStatus(
+                                  "info",
+                                  "Anúncio duplicado; arraste a cópia para a posição."
+                                );
+                              }}
+                            >
+                              ⧉ DUPLICAR
+                            </button>
+                            {ann.markerId ? (
+                              ann.deleted ? (
+                                <button
+                                  className="btn btn-ghost btn-small"
+                                  onClick={() =>
+                                    setAnnouncementOverrides((old) => ({
+                                      ...old,
+                                      [ann.markerId!]: {
+                                        ...old[ann.markerId!],
+                                        deleted: false,
+                                      },
+                                    }))
+                                  }
+                                >
+                                  RESTAURAR
+                                </button>
+                              ) : (
+                                <button
+                                  className="btn btn-danger btn-small"
+                                  onClick={() =>
+                                    setAnnouncementOverrides((old) => ({
+                                      ...old,
+                                      [ann.markerId!]: {
+                                        ...old[ann.markerId!],
+                                        deleted: true,
+                                      },
+                                    }))
+                                  }
+                                >
+                                  APAGAR
+                                </button>
+                              )
+                            ) : (
+                              <button
+                                className="btn btn-danger btn-small"
+                                onClick={() => {
+                                  setCustomAnnouncements((old) =>
+                                    old.filter((c) => c.id !== ann.id)
+                                  );
+                                  setSelectedAnnouncementId(null);
+                                }}
+                              >
+                                APAGAR
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                  {tracks.map((track) => {
+                    const clip = clipOf(track);
+                    const span = clipSpan(clip);
+                    const left = duration > 0 ? (span.start / duration) * 100 : 0;
+                    const width =
+                      duration > 0 ? (span.length / duration) * 100 : 0;
+                    const edited = isClipEdited(clip, track.duration);
+                    const peakStart =
+                      track.duration > 0
+                        ? Math.floor(
+                            (clip.trimStart / track.duration) *
+                              track.peaks.length
+                          )
+                        : 0;
+                    const peakEnd =
+                      track.duration > 0
+                        ? Math.ceil(
+                            (clip.trimEnd / track.duration) *
+                              track.peaks.length
+                          )
+                        : 0;
+                    const lanePeaks = track.peaks.slice(peakStart, peakEnd);
+                    return (
+                      <div className="edit-lane-row" key={track.id}>
+                        <div className="edit-lane-head">
+                          <span
+                            className="edit-lane-dot"
+                            style={{ background: track.color }}
+                            aria-hidden="true"
+                          />
+                          <strong>{track.name}</strong>
+                          <span className="muted">
+                            {track.loading
+                              ? "carregando…"
+                              : `começa ${formatTime(span.start)} · bloco ${formatTime(span.length)}${edited ? ` · corte ${formatTime(clip.trimStart)}–${formatTime(clip.trimEnd)} do arquivo` : ""}`}
+                          </span>
+                          <span className="edit-lane-actions">
+                            <button
+                              className="btn btn-ghost btn-small"
+                              disabled={track.loading}
+                              onClick={() => duplicateTrack(track)}
+                              aria-label={`Duplicar faixa ${track.name}`}
+                              title="Duplicar faixa (com o mesmo corte)"
+                            >
+                              ⧉
+                            </button>
+                            {edited && (
+                              <button
+                                className="btn btn-ghost btn-small"
+                                onClick={() => resetClip(track)}
+                                aria-label={`Voltar bloco de ${track.name} ao original`}
+                                title="Voltar ao original"
+                              >
+                                ↺
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                        <div
+                          className="edit-lane"
+                          aria-label={`Pista de edição da faixa ${track.name}`}
+                        >
+                          {!track.loading && (
+                            <div
+                              className="clip-block"
+                              role="slider"
+                              tabIndex={0}
+                              aria-label={`Bloco da faixa ${track.name}, começa em ${formatTime(span.start)}, dura ${formatTime(span.length)}. Setas movimentam, Shift mais setas corta o início, Alt mais setas corta o fim.`}
+                              aria-valuemin={0}
+                              aria-valuemax={Math.round(duration)}
+                              aria-valuenow={Math.round(span.start)}
+                              aria-valuetext={`começa em ${formatTime(span.start)}`}
+                              style={{
+                                left: `${left}%`,
+                                width: `${Math.max(2, width)}%`,
+                                borderColor: track.color,
+                              }}
+                              onPointerDown={(e) => {
+                                const startClip = clipOf(track);
+                                pushEditUndo();
+                                startLaneDrag(
+                                  e,
+                                  (delta) =>
+                                    applyClipEdit(
+                                      track,
+                                      moveClip(startClip, delta)
+                                    ),
+                                  () =>
+                                    commitClipEdit(
+                                      tracksRefEarly.current.find(
+                                        (t) => t.id === track.id
+                                      ) ?? track
+                                    )
+                                );
+                              }}
+                              onKeyDown={(e) => {
+                                const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                                if (!step) return;
+                                e.preventDefault();
+                                pushEditUndo();
+                                const next = e.shiftKey
+                                  ? trimClipStart(clip, step, track.duration)
+                                  : e.altKey
+                                    ? trimClipEnd(clip, step, track.duration)
+                                    : moveClip(clip, step);
+                                applyClipEdit(track, next);
+                                saveTrackEdit(
+                                  track.sourceName,
+                                  next,
+                                  track.duration
+                                );
+                                if (playingRef.current) {
+                                  restartAfterEdit.current = true;
+                                }
+                              }}
+                            >
+                              <span
+                                className="clip-handle clip-handle-left"
+                                role="button"
+                                aria-label={`Cortar o início de ${track.name}`}
+                                title="Arraste para cortar o início"
+                                onPointerDown={(e) => {
+                                  const startClip = clipOf(track);
+                                  pushEditUndo();
+                                  startLaneDrag(
+                                    e,
+                                    (delta) =>
+                                      applyClipEdit(
+                                        track,
+                                        trimClipStart(
+                                          startClip,
+                                          delta,
+                                          track.duration
+                                        )
+                                      ),
+                                    () =>
+                                      commitClipEdit(
+                                        tracksRefEarly.current.find(
+                                          (t) => t.id === track.id
+                                        ) ?? track
+                                      )
+                                  );
+                                }}
+                              />
+                              <span className="clip-peaks" aria-hidden="true">
+                                {lanePeaks.map((peak, i) => (
+                                  <span
+                                    key={i}
+                                    style={{
+                                      height: `${Math.max(8, Math.round(peak * 100))}%`,
+                                      background: track.color,
+                                    }}
+                                  />
+                                ))}
+                              </span>
+                              <span
+                                className="clip-handle clip-handle-right"
+                                role="button"
+                                aria-label={`Cortar o fim de ${track.name}`}
+                                title="Arraste para cortar o fim"
+                                onPointerDown={(e) => {
+                                  const startClip = clipOf(track);
+                                  pushEditUndo();
+                                  startLaneDrag(
+                                    e,
+                                    (delta) =>
+                                      applyClipEdit(
+                                        track,
+                                        trimClipEnd(
+                                          startClip,
+                                          delta,
+                                          track.duration
+                                        )
+                                      ),
+                                    () =>
+                                      commitClipEdit(
+                                        tracksRefEarly.current.find(
+                                          (t) => t.id === track.id
+                                        ) ?? track
+                                      )
+                                  );
+                                }}
+                              />
+                            </div>
+                          )}
+                          <span
+                            className="edit-playhead"
+                            style={{
+                              left: `${duration > 0 ? (displayPosition / duration) * 100 : 0}%`,
+                            }}
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -7965,6 +9274,11 @@ export default function App() {
                   programadas), no formato que você escolher. WAV funciona
                   em todo aparelho; os comprimidos só aparecem liberados
                   quando este aparelho consegue gerá-los de verdade.
+                  {voiceGuide.enabled
+                    ? voiceGuide.voiceKind === "minha"
+                      ? " Sua voz gravada entra na mixagem exportada (com “anunciar durante a música” ligado)."
+                      : " A voz guia do aparelho não entra no arquivo exportado; só a sua voz gravada entraria."
+                    : ""}
                 </p>
                 <label htmlFor="export-name">Nome do arquivo</label>
                 <input

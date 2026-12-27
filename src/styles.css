@@ -1380,7 +1380,7 @@ input[type="checkbox"] {
   opacity: 0.85;
 }
 
-/* ---------- Linha do tempo ---------- */
+/* ---------- Linha da música ---------- */
 
 .waveform {
   position: relative;
@@ -1441,6 +1441,22 @@ input[type="checkbox"] {
   background: #fff;
   box-shadow: 0 0 7px rgba(255, 255, 255, 0.8);
 }
+
+.voice-guide-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.voice-guide-box .muted { flex-basis: 100%; }
+.voice-guide-sub { font-weight: 700; }
+.voice-guide-sub input:disabled { opacity: 0.45; cursor: not-allowed; }
+.voice-guide-sub:has(input:disabled) { opacity: 0.55; }
 
 .marker-list {
   display: grid;
@@ -4244,7 +4260,7 @@ html, body { background: #10151d; color-scheme: dark; }
 /* Título da tela recebe foco programático (leitor de tela): sem caixa visual. */
 h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 /* Abas sempre iguais e inteiras, mesmo com fonte muito grande. */
-.tab { min-width: 0; padding-inline: 2px; font-size: clamp(10px, calc(13px * var(--font-scale)), 15px); letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab { min-width: 0; padding-inline: 2px; font-size: clamp(9px, min(2.6vw, calc(13px * var(--font-scale))), 15px); letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Compasso e clique em Criar faixa */
 .create-tempo-layout {
@@ -4317,3 +4333,94 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   font-weight: 700;
   animation: channel-loading-pulse 1.1s ease-in-out infinite;
 }
+
+/* ---------- Edição de faixas / voz guia ---------- */
+.scribble-static { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 800; }
+.edit-lanes { display: grid; gap: 12px; margin-top: 10px; }
+.edit-lane-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.edit-lane-dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.edit-lane-actions { margin-left: auto; display: inline-flex; gap: 6px; }
+.edit-lane {
+  position: relative;
+  height: 52px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.clip-block {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  min-width: 44px;
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  cursor: grab;
+  touch-action: none;
+  display: flex;
+  align-items: stretch;
+}
+.clip-block:active { cursor: grabbing; }
+.clip-block:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.clip-peaks { flex: 1; display: flex; align-items: center; gap: 1px; padding: 4px 2px; overflow: hidden; pointer-events: none; }
+.clip-peaks span { flex: 1; min-width: 1px; border-radius: 1px; opacity: 0.85; }
+.clip-handle {
+  flex: none;
+  width: 22px;
+  cursor: ew-resize;
+  touch-action: none;
+  background: rgba(255, 255, 255, 0.14);
+  position: relative;
+  z-index: 2;
+}
+.clip-handle::after {
+  content: "⋮";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-weight: 900;
+  color: var(--text);
+}
+.clip-handle-left { border-radius: 6px 0 0 6px; }
+.clip-handle-right { border-radius: 0 6px 6px 0; }
+.edit-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #fff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.8);
+  pointer-events: none;
+}
+.announcement-block {
+  position: absolute;
+  top: 8px;
+  height: 36px;
+  max-width: 42%;
+  padding: 0 10px;
+  border: 2px solid transparent;
+  border-radius: 18px;
+  color: #111;
+  font-weight: 800;
+  font-size: calc(13px * var(--font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: grab;
+  touch-action: none;
+}
+.announcement-selected { border-color: #fff; }
+.announcement-deleted { opacity: 0.35; text-decoration: line-through; }
+.announcement-editor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.announcement-editor .text-input { flex: 1; min-width: 140px; margin-top: 0; }
+.voice-kind-row { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; }
+.voice-kind-btn { flex: 1; min-width: 100px; }
+.voice-kind-selected { outline: 2px solid var(--accent); outline-offset: 1px; }

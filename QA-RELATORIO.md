@@ -1276,3 +1276,58 @@ repetições programadas”.
   roteiro: digitar 128, depois 128,5, confirmar e ver o fader
   acompanhar; arrastar o fader e ver o número acompanhar; com o
   quadrado marcado, digitar outro valor e ouvir entrar na hora.
+
+## Linha da música editável com voz guia (2026-12-26)
+
+- **Renomeação:** aba LINHA DO TEMPO → LINHA DA MÚSICA (aba, título,
+  mensagem de exportação, acessibilidade); busca no código sem ocorrência
+  visível do nome antigo (restam comentários internos sobre a linha de
+  passagens do plano). Fonte da aba ajustada por vw para caber inteira no
+  retrato (412×915 e 915×412 conferidos, sem corte nem apertar as outras).
+- **Voz guia ao selecionar:** interruptor VOZ GUIA começa DESLIGADO (sem
+  surpresa sonora), lembrado no aparelho, exemplo falado ao ligar. Fala o
+  nome como escrito ao tocar na parte (botão ▶ do marcador, botão 🔊,
+  seek na linha rápida do mixer e na linha da música). Sem
+  speechSynthesis: aviso honesto em pt-BR, nada quebra.
+- **Faixa VOZ GUIA:** canal no mixer (volume/mute/solo/cor; solo cala as
+  faixas, mute/solo de faixa calam a voz) e pista na edição com blocos de
+  anúncio por parte: movimentar arrastando, editar texto, duplicar,
+  apagar/restaurar. "Anunciar durante a música" (opção separada,
+  desligada) fala ao cruzar o bloco; voltar a posição rearma os anúncios
+  à frente, como faixa guia tocando de novo na passagem de repetição.
+  Edições dos anúncios valem na sessão.
+- **3 vozes:** FEMININA/MASCULINA escolhem entre as vozes pt do aparelho
+  por nome conhecido (Maria/Francisca/Luciana… × Daniel/Felipe/Ricardo…);
+  sem nome reconhecido usa vozes diferentes da lista; com uma voz só,
+  aviso na tela de que podem soar iguais. MINHA VOZ grava por anúncio pelo
+  microfone (permissão só ao gravar, erro em pt-BR), com ouvir/regravar/
+  apagar; gravações guardadas no aparelho via IndexedDB por nome da parte
+  (sem IndexedDB, valem na sessão com aviso). Anúncio sem gravação cai
+  para a voz do aparelho com aviso. Exportação: voz gravada entra na
+  mixagem; voz sintetizada não entra, avisado no cartão de exportar.
+  Pro futuro (pago): mais vozes e importar voz, só apresentados como
+  "em breve no Pro" na tela do Pro e junto do seletor, sem implementação
+  fingida nem trava no grátis.
+- **Edição das faixas:** bloco por faixa na pista; movimentar (offset com
+  silêncio antes), cortar bordas (trim sem apagar, expandir de volta,
+  mínimo 0,5 s), duplicar com o mesmo corte (respeita o máximo de 18),
+  voltar ao original e desfazer (até 20 passos). Mapeamento linha→arquivo
+  nos dois motores (buffer e tempo real), plano de repetições, forma de
+  onda geral, duração total e exportação. Editar tocando reinicia da
+  mesma posição. Edição lembrada no aparelho pelo nome do arquivo e por
+  música do modo ao vivo na sessão. Teclado: setas movimentam, Shift corta
+  início, Alt corta fim.
+- **Prova:** testes novos `clipEdit.test.ts`/`voiceGuide.test.ts` (offset/
+  trim/expandir/mínimo, mapeamento de trechos e loop, escolha de voz,
+  anúncios editáveis); navegador (`qa-shots/voz-guia2.mjs`, fala
+  espionada, microfone falso): aba renomeada sem texto antigo, exemplos
+  feminina=Maria/masculina=Daniel, gravar→guardar→ouvir sem sintetizar,
+  movimentar +10 s, cortar fim, duplicar 2→3 blocos, desfazer 3→2,
+  anúncio PONTE durante o play, edição lembrada ao reimportar; aviso de
+  voz única provado em `qa-shots/uma-voz.mjs`. Fotos:
+  `linha-musica-editavel-retrato.png`, `linha-musica-editavel-paisagem.png`,
+  `voz-guia-canal-retrato.png`, `voz-guia-seletor-retrato.png`.
+- **Limites honestos:** voz feminina/masculina depende das vozes do
+  aparelho dele; gravação depende de permissão de microfone; nada
+  confirmado ainda no aparelho. Selo: "Versão 2026.12.26 · linha da
+  música editável com voz guia".
