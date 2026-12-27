@@ -6,7 +6,7 @@
  */
 
 export const LANE_ZOOM_X_LEVELS = [1, 1.5, 2.5, 4, 7, 12];
-export const LANE_ZOOM_Y_LEVELS = [0.55, 0.75, 1, 1.6, 2.4, 3.4];
+export const LANE_ZOOM_Y_LEVELS = [0.7, 0.85, 1, 1.6, 2.4, 3.4];
 export const LANE_ZOOM_X_DEFAULT = 0; // índice de 1x
 export const LANE_ZOOM_Y_DEFAULT = 2; // índice de 1x
 
@@ -56,7 +56,7 @@ export function followPlayheadScrollLeft(
 }
 
 /** Altura de cada pista conforme o zoom vertical. */
-export function laneRowHeight(zoomY: number, base = 46): number {
+export function laneRowHeight(zoomY: number, base = 36): number {
   return Math.round(base * zoomY);
 }
 
@@ -146,4 +146,46 @@ export function anchoredScrollTop(params: {
   const scale = startRowHeight > 0 ? newRowHeight / startRowHeight : 1;
   const next = (startScrollTop + startAnchorY) * scale - currentAnchorY;
   return Math.max(0, Math.min(Math.max(0, maxScrollTop), next));
+}
+
+/**
+ * Linha da música estilo CapCut: a linha do play fica FIXA no centro
+ * da área das pistas e quem anda é a música embaixo dela. O conteúdo
+ * tem meia tela de respiro antes do início e depois do fim, então a
+ * rolagem que centraliza um instante é simplesmente a fração dele na
+ * largura da pista: scrollLeft = (tempo / duração) * largura.
+ */
+export function centerScrollLeft(
+  time: number,
+  duration: number,
+  laneWidth: number
+): number {
+  if (duration <= 0 || laneWidth <= 0) return 0;
+  const ratio = Math.max(0, Math.min(1, time / duration));
+  return ratio * laneWidth;
+}
+
+/** Instante que está sob a linha central para uma rolagem dada. */
+export function centerTime(
+  scrollLeft: number,
+  duration: number,
+  laneWidth: number
+): number {
+  if (duration <= 0 || laneWidth <= 0) return 0;
+  const ratio = Math.max(0, Math.min(1, scrollLeft / laneWidth));
+  return ratio * duration;
+}
+
+/**
+ * Passo da régua de tempo (segundos entre marcas) para as etiquetas
+ * ficarem legíveis em qualquer zoom: o menor passo "redondo" que
+ * ocupa pelo menos ~64px na tela.
+ */
+export function rulerStepSeconds(pxPerSecond: number): number {
+  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+  if (!(pxPerSecond > 0)) return 10;
+  for (const step of steps) {
+    if (step * pxPerSecond >= 64) return step;
+  }
+  return steps[steps.length - 1];
 }

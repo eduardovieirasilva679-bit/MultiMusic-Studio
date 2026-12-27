@@ -96,8 +96,10 @@ import {
 import {
   anchoredScrollLeft,
   anchoredScrollTop,
-  followPlayheadScrollLeft,
+  centerScrollLeft,
+  centerTime,
   laneRowHeight,
+  rulerStepSeconds,
   pinchAxis,
   pinchZoomValue,
   stepZoomLevel,
@@ -1199,6 +1201,8 @@ export default function App() {
   const [laneZoomY, setLaneZoomY] = useState(1);
   const lanesRef = useRef<HTMLDivElement | null>(null);
   const [laneBaseWidth, setLaneBaseWidth] = useState(320);
+  const [laneViewportWidth, setLaneViewportWidth] = useState(360);
+  const laneScrollAnim = useRef<number | null>(null);
   const laneManualScrollAt = useRef(0);
   const laneProgrammaticScroll = useRef(false);
   // Pinça com dois dedos nas pistas + rolagem manual com um dedo.
@@ -3339,7 +3343,7 @@ export default function App() {
     if (!parts) {
       showStatus(
         "info",
-        `Para dividir ${current.name}, coloque a linha do play no meio dela (toque na forma de onda) e tente de novo.`
+        `Para dividir ${current.name}, arraste a linha do tempo até a linha central ficar no meio dela e tente de novo.`
       );
       return;
     }
@@ -5881,65 +5885,30 @@ export default function App() {
     setLaneActionTrackId(trackId);
     try { navigator.vibrate?.(18); } catch { /* sem vibração */ }
   };
-  // Gestos nas pistas, por zona, sem um roubar o outro:
-  // - tocar no NOME abre mover/cortar/duplicar/excluir na barra do play;
-  // - ARRASTAR o bloco movimenta a faixa (sempre, inclusive pegando
-  //   perto do começo/playhead e segurando um pouco antes de arrastar);
-  // - toque curto na forma de onda busca a posição;
-  // - arrastar a LINHA do playhead é pela alça ▼ no topo da pista ou
-  //   pelo fundo da pista perto da linha (nunca por cima do bloco);
+  // Gestos na linha estilo CapCut, por zona, sem um roubar o outro:
+  // - a linha do play é FIXA no centro; a música desliza embaixo dela;
+  // - ARRASTAR a linha do tempo (régua/fundo) navega e busca ao soltar;
+  // - toque curto na faixa (nome ou bloco) seleciona e abre as opções
+  //   na barra do play; ARRASTAR o bloco movimenta a faixa (sempre);
   // - arrastar a BORDA sempre corta/expande de volta, sem modo antes;
   // - com as opções abertas na barra, arrastar continua funcionando
   //   (não há fundo cobrindo as pistas);
-  // - pinça dá zoom; um dedo no fundo rola com zoom.
-  const startPlayheadScrub = (e: React.PointerEvent, lane: HTMLElement) => {
-    e.preventDefault();
-    e.stopPropagation();
-    laneTap.current = null;
-    const rect = lane.getBoundingClientRect();
-    const seekAt = (clientX: number) =>
-      clamp((clientX - rect.left) / rect.width, 0, 1) * duration;
-    scrubRef.current = seekAt(e.clientX);
-    setScrub(scrubRef.current);
-    const move = (ev: PointerEvent) => {
-      scrubRef.current = seekAt(ev.clientX);
-      setScrub(scrubRef.current);
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      if (scrubRef.current !== null) commitSeek(scrubRef.current);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
-  };
+  // - pinça dá zoom ancorado no centro; um dedo na vertical rola as
+  //   faixas para cima/baixo.
   const lanePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (lanePointers.current.size >= 1) return; // segundo dedo: pinça
     const target = e.target as HTMLElement;
-    if (target.closest(".playhead-knob")) return; // a alça cuida do gesto
     const row = target.closest<HTMLElement>("[data-lane-track-id]");
     const trackId = row?.dataset.laneTrackId;
-    const lane = target.closest<HTMLElement>(".mixer-track-lane");
-    const onBlock = !!target.closest(".clip-block, .clip-handle");
-    // Playhead pelo fundo da pista: só fora do bloco, para nunca
-    // roubar o arrasto de mover a faixa (regressão de 2026-12-27).
-    if (lane && duration > 0 && !onBlock && !target.closest(".mixer-track-row-name")) {
-      const rect = lane.getBoundingClientRect();
-      const playheadX = rect.left + clamp(displayPosition / duration, 0, 1) * rect.width;
-      if (Math.abs(e.clientX - playheadX) <= 18) {
-        startPlayheadScrub(e, lane);
-        return;
-      }
-    }
+    const onBlock = !!target.closest(".clip-block");
+    // Toque curto (sem arrastar) na faixa seleciona e abre as opções;
+    // arrastar o bloco continua movendo (o toque só vale se o dedo
+    // quase não sair do lugar — regressão de 2026-12-27 não volta).
     laneTap.current =
-      trackId && target.closest(".mixer-track-row-name")
+      trackId && (target.closest(".mixer-track-row-name") || (onBlock && !target.closest(".clip-handle")))
         ? { pointerId: e.pointerId, trackId, kind: "options", startX: e.clientX, startY: e.clientY, at: performance.now() }
-        : trackId && onBlock && !target.closest(".clip-handle")
-          ? { pointerId: e.pointerId, trackId, kind: "seek", startX: e.clientX, startY: e.clientY, at: performance.now() }
-          : null;
+        : null;
   };
   // Ajuste fino dos modos MOVER/CORTAR pelos botões da barra do play.
   const fineEditTrack = (
@@ -6005,7 +5974,7 @@ export default function App() {
           startScrollLeft: el.scrollLeft,
           startScrollTop: el.scrollTop,
           moved: false,
-          seekLane: target.closest(".mixer-track-lane") as HTMLElement | null,
+          seekLane: target.closest(".mixer-track-lane, .capcut-ruler") as HTMLElement | null,
         };
     const row = target.closest<HTMLElement>("[data-lane-track-id]");
     const trackId = row?.dataset.laneTrackId;
@@ -6048,7 +6017,6 @@ export default function App() {
         if (!pinch.axis) return;
       }
       const rect = el.getBoundingClientRect();
-      const midX = (a.x + b.x) / 2 - rect.left;
       const midY = (a.y + b.y) / 2 - rect.top;
       laneManualScrollAt.current = performance.now();
       if (pinch.axis === "x") {
@@ -6058,16 +6026,14 @@ export default function App() {
           Math.max(24, Math.abs(dx)),
           LANE_ZOOM_X_LEVELS
         );
-        const name =
-          el.querySelector(".mixer-track-row-name")?.getBoundingClientRect()
-            .width ?? 104;
-        const maxScrollLeft =
-          name + laneBaseWidth * nextZoom + 18 - el.clientWidth;
+        // Zoom ancorado no CENTRO: o instante sob a linha fixa não
+        // muda (respiro de meia tela antes do início = nameWidth).
+        const maxScrollLeft = laneBaseWidth * nextZoom;
         const nextScroll = anchoredScrollLeft({
           startScrollLeft: pinch.startScrollLeft,
-          startAnchorX: pinch.startMidX,
-          currentAnchorX: midX,
-          nameWidth: name,
+          startAnchorX: el.clientWidth / 2,
+          currentAnchorX: el.clientWidth / 2,
+          nameWidth: el.clientWidth / 2,
           baseWidth: laneBaseWidth,
           startZoom: pinch.startZoomX,
           newZoom: nextZoom,
@@ -6115,8 +6081,16 @@ export default function App() {
       if (pan.moved) {
         laneManualScrollAt.current = performance.now();
         laneProgrammaticScroll.current = true;
-        el.scrollLeft = pan.startScrollLeft - dx;
-        el.scrollTop = pan.startScrollTop - dy;
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          // Arrastar a linha do tempo: a música desliza sob o centro
+          // fixo e o tempo acompanha; ao soltar, busca onde parou.
+          el.scrollLeft = pan.startScrollLeft - dx;
+          const t = centerTime(el.scrollLeft, duration, laneBaseWidth * laneZoomX);
+          scrubRef.current = t;
+          setScrub(t);
+        } else {
+          el.scrollTop = pan.startScrollTop - dy;
+        }
         requestAnimationFrame(() => {
           laneProgrammaticScroll.current = false;
         });
@@ -6141,24 +6115,22 @@ export default function App() {
     const pan = lanePan.current;
     if (pan && pan.pointerId === e.pointerId) {
       lanePan.current = null;
-      // Toque curto no fundo da pista (sem arrastar) busca a posição.
-      if (!wasPinching && !longPressed && !pan.moved && pan.seekLane && duration > 0) {
+      if (!wasPinching && !longPressed && pan.moved && scrubRef.current !== null) {
+        // Soltou a linha do tempo: toca/pausa a partir do centro.
+        commitSeek(scrubRef.current);
+      } else if (!wasPinching && !longPressed && !pan.moved && pan.seekLane && duration > 0) {
+        // Toque curto no fundo da pista/régua busca a posição tocada.
         const rect = pan.seekLane.getBoundingClientRect();
         commitSeek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration);
       }
     }
-    if (wasTap && tap?.kind === "options") openLaneActions(tap.trackId);
-    else if (wasTap && tap?.kind === "seek" && duration > 0) {
-      // Toque na forma de onda: busca sem movimentar o bloco.
+    if (wasTap && tap?.kind === "options") {
+      // Toque sem arrastar: cancela o arrasto que mal começou e abre.
       if (cancelLaneDragRef.current) {
         cancelLaneDragRef.current();
         setEditUndoStack((old) => old.slice(0, -1));
       }
-      const lane = (e.target as HTMLElement).closest<HTMLElement>(".mixer-track-lane");
-      if (lane) {
-        const rect = lane.getBoundingClientRect();
-        commitSeek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration);
-      }
+      openLaneActions(tap.trackId);
     }
   };
 
@@ -6455,32 +6427,42 @@ export default function App() {
     const el = lanesRef.current;
     if (!el) return;
     const measure = () => {
-      const name = el.querySelector(".mixer-track-row-name")?.getBoundingClientRect().width ?? 104;
-      setLaneBaseWidth(Math.max(110, el.clientWidth - name - 18));
+      // Pista de ponta a ponta: a largura base é a tela das pistas.
+      setLaneViewportWidth(el.clientWidth);
+      setLaneBaseWidth(Math.max(160, el.clientWidth - 6));
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   });
-  // Seguir o playhead no zoom horizontal, sem brigar com rolagem manual.
+  // Linha estilo CapCut: a linha do play é fixa no centro e a música
+  // desliza embaixo dela. A rolagem segue a posição (com interpolação
+  // suave entre os tiques de 100ms do relógio), sem brigar com o
+  // arrasto da linha do tempo nem com a pinça.
   useEffect(() => {
     const el = lanesRef.current;
-    if (!el || !playing || laneZoomX <= 1 || duration <= 0) return;
-    if (performance.now() - laneManualScrollAt.current < 4000) return;
-    const name = el.querySelector(".mixer-track-row-name")?.getBoundingClientRect().width ?? 104;
-    const next = followPlayheadScrollLeft(
-      displayPosition / duration,
-      el.scrollLeft,
-      el.clientWidth,
-      laneBaseWidth * laneZoomX,
-      name
-    );
-    if (next !== null) {
+    if (!el || duration <= 0 || tracks.length === 0) return;
+    if (lanePan.current || lanePinch.current) return;
+    const target = centerScrollLeft(displayPosition, duration, laneBaseWidth * laneZoomX);
+    if (Math.abs(el.scrollLeft - target) < 0.5) return;
+    if (laneScrollAnim.current !== null) cancelAnimationFrame(laneScrollAnim.current);
+    if (!playing || Math.abs(el.scrollLeft - target) > laneBaseWidth * 0.6) {
       laneProgrammaticScroll.current = true;
-      el.scrollLeft = next;
-      requestAnimationFrame(() => { laneProgrammaticScroll.current = false; });
+      el.scrollLeft = target;
+      laneProgrammaticScroll.current = false;
+      return;
     }
+    const from = el.scrollLeft;
+    const start = performance.now();
+    const step = (now: number) => {
+      const k = Math.min(1, (now - start) / 110);
+      laneProgrammaticScroll.current = true;
+      el.scrollLeft = from + (target - from) * k;
+      laneProgrammaticScroll.current = false;
+      laneScrollAnim.current = k < 1 ? requestAnimationFrame(step) : null;
+    };
+    laneScrollAnim.current = requestAnimationFrame(step);
   });
   const currentMusical = musicalPosition(
     displayPosition,
@@ -8087,7 +8069,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · esticar, dividir e fade
+                Versão 2026.12.27 · linha da música estilo CapCut
               </p>
             </div>
           </div>
@@ -8250,7 +8232,7 @@ export default function App() {
                       onClick={() => setLaneZoomY((z) => stepZoomLevel(z, LANE_ZOOM_Y_LEVELS, 1))}>+</button>
                     {(laneZoomX !== 1 || laneZoomY !== 1) && (
                       <button type="button" className="lane-zoom-btn lane-zoom-reset" aria-label="Voltar ao zoom normal, música inteira e todas as faixas"
-                        onClick={() => { setLaneZoomX(1); setLaneZoomY(1); if (lanesRef.current) { lanesRef.current.scrollLeft = 0; lanesRef.current.scrollTop = 0; } }}>
+                        onClick={() => { setLaneZoomX(1); setLaneZoomY(1); if (lanesRef.current) { lanesRef.current.scrollTop = 0; } }}>
                         ⟲
                       </button>
                     )}
@@ -8316,6 +8298,7 @@ export default function App() {
                     setScrub(scrubRef.current);
                   }}
                   onPointerMove={(e) => {
+                    if ((e.target as HTMLElement).closest(".mixer-track-lanes")) return;
                     if (lanePinch.current) return;
                     if (scrubRef.current === null) return;
                     const rect = e.currentTarget.getBoundingClientRect();
@@ -8323,7 +8306,8 @@ export default function App() {
                     scrubRef.current = ratio * duration;
                     setScrub(scrubRef.current);
                   }}
-                  onPointerUp={() => {
+                  onPointerUp={(e) => {
+                    if ((e.target as HTMLElement).closest(".mixer-track-lanes")) return;
                     if (scrubRef.current !== null) commitSeek(scrubRef.current);
                   }}
                   onKeyDown={(e) => {
@@ -8365,19 +8349,72 @@ export default function App() {
                     onPointerCancel={lanePointerEnd}
                     onContextMenu={(e) => {
                       // Segurar a faixa no Android dispara contextmenu:
-                      // só impede o menu do navegador. Opções abrem
-                      // apenas tocando no NOME da faixa; segurar o
-                      // bloco é para arrastar/mover.
+                      // só impede o menu do navegador. Opções abrem com
+                      // toque curto na faixa; segurar o bloco é para
+                      // arrastar/mover.
                       e.preventDefault();
                     }}
                   >
+                    <div
+                      className="capcut-lanes-inner"
+                      style={{
+                        width: `${Math.round(laneViewportWidth + laneBaseWidth * laneZoomX)}px`,
+                        paddingLeft: `${Math.round(laneViewportWidth / 2)}px`,
+                        paddingRight: `${Math.round(laneViewportWidth / 2)}px`,
+                      }}
+                    >
+                      <div
+                        className="capcut-ruler"
+                        style={{ width: `${Math.round(laneBaseWidth * laneZoomX)}px` }}
+                        aria-hidden="true"
+                      >
+                        {duration > 0 &&
+                          (() => {
+                            const laneW = laneBaseWidth * laneZoomX;
+                            const step = rulerStepSeconds(laneW / duration);
+                            const ticks = [];
+                            for (let t = 0; t <= duration + 0.001 && ticks.length < 240; t += step) {
+                              ticks.push(
+                                <span
+                                  key={t}
+                                  className="capcut-ruler-tick"
+                                  style={{ left: `${(t / duration) * 100}%` }}
+                                >
+                                  {formatTime(t)}
+                                </span>
+                              );
+                            }
+                            return ticks;
+                          })()}
+                        {duration > 0 &&
+                          repeatRegions.map((region, i) => (
+                            <span
+                              key={`rep-${i}`}
+                              className="capcut-ruler-repeat"
+                              style={{
+                                left: `${(region.start / duration) * 100}%`,
+                                width: `${Math.max(0, ((region.end - region.start) / duration) * 100)}%`,
+                              }}
+                            />
+                          ))}
+                        {duration > 0 &&
+                          markers.map((marker) => (
+                            <span
+                              key={marker.id}
+                              className="capcut-ruler-marker"
+                              style={{ left: `${Math.min(98, (marker.time / duration) * 100)}%` }}
+                            >
+                              {marker.name}
+                            </span>
+                          ))}
+                      </div>
                     {tracks.map((track, index) => {
                       const clip = clipOf(track);
                       const span = clipSpan(clip);
                       const principal = index === 0;
                       const left = duration > 0 ? (span.start / duration) * 100 : 0;
                       const width = duration > 0 ? (span.length / duration) * 100 : 0;
-                      const bars = Math.min(720, Math.round(72 * laneZoomX));
+                      const bars = Math.max(48, Math.min(480, Math.round((laneBaseWidth * laneZoomX) / 5)));
                       const progress =
                         duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0;
                       const peakStart =
@@ -8401,30 +8438,6 @@ export default function App() {
                           key={track.id}
                           data-lane-track-id={track.id}
                         >
-                          <span
-                            className="mixer-track-row-name"
-                            role="button"
-                            tabIndex={0}
-                            aria-haspopup="menu"
-                            aria-label={`Faixa ${index + 1}, ${track.name}. Toque para duplicar e excluir na barra do play, ou pressione Enter.`}
-                            style={{
-                              background: `linear-gradient(180deg, ${track.color}, ${track.color}dd)`,
-                            }}
-                            title={principal ? "Faixa principal: referência fixa, não se movimenta. Toque para opções na barra do play." : `${track.name}. Toque para opções na barra do play.`}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " " || e.key === "ContextMenu") {
-                                e.preventDefault();
-                                openLaneActions(track.id);
-                              }
-                            }}
-                            onContextMenu={(e) => { e.preventDefault(); openLaneActions(track.id); }}
-                          >
-                            {index + 1} {track.name}
-                            {track.loading ? " ⏳" : ""}
-                            {principal && (
-                              <span className="mixer-principal-badge">principal</span>
-                            )}
-                          </span>
                           <div
                             className="mixer-track-lane edit-lane"
                             style={{ width: `${Math.round(laneBaseWidth * laneZoomX)}px` }}
@@ -8443,7 +8456,7 @@ export default function App() {
                               ))}
                             {!track.loading && (
                               <div
-                                className={`clip-block mixer-clip-block${principal ? " mixer-clip-principal" : ""}`}
+                                className={`clip-block mixer-clip-block${principal ? " mixer-clip-principal" : ""}${laneActionTrackId === track.id || editModeHere ? " clip-selected" : ""}`}
                                 role="slider"
                                 tabIndex={0}
                                 aria-label={
@@ -8505,6 +8518,30 @@ export default function App() {
                                   if (playingRef.current) restartAfterEdit.current = true;
                                 }}
                               >
+                          <span
+                            className="mixer-track-row-name"
+                            role="button"
+                            tabIndex={0}
+                            aria-haspopup="menu"
+                            aria-label={`Faixa ${index + 1}, ${track.name}. Toque para opções na barra do play, ou pressione Enter.`}
+                            style={{
+                              background: `linear-gradient(180deg, ${track.color}, ${track.color}dd)`,
+                            }}
+                            title={principal ? "Faixa principal: referência fixa, não se movimenta. Toque para opções na barra do play." : `${track.name}. Toque para opções na barra do play.`}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " " || e.key === "ContextMenu") {
+                                e.preventDefault();
+                                openLaneActions(track.id);
+                              }
+                            }}
+                            onContextMenu={(e) => { e.preventDefault(); openLaneActions(track.id); }}
+                          >
+                            {index + 1} {track.name}
+                            {track.loading ? " ⏳" : ""}
+                            {principal && (
+                              <span className="mixer-principal-badge">principal</span>
+                            )}
+                          </span>
                                 <span
                                   className="clip-handle clip-handle-left"
                                   role="button"
@@ -8548,7 +8585,7 @@ export default function App() {
                                         key={i}
                                         className={barPos <= progress ? "mixer-track-bar-played" : undefined}
                                         style={{
-                                          height: `${Math.max(8, Math.round(peak * 100))}%`,
+                                          height: `${Math.max(10, Math.round(Math.sqrt(peak) * 100))}%`,
                                           background: track.color,
                                           opacity: barPos <= progress ? 1 : 0.45,
                                         }}
@@ -8606,62 +8643,30 @@ export default function App() {
                                 />
                               </div>
                             )}
-                            <span
-                              className="waveform-playhead"
-                              style={{ left: `${progress * 100}%` }}
-                              aria-hidden="true"
-                            />
-                            <span
-                              className="playhead-knob"
-                              role="button"
-                              aria-label="Arrastar para mover onde ouvir"
-                              title="Arraste para mover onde ouvir"
-                              style={{
-                                left: `clamp(13px, ${progress * 100}%, calc(100% - 13px))`,
-                              }}
-                              onPointerDown={(e) => {
-                                const lane = (e.currentTarget as HTMLElement).closest<HTMLElement>(".mixer-track-lane");
-                                if (lane && duration > 0) startPlayheadScrub(e, lane);
-                              }}
-                            >
-                              ▼
-                            </span>
                           </div>
                         </div>
                       );
                     })}
                     {voiceGuide.enabled && (
                       <div className="mixer-track-row">
-                        <span
-                          className="mixer-track-row-name"
-                          style={{
-                            background: `linear-gradient(180deg, ${voiceGuide.color}, ${voiceGuide.color}dd)`,
-                          }}
-                        >
-                          🔊 VOZ GUIA
-                        </span>
                         <div className="mixer-track-lane edit-lane" style={{ width: `${Math.round(laneBaseWidth * laneZoomX)}px` }} aria-label="Pista da voz guia">
                           <span className="mixer-track-row-guide" aria-hidden="true" />
                           <span
-                            className="waveform-playhead"
-                            style={{ left: `${(duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0) * 100}%` }}
-                            aria-hidden="true"
-                          />
+                            className="mixer-track-row-name capcut-voice-name"
+                            style={{
+                              background: `linear-gradient(180deg, ${voiceGuide.color}, ${voiceGuide.color}dd)`,
+                            }}
+                          >
+                            🔊 VOZ GUIA
+                          </span>
                         </div>
                       </div>
                     )}
+                    </div>
                   </div>
-                  {laneZoomX <= 1 && markers.map((marker) => (
-                    <span
-                      key={marker.id}
-                      className="mixer-songline-marker-label"
-                      style={{
-                        left: `${duration > 0 ? Math.min(96, (marker.time / duration) * 100) : 0}%`,
-                      }}
-                    >
-                      {marker.name}
-                    </span>
-                  ))}
+                  <span className="capcut-center-playhead" aria-hidden="true">
+                    <span className="capcut-center-knob">▼</span>
+                  </span>
                 </div>
               )}
             </section>
@@ -10215,7 +10220,7 @@ export default function App() {
                                   <span
                                     key={i}
                                     style={{
-                                      height: `${Math.max(8, Math.round(peak * 100))}%`,
+                                      height: `${Math.max(10, Math.round(Math.sqrt(peak) * 100))}%`,
                                       background: track.color,
                                     }}
                                   />

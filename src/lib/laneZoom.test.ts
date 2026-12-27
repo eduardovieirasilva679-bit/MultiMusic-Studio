@@ -1,7 +1,10 @@
 import {
+  centerScrollLeft,
+  centerTime,
   clampZoomIndex,
   followPlayheadScrollLeft,
   laneRowHeight,
+  rulerStepSeconds,
   LANE_ZOOM_X_LEVELS,
   visibleTimeWindow,
 } from "./laneZoom";
@@ -36,9 +39,9 @@ describe("zoom das pistas", () => {
   });
 
   it("altura da pista acompanha o zoom vertical", () => {
-    expect(laneRowHeight(1)).toBe(46);
-    expect(laneRowHeight(0.55)).toBe(25);
-    expect(laneRowHeight(3.4)).toBe(156);
+    expect(laneRowHeight(1)).toBe(36);
+    expect(laneRowHeight(0.7)).toBe(25);
+    expect(laneRowHeight(3.4)).toBe(122);
   });
 });
 
@@ -58,7 +61,7 @@ describe("pinça com dois dedos", () => {
     expect(pinchZoomValue(4, 200, 100, LANE_ZOOM_X_LEVELS)).toBeCloseTo(2, 5);
     expect(pinchZoomValue(1, 50, 5000, LANE_ZOOM_X_LEVELS)).toBe(12);
     expect(pinchZoomValue(12, 500, 10, LANE_ZOOM_X_LEVELS)).toBe(1);
-    expect(clampZoomValue(0.2, LANE_ZOOM_Y_LEVELS)).toBe(0.55);
+    expect(clampZoomValue(0.2, LANE_ZOOM_Y_LEVELS)).toBe(0.7);
     expect(clampZoomValue(99, LANE_ZOOM_Y_LEVELS)).toBe(3.4);
   });
 
@@ -122,5 +125,25 @@ describe("pinça com dois dedos", () => {
       maxScrollTop: 1000,
     });
     expect(next).toBeCloseTo(350, 5);
+  });
+});
+
+describe("linha central estilo CapCut", () => {
+  it("centraliza início, meio e fim", () => {
+    expect(centerScrollLeft(0, 8, 400)).toBe(0);
+    expect(centerScrollLeft(4, 8, 400)).toBe(200);
+    expect(centerScrollLeft(8, 8, 400)).toBe(400);
+    expect(centerScrollLeft(99, 8, 400)).toBe(400);
+  });
+  it("instante sob o centro é o inverso da rolagem", () => {
+    expect(centerTime(200, 8, 400)).toBe(4);
+    expect(centerTime(0, 8, 400)).toBe(0);
+    expect(centerTime(9999, 8, 400)).toBe(8);
+  });
+  it("régua escolhe passo legível pelo zoom", () => {
+    expect(rulerStepSeconds(50)).toBe(2); // 8s em 400px
+    expect(rulerStepSeconds(600)).toBe(0.5);
+    expect(rulerStepSeconds(2)).toBe(60); // música longa sem zoom
+    expect(rulerStepSeconds(0)).toBe(10);
   });
 });
