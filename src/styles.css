@@ -6593,3 +6593,70 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 .playhead-knob { height: 11px; width: 24px; margin-left: -12px; font-size: 8px; }
 .lane-row-edit-move .playhead-knob,
 .lane-row-edit-cut .playhead-knob { pointer-events: none; opacity: 0.45; }
+
+/* Esticar / Dividir / Fade (estilo CapCut) na barra do play. */
+.limit-track-options {
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.limit-track-options::-webkit-scrollbar { display: none; }
+.limit-track-options > * { flex: 0 0 auto; }
+.limit-edit-value-keep { display: inline !important; }
+.limit-fade-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--muted);
+}
+.limit-fade-control input[type="range"] {
+  width: 74px;
+  accent-color: var(--accent);
+  margin: 0;
+}
+.mixer-track-lanes .lane-row-edit-stretch .clip-handle,
+.mixer-track-lanes .lane-row-edit-fade .clip-handle { width: 30px; }
+.lane-row-edit-stretch .mixer-clip-block,
+.lane-row-edit-fade .mixer-clip-block {
+  box-shadow: 0 0 0 2px var(--accent) inset;
+}
+.lane-row-edit-stretch .playhead-knob,
+.lane-row-edit-fade .playhead-knob { pointer-events: none; opacity: 0.45; }
+.clip-fade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+.clip-fade-in {
+  left: 0;
+  background: linear-gradient(90deg, rgba(0,0,0,0.72), rgba(0,0,0,0));
+}
+.clip-fade-out {
+  right: 0;
+  background: linear-gradient(270deg, rgba(0,0,0,0.72), rgba(0,0,0,0));
+}
+.clip-stretch-badge {
+  position: absolute;
+  top: 1px;
+  right: 16px;
+  z-index: 3;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.5;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: rgba(0,0,0,0.65);
+  color: #fff;
+  pointer-events: none;
+}
+.limit-track-options .lane-track-menu-name {
+  max-width: 34%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.limit-edit-mode .lane-track-menu-name { max-width: none; }

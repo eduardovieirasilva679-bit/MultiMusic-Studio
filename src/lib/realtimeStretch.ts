@@ -40,7 +40,11 @@ export interface RealtimeSegment {
 
 function clampRateValue(rate: number): number {
   if (!Number.isFinite(rate) || rate <= 0) return 1;
-  return Math.min(2, Math.max(0.5, rate));
+  // BPM vale 0,5–2; faixa esticada (25%–400%) divide a taxa pelo fator,
+  // então o motor aceita 0,125 (BPM metade + esticar 400%) até 8
+  // (BPM dobro + encolher a 25%). Nos extremos a qualidade cai, mas o
+  // tom continua o mesmo e a duração é a pedida.
+  return Math.min(8, Math.max(0.125, rate));
 }
 
 function clampSemitonesValue(semitones: number): number {

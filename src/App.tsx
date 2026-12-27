@@ -55,12 +55,19 @@ import {
   saveRecording,
 } from "./lib/recordingStore";
 import {
+  MAX_FADE_SECONDS,
   clipSpan,
   defaultClipEdit,
+  fadeGainAt,
   isClipEdited,
   mapClipSegments,
   moveClip,
   normalizeClipEdit,
+  splitClipAt,
+  stretchClipEnd,
+  stretchClipStart,
+  stretchClipToLength,
+  stretchToProjectEnd,
   trimClipEnd,
   trimClipStart,
 } from "./lib/clipEdit";
@@ -184,18 +191,97 @@ type Track = {
   /** true enquanto o arquivo ainda está decodificando: o canal já está
    *  na mesa (nome/cor/fader), mas ainda não toca. */
   loading?: boolean;
-  /** Edição do bloco na linha da música (movimentar/cortar). */
+  /** Edição do bloco na linha da música (movimentar/cortar/esticar/fade). */
   offset?: number;
   trimStart?: number;
   trimEnd?: number;
+  stretch?: number;
+  fadeIn?: number;
+  fadeOut?: number;
 };
 
 /** Edição normalizada do bloco de uma faixa. */
 function clipOf(track: Track): ClipEdit {
   return normalizeClipEdit(
-    { offset: track.offset, trimStart: track.trimStart, trimEnd: track.trimEnd },
+    {
+      offset: track.offset,
+      trimStart: track.trimStart,
+      trimEnd: track.trimEnd,
+      stretch: track.stretch,
+      fadeIn: track.fadeIn,
+      fadeOut: track.fadeOut,
+    },
     track.duration
   );
+}
+
+/**
+ * Pontos do envelope de fade (elapsed musical -> ganho) para agendar
+ * no nó de ganho: cruza os trechos da linha da música que a faixa toca
+ * (com ou sem repetições) com os limites do fade. Sem fade, um ponto
+ * só com ganho 1.
+ */
+function fadeAutomationPoints(
+  edit: ClipEdit,
+  timelineSegs: readonly {
+    elapsedStart: number;
+    musicalStart: number;
+    musicalEnd: number;
+    infinite?: boolean;
+  }[],
+  wall: number
+): { elapsed: number; gain: number }[] {
+  if (edit.fadeIn <= 0 && edit.fadeOut <= 0) {
+    return [{ elapsed: 0, gain: 1 }];
+  }
+  const span = clipSpan(edit);
+  const marks = [span.start, span.start + edit.fadeIn, span.end - edit.fadeOut, span.end];
+  const points: { elapsed: number; gain: number }[] = [];
+  for (const seg of timelineSegs) {
+    const candidates = [seg.musicalStart, seg.musicalEnd, ...marks].filter(
+      (m) => m >= seg.musicalStart && m <= seg.musicalEnd
+    );
+    for (const musical of candidates) {
+      const elapsed = seg.elapsedStart + (musical - seg.musicalStart);
+      if (elapsed < -0.001 || elapsed > wall + 0.001) continue;
+      points.push({ elapsed: Math.max(0, elapsed), gain: fadeGainAt(edit, musical) });
+    }
+    if (seg.infinite) break; // fade vale na primeira passagem do loop
+  }
+  points.sort((a, b) => a.elapsed - b.elapsed);
+  const deduped: { elapsed: number; gain: number }[] = [];
+  for (const point of points) {
+    const last = deduped[deduped.length - 1];
+    if (last && Math.abs(last.elapsed - point.elapsed) < 0.001) {
+      last.gain = point.gain;
+    } else {
+      deduped.push({ ...point });
+    }
+  }
+  return deduped.length ? deduped : [{ elapsed: 0, gain: 1 }];
+}
+
+/** Agenda o envelope de fade num parâmetro de ganho. */
+function scheduleFade(
+  param: AudioParam,
+  edit: ClipEdit,
+  timelineSegs: readonly {
+    elapsedStart: number;
+    musicalStart: number;
+    musicalEnd: number;
+    infinite?: boolean;
+  }[],
+  wall: number,
+  ctxStart: number,
+  rate: number
+) {
+  const points = fadeAutomationPoints(edit, timelineSegs, wall);
+  param.cancelScheduledValues(ctxStart);
+  points.forEach((point, i) => {
+    const at = ctxStart + point.elapsed / rate;
+    if (i === 0) param.setValueAtTime(point.gain, Math.max(ctxStart, at));
+    else param.linearRampToValueAtTime(point.gain, at);
+  });
 }
 function clipEndOf(track: Track): number {
   return clipSpan(clipOf(track)).end;
@@ -302,6 +388,9 @@ function readTrackEdits(): Record<string, ClipEdit> {
           offset: typeof v.offset === "number" ? v.offset : 0,
           trimStart: typeof v.trimStart === "number" ? v.trimStart : 0,
           trimEnd: typeof v.trimEnd === "number" ? v.trimEnd : 0,
+          stretch: typeof v.stretch === "number" ? v.stretch : 1,
+          fadeIn: typeof v.fadeIn === "number" ? v.fadeIn : 0,
+          fadeOut: typeof v.fadeOut === "number" ? v.fadeOut : 0,
         };
       }
     }
@@ -1142,7 +1231,7 @@ export default function App() {
   // MOVER (arrastar o bloco movimenta) ou CORTAR (alças nas bordas).
   const [laneEditMode, setLaneEditMode] = useState<{
     trackId: string;
-    mode: "move" | "cut";
+    mode: "move" | "cut" | "stretch" | "fade";
   } | null>(null);
   const laneLongPress = useRef<null | {
     pointerId: number;
@@ -1474,7 +1563,7 @@ export default function App() {
   const realtimeNodes = useRef<
     Map<string, { buffer: AudioBuffer; node: AudioWorkletNode }>
   >(new Map());
-  const activeRealtimeNodes = useRef<Set<AudioWorkletNode>>(new Set());
+  const activeRealtimeNodes = useRef<Map<AudioWorkletNode, number>>(new Map());
   const pendingPlay = useRef<{ startAt: number; reason?: string } | null>(null);
   const sourcesByTrack = useRef<Map<string, AudioBufferSourceNode[]>>(new Map());
   const nodes = useRef<Map<string, TrackNodes>>(new Map());
@@ -1483,6 +1572,7 @@ export default function App() {
   const playback = useRef<Playback | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrubRef = useRef<number | null>(null);
+  const displayPositionRef = useRef(0);
   const meterBuffer = useRef<Float32Array>(new Float32Array(2048));
   const planTimer = useRef<number | null>(null);
   const planSchedule = useRef<{ pb: Playback; nextTransition: number } | null>(
@@ -1540,6 +1630,9 @@ export default function App() {
           | "offset"
           | "trimStart"
           | "trimEnd"
+          | "stretch"
+          | "fadeIn"
+          | "fadeOut"
         >
         >;
         markers: Marker[];
@@ -1936,8 +2029,15 @@ export default function App() {
     ? Math.round(effectiveBpm(originalBpm, targetBpm) * 100) / 100
     : originalBpm;
   const effectiveSemitones = pitchChangeEnabled ? semitones : 0;
-  const transformKey = `${playbackRate.toFixed(4)}|${effectiveSemitones}`;
-  const needsTransform = playbackRate !== 1 || effectiveSemitones !== 0;
+  const stretchSignature = tracks
+    .map((t) => `${t.id}:${(t.stretch ?? 1).toFixed(4)}`)
+    .join(",");
+  const anyStretch = tracks.some(
+    (t) => Math.abs((t.stretch ?? 1) - 1) > 0.001
+  );
+  const transformKey = `${playbackRate.toFixed(4)}|${effectiveSemitones}|${stretchSignature}`;
+  const needsTransform =
+    playbackRate !== 1 || effectiveSemitones !== 0 || anyStretch;
   // Tempo real guarda uma cópia dos dados de cada faixa no worklet:
   // acima deste total decodificado, cai para o cálculo prévio com
   // aviso, em vez de dobrar a memória e travar o celular.
@@ -2787,7 +2887,7 @@ export default function App() {
       });
     });
     sourcesByTrack.current.clear();
-    activeRealtimeNodes.current.forEach((node) => {
+    activeRealtimeNodes.current.forEach((_stretch, node) => {
       try {
         node.port.postMessage({ type: "stop" });
         node.disconnect();
@@ -3141,6 +3241,9 @@ export default function App() {
       offset: edit.offset,
       trimStart: edit.trimStart,
       trimEnd: edit.trimEnd,
+      stretch: edit.stretch,
+      fadeIn: edit.fadeIn,
+      fadeOut: edit.fadeOut,
     });
   };
 
@@ -3216,6 +3319,68 @@ export default function App() {
     showStatus(
       "success",
       `Faixa “${name}” duplicada com o mesmo corte; arraste o bloco dela na linha da música para outra posição.`
+    );
+  };
+
+  /** Dividir a faixa em duas onde está a linha do play (CapCut). */
+  const splitTrack = (track: Track) => {
+    if (tracksRefEarly.current.length >= MAX_TRACKS) {
+      showStatus(
+        "error",
+        `A mesa já tem ${MAX_TRACKS} faixas, o máximo. Remova uma para dividir.`
+      );
+      return;
+    }
+    const current =
+      tracksRefEarly.current.find((t) => t.id === track.id) ?? track;
+    const clip = clipOf(current);
+    const at = displayPositionRef.current;
+    const parts = splitClipAt(clip, at, current.duration);
+    if (!parts) {
+      showStatus(
+        "info",
+        `Para dividir ${current.name}, coloque a linha do play no meio dela (toque na forma de onda) e tente de novo.`
+      );
+      return;
+    }
+    pushEditUndo();
+    const used = new Set(
+      tracksRefEarly.current.map((t) => t.name.toLowerCase())
+    );
+    let name = `${current.name} 2`;
+    let suffix = 3;
+    while (used.has(name.toLowerCase())) {
+      name = `${current.name} ${suffix}`;
+      suffix += 1;
+    }
+    const left: Track = {
+      ...current,
+      trimEnd: parts.left.trimEnd,
+      fadeOut: parts.left.fadeOut,
+    };
+    const right: Track = {
+      ...current,
+      id: newId(),
+      name,
+      solo: false,
+      offset: parts.right.offset,
+      trimStart: parts.right.trimStart,
+      fadeIn: parts.right.fadeIn,
+    };
+    const buffer = buffers.current.get(current.id);
+    if (buffer) buffers.current.set(right.id, buffer);
+    setTracks((old) => {
+      const index = old.findIndex((t) => t.id === current.id);
+      if (index < 0) return old;
+      const next = [...old];
+      next.splice(index, 1, left, right);
+      return next;
+    });
+    saveTrackEdit(left.sourceName, parts.left, left.duration);
+    if (playingRef.current) restartAfterEdit.current = true;
+    showStatus(
+      "success",
+      `“${current.name}” dividida em ${formatTime(at)}: agora são duas faixas editáveis.`
     );
   };
 
@@ -3647,6 +3812,9 @@ export default function App() {
                 offset: savedEdit.offset,
                 trimStart: savedEdit.trimStart,
                 trimEnd: savedEdit.trimEnd,
+                stretch: savedEdit.stretch,
+                fadeIn: savedEdit.fadeIn,
+                fadeOut: savedEdit.fadeOut,
               };
               return readyTrack;
             })
@@ -3777,6 +3945,9 @@ export default function App() {
           | "offset"
           | "trimStart"
           | "trimEnd"
+          | "stretch"
+          | "fadeIn"
+          | "fadeOut"
         >
     > = {};
     tracksRef.current.forEach((t) => {
@@ -3790,6 +3961,9 @@ export default function App() {
         offset: t.offset,
         trimStart: t.trimStart,
         trimEnd: t.trimEnd,
+        stretch: t.stretch,
+        fadeIn: t.fadeIn,
+        fadeOut: t.fadeOut,
       };
     });
     songSettings.current.set(id, { tracks: settings, markers: markersRef.current });
@@ -3854,6 +4028,9 @@ export default function App() {
           offset: savedEdit.offset,
           trimStart: savedEdit.trimStart,
           trimEnd: savedEdit.trimEnd,
+          stretch: savedEdit.stretch,
+          fadeIn: savedEdit.fadeIn,
+          fadeOut: savedEdit.fadeOut,
         };
         return { track, buffer: entry.buffer };
       }
@@ -4241,7 +4418,7 @@ export default function App() {
           (_, ch) => Float32Array.from(original.getChannelData(ch))
         );
         const transformed = await transformChannelsAsync(copies, {
-          durationRatio: 1 / playbackRate,
+          durationRatio: clipOf(track).stretch / playbackRate,
           semitones: effectiveSemitones,
         });
         if (!transformed) continue;
@@ -4293,13 +4470,15 @@ export default function App() {
           ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
           : originalBuffer;
         const planGain = offline.createGain();
+        const fadeGain = offline.createGain();
         const gain = offline.createGain();
         const pan = offline.createStereoPanner();
         const audible =
           onlyTrackId !== null || (!track.mute && (!hasSolo || track.solo));
         gain.gain.value = audible ? track.volume : 0;
         pan.pan.value = track.pan;
-        planGain.connect(gain);
+        planGain.connect(fadeGain);
+        fadeGain.connect(gain);
         gain.connect(pan);
         pan.connect(master);
         const clip = clipOf(track);
@@ -4348,11 +4527,20 @@ export default function App() {
           return source;
         };
         if (!program) {
-          // Bloco editado: começa no offset, do corte inicial ao final.
+          scheduleFade(
+            fadeGain.gain,
+            clip,
+            [{ elapsedStart: 0, musicalStart: 0, musicalEnd: duration }],
+            duration,
+            0,
+            rate
+          );
+          // Bloco editado: começa no offset, do corte inicial ao final
+          // (buffer já esticado pelo fator da faixa).
           makeSource().start(
             clip.offset / rate,
-            clip.trimStart / rate,
-            (clip.trimEnd - clip.trimStart) / rate
+            (clip.trimStart * clip.stretch) / rate,
+            ((clip.trimEnd - clip.trimStart) * clip.stretch) / rate
           );
         } else {
           const trackProgram = buildRepeatProgram(
@@ -4375,11 +4563,12 @@ export default function App() {
               };
             })
             .filter((seg) => seg.musicalEnd > seg.musicalStart);
+          scheduleFade(fadeGain.gain, clip, timelineSegs, musical, 0, rate);
           mapClipSegments(timelineSegs, clip).forEach((seg) => {
             makeSource().start(
               seg.elapsedStart / rate,
-              seg.musicalStart / rate,
-              (seg.musicalEnd - seg.musicalStart) / rate
+              (seg.musicalStart * clip.stretch) / rate,
+              ((seg.musicalEnd - seg.musicalStart) * clip.stretch) / rate
             );
           });
         }
@@ -4676,6 +4865,7 @@ export default function App() {
           ? stretchedBuffers.current.get(track.id)?.buffer ?? originalBuffer
           : originalBuffer;
       const planGain = context.createGain();
+      const fadeGain = context.createGain();
       const gain = context.createGain();
       const pan = context.createStereoPanner();
       const analyser = context.createAnalyser();
@@ -4683,7 +4873,8 @@ export default function App() {
       const audible = !track.mute && (!hasSolo || track.solo);
       gain.gain.value = audible ? track.volume : 0;
       pan.pan.value = track.pan;
-      planGain.connect(gain);
+      planGain.connect(fadeGain);
+      fadeGain.connect(gain);
       gain.connect(pan);
       pan.connect(analyser);
       analyser.connect(masterGainRef.current!);
@@ -4767,19 +4958,28 @@ export default function App() {
             }
           });
         }
+        // Fade da faixa: envelope no ganho a partir dos trechos da
+        // linha da música (antes de virar trechos do arquivo).
+        scheduleFade(fadeGain.gain, clip, audioSegs, wall, ctxStart, rate);
         // Bloco editado: trechos da linha da música viram trechos do
-        // arquivo (offset/corte), para os dois motores tocarem igual.
+        // arquivo (offset/corte/esticamento), para os dois motores
+        // tocarem igual.
         audioSegs = mapClipSegments(audioSegs, clip);
         if (useRealtime) {
           // Motor em tempo real: lê os dados originais da faixa e
           // aplica andamento/tom em fluxo, com os mesmos trechos.
+          // Faixa esticada: taxa dividida pelo fator e elapsed dos
+          // trechos na mesma razão — duração muda, tom não.
           const node = realtimeNodeFor(context, track.id, originalBuffer);
           node.connect(planGain);
-          activeRealtimeNodes.current.add(node);
+          activeRealtimeNodes.current.set(node, clip.stretch);
           node.port.postMessage({
             type: "start",
-            segments: audioSegs,
-            rate,
+            segments: audioSegs.map((seg) => ({
+              ...seg,
+              elapsedStart: seg.elapsedStart / clip.stretch,
+            })),
+            rate: rate / clip.stretch,
             semitones: effectiveSemitones,
             startFrame: Math.round(ctxStart * context.sampleRate),
           });
@@ -4794,19 +4994,22 @@ export default function App() {
             source.playbackRate.value = 1;
             source.connect(planGain);
             sources.push(source);
+            // Buffer calculado já vem esticado pelo fator da faixa:
+            // posição/duração dentro dele escalam pelo stretch.
             if (seg.infinite) {
               source.loop = true;
-              source.loopStart = seg.musicalStart / posDivisor;
-              source.loopEnd = seg.musicalEnd / posDivisor;
+              source.loopStart = (seg.musicalStart * clip.stretch) / posDivisor;
+              source.loopEnd = (seg.musicalEnd * clip.stretch) / posDivisor;
               source.start(
                 ctxStart + seg.elapsedStart / rate,
-                seg.musicalStart / posDivisor
+                (seg.musicalStart * clip.stretch) / posDivisor
               );
             } else {
               source.start(
                 ctxStart + seg.elapsedStart / rate,
-                seg.musicalStart / posDivisor,
-                (seg.musicalEnd - seg.musicalStart) / posDivisor
+                (seg.musicalStart * clip.stretch) / posDivisor,
+                ((seg.musicalEnd - seg.musicalStart) * clip.stretch) /
+                  posDivisor
               );
             }
           });
@@ -5021,10 +5224,10 @@ export default function App() {
       }
       pb.transformKey = key;
       pb.transformQuality = true;
-      activeRealtimeNodes.current.forEach((node) => {
+      activeRealtimeNodes.current.forEach((nodeStretch, node) => {
         node.port.postMessage({
           type: "params",
-          rate,
+          rate: rate / nodeStretch,
           semitones: semitonesNow,
           applyFrame: Math.round(applyTime * context.sampleRate),
         });
@@ -5244,7 +5447,7 @@ export default function App() {
       if (!original) continue;
       const length = Math.max(
         1,
-        Math.round(original.length / rate)
+        Math.round((original.length * clipOf(track).stretch) / rate)
       );
       partials.set(
         track.id,
@@ -5290,10 +5493,11 @@ export default function App() {
       const original = buffers.current.get(track.id);
       if (!buffer || !original) return;
       const sr = original.sampleRate;
-      const trim = Math.round(((chunk.a - sliceStart) / rate) * sr);
-      const offset = Math.round((chunk.a / rate) * sr);
+      const trackStretch = clipOf(track).stretch;
+      const trim = Math.round(((chunk.a - sliceStart) * trackStretch) / rate * sr);
+      const offset = Math.round(((chunk.a * trackStretch) / rate) * sr);
       const placeLength = Math.min(
-        Math.round(((chunk.b - chunk.a) / rate) * sr),
+        Math.round((((chunk.b - chunk.a) * trackStretch) / rate) * sr),
         buffer.length - offset
       );
       if (placeLength <= 0) return;
@@ -5412,7 +5616,7 @@ export default function App() {
             {
               id: task.track.id,
               buffers: buffersToSend,
-              durationRatio: 1 / rate,
+              durationRatio: clipOf(task.track).stretch / rate,
               semitones: semitonesNow,
             },
             buffersToSend
@@ -5421,7 +5625,10 @@ export default function App() {
       } else {
         const result = await transformChannelsAsync(
           copies,
-          { durationRatio: 1 / rate, semitones: semitonesNow },
+          {
+            durationRatio: clipOf(task.track).stretch / rate,
+            semitones: semitonesNow,
+          },
           { isCancelled: () => stretchGeneration.current !== generation }
         );
         if (!result) return;
@@ -6243,6 +6450,7 @@ export default function App() {
   };
 
   const displayPosition = scrub ?? position;
+  displayPositionRef.current = displayPosition;
   useEffect(() => {
     const el = lanesRef.current;
     if (!el) return;
@@ -7879,7 +8087,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · arrastar move e expande
+                Versão 2026.12.27 · esticar, dividir e fade
               </p>
             </div>
           </div>
@@ -8300,8 +8508,16 @@ export default function App() {
                                 <span
                                   className="clip-handle clip-handle-left"
                                   role="button"
-                                  aria-label={`Cortar o início de ${track.name}`}
-                                  title="Arraste para cortar o início"
+                                  aria-label={
+                                    editModeHere === "stretch"
+                                      ? `Esticar o início de ${track.name}`
+                                      : `Cortar o início de ${track.name}`
+                                  }
+                                  title={
+                                    editModeHere === "stretch"
+                                      ? "Arraste para esticar sem mudar o tom"
+                                      : "Arraste para cortar o início"
+                                  }
                                   onPointerDown={(e) => {
                                     const startClip = clipOf(track);
                                     pushEditUndo();
@@ -8310,9 +8526,11 @@ export default function App() {
                                       (delta) =>
                                         applyClipEdit(
                                           track,
-                                          principal
-                                            ? normalizeClipEdit({ ...startClip, offset: 0, trimStart: startClip.trimStart + delta }, track.duration)
-                                            : trimClipStart(startClip, delta, track.duration)
+                                          editModeHere === "stretch"
+                                            ? stretchClipStart(startClip, delta, track.duration)
+                                            : principal
+                                              ? normalizeClipEdit({ ...startClip, offset: 0, trimStart: startClip.trimStart + delta / startClip.stretch }, track.duration)
+                                              : trimClipStart(startClip, delta, track.duration)
                                         ),
                                       commit
                                     );
@@ -8338,17 +8556,50 @@ export default function App() {
                                     );
                                   })}
                                 </span>
+                                {clip.fadeIn > 0 && span.length > 0 && (
+                                  <span
+                                    className="clip-fade clip-fade-in"
+                                    aria-hidden="true"
+                                    style={{ width: `${Math.min(100, (clip.fadeIn / span.length) * 100)}%` }}
+                                  />
+                                )}
+                                {clip.fadeOut > 0 && span.length > 0 && (
+                                  <span
+                                    className="clip-fade clip-fade-out"
+                                    aria-hidden="true"
+                                    style={{ width: `${Math.min(100, (clip.fadeOut / span.length) * 100)}%` }}
+                                  />
+                                )}
+                                {Math.abs(clip.stretch - 1) > 0.001 && (
+                                  <span className="clip-stretch-badge" aria-hidden="true">
+                                    {Math.round(clip.stretch * 100)}%
+                                  </span>
+                                )}
                                 <span
                                   className="clip-handle clip-handle-right"
                                   role="button"
-                                  aria-label={`Cortar o fim de ${track.name}`}
-                                  title="Arraste para cortar o fim"
+                                  aria-label={
+                                    editModeHere === "stretch"
+                                      ? `Esticar o fim de ${track.name}`
+                                      : `Cortar o fim de ${track.name}`
+                                  }
+                                  title={
+                                    editModeHere === "stretch"
+                                      ? "Arraste para esticar sem mudar o tom"
+                                      : "Arraste para cortar o fim"
+                                  }
                                   onPointerDown={(e) => {
                                     const startClip = clipOf(track);
                                     pushEditUndo();
                                     startLaneDrag(
                                       e,
-                                      (delta) => applyClipEdit(track, trimClipEnd(startClip, delta, track.duration)),
+                                      (delta) =>
+                                        applyClipEdit(
+                                          track,
+                                          editModeHere === "stretch"
+                                            ? stretchClipEnd(startClip, delta, track.duration)
+                                            : trimClipEnd(startClip, delta, track.duration)
+                                        ),
                                       commit
                                     );
                                   }}
@@ -8425,15 +8676,42 @@ export default function App() {
                 const editTrack = tracks.find((t) => t.id === laneEditMode.trackId)!;
                 const editIndex = tracks.findIndex((t) => t.id === editTrack.id);
                 const editPrincipal = editIndex === 0;
-                const span = clipSpan(clipOf(editTrack));
+                const editClip = clipOf(editTrack);
+                const span = clipSpan(editClip);
+                const mode = laneEditMode.mode;
+                const modeLabel =
+                  mode === "move"
+                    ? "↔ Mover"
+                    : mode === "cut"
+                      ? "✂ Cortar"
+                      : mode === "stretch"
+                        ? "⇔ Esticar"
+                        : "◐ Fade";
+                const stretchPct = Math.round(editClip.stretch * 100);
+                const otherEnd = Math.max(
+                  0,
+                  ...tracks
+                    .filter((t) => t.id !== editTrack.id && !t.loading)
+                    .map((t) => clipEndOf(t))
+                );
+                const applyAndSave = (next: ClipEdit) => {
+                  pushEditUndo();
+                  applyClipEdit(editTrack, next);
+                  saveTrackEdit(editTrack.sourceName, next, editTrack.duration);
+                  if (playingRef.current) restartAfterEdit.current = true;
+                };
                 return (
                   <div
                     className="limit-track-options limit-edit-mode"
                     role="toolbar"
                     aria-label={
-                      laneEditMode.mode === "move"
+                      mode === "move"
                         ? `Modo mover da faixa ${editTrack.name}: arraste o bloco ou use as setas`
-                        : `Modo cortar da faixa ${editTrack.name}: arraste as alças das bordas`
+                        : mode === "cut"
+                          ? `Modo cortar da faixa ${editTrack.name}: arraste as alças das bordas`
+                          : mode === "stretch"
+                            ? `Modo esticar da faixa ${editTrack.name}: arraste as bordas para esticar sem mudar o tom, ou toque em até o final`
+                            : `Fade da faixa ${editTrack.name}: ajuste o fade-in e o fade-out em segundos`
                     }
                     onKeyDown={(e) => {
                       if (e.key === "Escape") setLaneEditMode(null);
@@ -8443,15 +8721,18 @@ export default function App() {
                       className="lane-track-menu-name"
                       style={{ borderColor: editTrack.color }}
                     >
-                      {laneEditMode.mode === "move" ? "↔ Mover" : "✂ Cortar"} {editIndex + 1}{" "}
-                      {editTrack.name}
-                      <small className="limit-edit-value">
-                        {laneEditMode.mode === "move"
+                      {modeLabel} {editIndex + 1}
+                      <small className="limit-edit-value limit-edit-value-keep">
+                        {mode === "move"
                           ? `começa ${formatTime(span.start)}`
-                          : `${formatTime(span.start)}–${formatTime(span.start + span.length)}`}
+                          : mode === "cut"
+                            ? `${formatTime(span.start)}–${formatTime(span.start + span.length)}`
+                            : mode === "stretch"
+                              ? `${stretchPct}% · ${formatTime(span.length)}`
+                              : `in ${editClip.fadeIn.toFixed(1).replace(".", ",")}s · out ${editClip.fadeOut.toFixed(1).replace(".", ",")}s`}
                       </small>
                     </span>
-                    {laneEditMode.mode === "move" ? (
+                    {mode === "move" ? (
                       <>
                         <button
                           type="button"
@@ -8470,7 +8751,7 @@ export default function App() {
                           ▶
                         </button>
                       </>
-                    ) : (
+                    ) : mode === "cut" ? (
                       <>
                         <span className="limit-edit-label" aria-hidden="true">início</span>
                         <button
@@ -8507,6 +8788,131 @@ export default function App() {
                           ▶
                         </button>
                       </>
+                    ) : mode === "stretch" ? (
+                      <>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn"
+                          data-action="stretch-to-end"
+                          disabled={otherEnd <= 0}
+                          title="Estica esta faixa até terminar junto com a faixa mais longa, sem mudar o tom"
+                          onClick={() => {
+                            const result = stretchToProjectEnd(
+                              editClip,
+                              otherEnd,
+                              editTrack.duration
+                            );
+                            applyAndSave(result.edit);
+                            showStatus(
+                              result.reached ? "success" : "info",
+                              result.reached
+                                ? `“${editTrack.name}” esticada até o final (${Math.round(result.edit.stretch * 100)}%, ${formatTime(clipSpan(result.edit).length)}), sem mudar o tom.`
+                                : `“${editTrack.name}” esticou até o limite de 400% (${formatTime(clipSpan(result.edit).length)}) e ainda não alcança o final (${formatTime(otherEnd)}). Nos extremos o som perde qualidade.`
+                            );
+                          }}
+                        >
+                          até o final
+                        </button>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn limit-fine-btn"
+                          aria-label="Encolher a faixa um pouco"
+                          onClick={() =>
+                            applyAndSave(
+                              stretchClipToLength(
+                                editClip,
+                                span.length / 1.05,
+                                editTrack.duration
+                              )
+                            )
+                          }
+                        >
+                          −
+                        </button>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn limit-fine-btn"
+                          aria-label="Esticar a faixa um pouco"
+                          onClick={() =>
+                            applyAndSave(
+                              stretchClipToLength(
+                                editClip,
+                                span.length * 1.05,
+                                editTrack.duration
+                              )
+                            )
+                          }
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn"
+                          data-action="stretch-reset"
+                          title="Voltar à duração original (100%)"
+                          onClick={() =>
+                            applyAndSave(
+                              normalizeClipEdit(
+                                { ...editClip, stretch: 1 },
+                                editTrack.duration
+                              )
+                            )
+                          }
+                        >
+                          100%
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <label className="limit-fade-control">
+                          <span aria-hidden="true">in</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={Math.min(MAX_FADE_SECONDS, Math.max(0.1, span.length))}
+                            step={0.1}
+                            value={editClip.fadeIn}
+                            aria-label={`Fade-in de ${editTrack.name} em segundos`}
+                            onChange={(e) => {
+                              const next = normalizeClipEdit(
+                                { ...editClip, fadeIn: Number(e.target.value) },
+                                editTrack.duration
+                              );
+                              applyClipEdit(editTrack, next);
+                            }}
+                            onPointerUp={() => commitClipEdit(
+                              tracksRefEarly.current.find((t) => t.id === editTrack.id) ?? editTrack
+                            )}
+                            onKeyUp={() => commitClipEdit(
+                              tracksRefEarly.current.find((t) => t.id === editTrack.id) ?? editTrack
+                            )}
+                          />
+                        </label>
+                        <label className="limit-fade-control">
+                          <span aria-hidden="true">out</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={Math.min(MAX_FADE_SECONDS, Math.max(0.1, span.length))}
+                            step={0.1}
+                            value={editClip.fadeOut}
+                            aria-label={`Fade-out de ${editTrack.name} em segundos`}
+                            onChange={(e) => {
+                              const next = normalizeClipEdit(
+                                { ...editClip, fadeOut: Number(e.target.value) },
+                                editTrack.duration
+                              );
+                              applyClipEdit(editTrack, next);
+                            }}
+                            onPointerUp={() => commitClipEdit(
+                              tracksRefEarly.current.find((t) => t.id === editTrack.id) ?? editTrack
+                            )}
+                            onKeyUp={() => commitClipEdit(
+                              tracksRefEarly.current.find((t) => t.id === editTrack.id) ?? editTrack
+                            )}
+                          />
+                        </label>
+                      </>
                     )}
                     <button
                       type="button"
@@ -8540,6 +8946,7 @@ export default function App() {
                       type="button"
                       role="menuitem"
                       data-action="move"
+                      autoFocus
                       className="lane-track-menu-btn"
                       disabled={actionTrack.loading}
                       title={
@@ -8577,8 +8984,51 @@ export default function App() {
                     <button
                       type="button"
                       role="menuitem"
+                      data-action="stretch"
+                      className="lane-track-menu-btn"
+                      disabled={actionTrack.loading}
+                      title="Esticar ou encolher a faixa arrastando as bordas, sem mudar o tom"
+                      onClick={() => {
+                        setLaneActionTrackId(null);
+                        setLaneEditMode({ trackId: actionTrack.id, mode: "stretch" });
+                        showStatus("info", `Modo esticar: arraste as bordas de ${actionTrack.name} para esticar sem mudar o tom (25% a 400%), ou toque em “até o final”. Nos extremos o som perde qualidade.`);
+                      }}
+                    >
+                      ⇔ Esticar
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="split"
+                      className="lane-track-menu-btn"
+                      disabled={actionTrack.loading}
+                      title="Dividir a faixa em duas onde está a linha do play"
+                      onClick={() => {
+                        setLaneActionTrackId(null);
+                        splitTrack(actionTrack);
+                      }}
+                    >
+                      ✂ Dividir
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="fade"
+                      className="lane-track-menu-btn"
+                      disabled={actionTrack.loading}
+                      title="Fade-in e fade-out da faixa, em segundos"
+                      onClick={() => {
+                        setLaneActionTrackId(null);
+                        setLaneEditMode({ trackId: actionTrack.id, mode: "fade" });
+                        showStatus("info", `Fade de ${actionTrack.name}: arraste as barrinhas in/out (0 a 10 segundos). Vale no play e na exportação.`);
+                      }}
+                    >
+                      ◐ Fade
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
                       data-action="duplicate"
-                      autoFocus
                       className="lane-track-menu-btn"
                       disabled={actionTrack.loading}
                       onClick={() => {

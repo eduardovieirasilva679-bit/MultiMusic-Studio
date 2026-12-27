@@ -1,17 +1,24 @@
 import {
+  clampStretch,
   clipSpan,
   defaultClipEdit,
   isClipEdited,
   mapClipSegments,
   moveClip,
   normalizeClipEdit,
+  stretchClipEnd,
+  stretchClipStart,
+  stretchClipToLength,
+  fadeGainAt,
+  splitClipAt,
+  stretchToProjectEnd,
   trimClipEnd,
   trimClipStart,
 } from "./clipEdit";
 
 describe("edição de bloco da faixa", () => {
   it("padrão é a faixa inteira desde o zero", () => {
-    expect(defaultClipEdit(60)).toEqual({ offset: 0, trimStart: 0, trimEnd: 60 });
+    expect(defaultClipEdit(60)).toEqual({ offset: 0, trimStart: 0, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0 });
     expect(clipSpan(defaultClipEdit(60))).toEqual({ start: 0, end: 60, length: 60 });
     expect(isClipEdited(defaultClipEdit(60), 60)).toBe(false);
   });
@@ -24,10 +31,10 @@ describe("edição de bloco da faixa", () => {
 
   it("cortar o início anda a borda e o corte juntos; expandir volta", () => {
     const cut = trimClipStart(defaultClipEdit(60), 10, 60);
-    expect(cut).toEqual({ offset: 10, trimStart: 10, trimEnd: 60 });
+    expect(cut).toEqual({ offset: 10, trimStart: 10, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0 });
     expect(clipSpan(cut)).toEqual({ start: 10, end: 60, length: 50 });
     const back = trimClipStart(cut, -10, 60);
-    expect(back).toEqual({ offset: 0, trimStart: 0, trimEnd: 60 });
+    expect(back).toEqual({ offset: 0, trimStart: 0, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0 });
     // Não expande além do arquivo nem corta abaixo do mínimo.
     expect(trimClipStart(cut, -30, 60).trimStart).toBe(0);
     expect(clipSpan(trimClipStart(cut, 100, 60)).length).toBeCloseTo(0.5);
@@ -46,13 +53,16 @@ describe("edição de bloco da faixa", () => {
       offset: 0,
       trimStart: 59.5,
       trimEnd: 60,
+      stretch: 1,
+      fadeIn: 0,
+      fadeOut: 0,
     });
   });
 
   it("mapeia trechos da linha para dentro do arquivo, cortando fora do bloco", () => {
     // Bloco começa aos 5s da linha, com corte de 10s no início do arquivo:
     // linha 5..55 = arquivo 10..60.
-    const edit = { offset: 5, trimStart: 10, trimEnd: 60 };
+    const edit = { offset: 5, trimStart: 10, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0 };
     expect(
       mapClipSegments(
         [{ elapsedStart: 0, musicalStart: 0, musicalEnd: 60 }],
@@ -82,5 +92,153 @@ describe("edição de bloco da faixa", () => {
     ).toEqual([
       { elapsedStart: 30, musicalStart: 30, musicalEnd: 50, infinite: true },
     ]);
+  });
+});
+
+describe("esticar a faixa (sem mudar o tom)", () => {
+  it("fator multiplica a duração do bloco e conta como edição", () => {
+    const stretched = { offset: 0, trimStart: 0, trimEnd: 30, stretch: 2, fadeIn: 0, fadeOut: 0 };
+    expect(clipSpan(stretched)).toEqual({ start: 0, end: 60, length: 60 });
+    expect(isClipEdited(stretched, 30)).toBe(true);
+    expect(isClipEdited({ ...stretched, stretch: 1, fadeIn: 0, fadeOut: 0 }, 30)).toBe(false);
+  });
+
+  it("limita o fator entre 25% e 400%", () => {
+    expect(clampStretch(10)).toBe(4);
+    expect(clampStretch(0.01)).toBe(0.25);
+    expect(clampStretch(Number.NaN)).toBe(1);
+    expect(normalizeClipEdit({ stretch: 99 }, 60).stretch).toBe(4);
+    // Edição antiga salva sem stretch continua valendo como 100%.
+    expect(normalizeClipEdit({ offset: 2 }, 60).stretch).toBe(1);
+  });
+
+  it("arrastar a borda direita estica e encolhe, esquerda fixa", () => {
+    const base = defaultClipEdit(30);
+    const longer = stretchClipEnd(base, 30, 30);
+    expect(longer.stretch).toBeCloseTo(2);
+    expect(clipSpan(longer)).toEqual({ start: 0, end: 60, length: 60 });
+    const shorter = stretchClipEnd(base, -15, 30);
+    expect(shorter.stretch).toBeCloseTo(0.5);
+    expect(clipSpan(shorter).length).toBeCloseTo(15);
+    // Teto de 400% e piso de 25% seguram o arrasto.
+    expect(stretchClipEnd(base, 10000, 30).stretch).toBe(4);
+    expect(stretchClipEnd(base, -10000, 30).stretch).toBe(0.25);
+  });
+
+  it("arrastar a borda esquerda mantém o fim fixo e não passa do zero", () => {
+    const base = { offset: 10, trimStart: 0, trimEnd: 30, stretch: 1, fadeIn: 0, fadeOut: 0 };
+    const longer = stretchClipStart(base, -10, 30);
+    expect(clipSpan(longer).start).toBeCloseTo(0);
+    expect(clipSpan(longer).end).toBeCloseTo(40);
+    expect(longer.stretch).toBeCloseTo(40 / 30);
+    const shorter = stretchClipStart(base, 15, 30);
+    expect(clipSpan(shorter).end).toBeCloseTo(40);
+    expect(clipSpan(shorter).length).toBeCloseTo(15);
+  });
+
+  it("esticar até o final iguala a faixa mais longa", () => {
+    // Click de 60s, música de 433s (7:13): fator ~7,2 passa do teto.
+    const click = defaultClipEdit(60);
+    const capped = stretchToProjectEnd(click, 433, 60);
+    expect(capped.reached).toBe(false);
+    expect(clipSpan(capped.edit).end).toBeCloseTo(240);
+    // Click de 180s até 433s: alcança com ~241%.
+    const ok = stretchToProjectEnd(defaultClipEdit(180), 433, 180);
+    expect(ok.reached).toBe(true);
+    expect(clipSpan(ok.edit).end).toBeCloseTo(433);
+    expect(ok.edit.stretch).toBeCloseTo(433 / 180);
+    // Com offset, o alvo desconta onde o bloco começa.
+    const moved = { offset: 10, trimStart: 0, trimEnd: 100, stretch: 1, fadeIn: 0, fadeOut: 0 };
+    expect(clipSpan(stretchToProjectEnd(moved, 210, 100).edit).end).toBeCloseTo(210);
+  });
+
+  it("esticar para uma duração alvo e voltar ao original", () => {
+    const base = { offset: 0, trimStart: 10, trimEnd: 40, stretch: 1, fadeIn: 0, fadeOut: 0 };
+    const stretched = stretchClipToLength(base, 42, 60);
+    expect(stretched.stretch).toBeCloseTo(1.4);
+    expect(clipSpan(stretched).length).toBeCloseTo(42);
+    expect(stretchClipToLength(stretched, 30, 60).stretch).toBeCloseTo(1);
+  });
+
+  it("cortar com esticamento converte o delta da linha para o arquivo", () => {
+    const stretched = { offset: 0, trimStart: 0, trimEnd: 30, stretch: 2, fadeIn: 0, fadeOut: 0 };
+    // Arrastar a borda direita 10s para dentro na linha = 5s de arquivo.
+    const cut = trimClipEnd(stretched, -10, 30);
+    expect(cut.trimEnd).toBeCloseTo(25);
+    expect(clipSpan(cut).length).toBeCloseTo(50);
+    // Início: 10s na linha = 5s de arquivo, offset anda 10s, fim fixo.
+    const cutStart = trimClipStart(stretched, 10, 30);
+    expect(cutStart.trimStart).toBeCloseTo(5);
+    expect(cutStart.offset).toBeCloseTo(10);
+    expect(clipSpan(cutStart).end).toBeCloseTo(60);
+  });
+
+  it("mapeia trechos esticados para dentro do arquivo na razão do fator", () => {
+    // Arquivo de 30s esticado 2x: linha 0..60 = arquivo 0..30.
+    const edit = { offset: 0, trimStart: 0, trimEnd: 30, stretch: 2, fadeIn: 0, fadeOut: 0 };
+    expect(
+      mapClipSegments(
+        [{ elapsedStart: 0, musicalStart: 0, musicalEnd: 60 }],
+        edit
+      )
+    ).toEqual([{ elapsedStart: 0, musicalStart: 0, musicalEnd: 30, infinite: undefined }]);
+    // Começar a ouvir no meio da linha (30s) entra no meio do arquivo (15s).
+    expect(
+      mapClipSegments(
+        [{ elapsedStart: 0, musicalStart: 30, musicalEnd: 60 }],
+        edit
+      )[0].musicalStart
+    ).toBeCloseTo(15);
+  });
+});
+
+describe("dividir a faixa onde está a linha do play", () => {
+  it("divide no meio: durações somam e cada lado é independente", () => {
+    const base = { offset: 0, trimStart: 0, trimEnd: 60, stretch: 1, fadeIn: 2, fadeOut: 3 };
+    const parts = splitClipAt(base, 25, 60)!;
+    expect(clipSpan(parts.left)).toEqual({ start: 0, end: 25, length: 25 });
+    expect(clipSpan(parts.right)).toEqual({ start: 25, end: 60, length: 35 });
+    expect(parts.left.fadeIn).toBe(2);
+    expect(parts.left.fadeOut).toBe(0);
+    expect(parts.right.fadeIn).toBe(0);
+    expect(parts.right.fadeOut).toBe(3);
+  });
+  it("divide faixa esticada respeitando o fator", () => {
+    const base = { offset: 0, trimStart: 0, trimEnd: 30, stretch: 2, fadeIn: 0, fadeOut: 0 };
+    const parts = splitClipAt(base, 20, 30)!;
+    expect(parts.left.trimEnd).toBeCloseTo(10);
+    expect(clipSpan(parts.left).length).toBeCloseTo(20);
+    expect(clipSpan(parts.right).length).toBeCloseTo(40);
+  });
+  it("linha fora do bloco ou na borda devolve null", () => {
+    const base = defaultClipEdit(60);
+    expect(splitClipAt(base, 0, 60)).toBeNull();
+    expect(splitClipAt(base, 60, 60)).toBeNull();
+    expect(splitClipAt(base, 90, 60)).toBeNull();
+    expect(splitClipAt(base, 0.2, 60)).toBeNull();
+    expect(splitClipAt(base, 59.8, 60)).toBeNull();
+  });
+});
+
+describe("fade-in e fade-out da faixa", () => {
+  const edit = { offset: 10, trimStart: 0, trimEnd: 60, stretch: 1, fadeIn: 5, fadeOut: 10 };
+  it("ganho sobe no fade-in, fica 1 no meio e cai no fade-out", () => {
+    expect(fadeGainAt(edit, 5)).toBe(0);
+    expect(fadeGainAt(edit, 10)).toBe(0);
+    expect(fadeGainAt(edit, 12.5)).toBeCloseTo(0.5);
+    expect(fadeGainAt(edit, 15)).toBe(1);
+    expect(fadeGainAt(edit, 40)).toBe(1);
+    expect(fadeGainAt(edit, 65)).toBeCloseTo(0.5);
+    expect(fadeGainAt(edit, 70)).toBe(0);
+    expect(fadeGainAt(edit, 80)).toBe(0);
+  });
+  it("sem fade o ganho é 1 dentro do bloco; fade conta como edição", () => {
+    expect(fadeGainAt(defaultClipEdit(60), 30)).toBe(1);
+    expect(isClipEdited(edit, 60)).toBe(true);
+  });
+  it("normaliza fade acima de 10s ou da duração do bloco", () => {
+    expect(normalizeClipEdit({ fadeIn: 99 }, 60).fadeIn).toBe(10);
+    expect(normalizeClipEdit({ fadeOut: 99, trimEnd: 4 }, 60).fadeOut).toBe(4);
+    expect(normalizeClipEdit({ fadeIn: -2 }, 60).fadeIn).toBe(0);
   });
 });
