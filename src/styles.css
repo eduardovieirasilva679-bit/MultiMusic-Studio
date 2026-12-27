@@ -5167,43 +5167,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 .channel-db-master { font-size: clamp(10px, calc(11.5px * var(--font-scale)), 13px); }
 
 /* ---------- Zoom das pistas (tempo e faixas) ---------- */
-.mixer-songline-head { flex-wrap: wrap; row-gap: 4px; }
-.lane-zoom-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-left: auto;
-}
-.lane-zoom-label {
-  font-size: calc(10.5px * var(--font-scale));
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.lane-zoom-btn {
-  min-width: 34px;
-  min-height: 34px;
-  padding: 2px 6px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-  color: var(--text);
-  font-size: calc(16px * var(--font-scale));
-  font-weight: 900;
-  line-height: 1;
-}
-.lane-zoom-btn:disabled { opacity: 0.35; }
-.lane-zoom-reset { font-size: calc(11.5px * var(--font-scale)); }
-.lane-zoom-value {
-  min-width: 30px;
-  text-align: center;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  font-size: calc(12px * var(--font-scale));
-  color: var(--accent);
-}
-.mixer-track-lanes {
+.mixer-songline-head { flex-wrap: wrap; row-gap: 4px; }.mixer-track-lanes {
   overflow-x: auto;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
@@ -5231,9 +5195,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   box-shadow: -4px 0 8px rgba(0, 0, 0, 0.35);
   padding: 2px;
 }
-@media (orientation: landscape) and (max-height: 500px) {
-  .lane-zoom-btn { min-width: 30px; min-height: 30px; }
-  .mixer-track-row { flex-basis: var(--lane-row-h, 34px); min-height: var(--lane-row-h, 34px); }
+@media (orientation: landscape) and (max-height: 500px) {  .mixer-track-row { flex-basis: var(--lane-row-h, 34px); min-height: var(--lane-row-h, 34px); }
 }
 /* Zoom vertical pequeno: pistas baixas de verdade (mais faixas na tela) */
 .lanes-zoom-y-small .mixer-track-row {
@@ -5243,9 +5205,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 }
 /* Tablet: mais canais sem rolar, pistas e faders maiores */
 @media (min-width: 700px) and (max-width: 1365px) {
-  .channel-bank { --channel-width: 116px; --master-width: 96px; }
-  .lane-zoom-btn { min-width: 38px; min-height: 38px; }
-}
+  .channel-bank { --channel-width: 116px; --master-width: 96px; }}
 /* Computador: mesa profissional em tela cheia, sem rolagem à toa */
 @media (min-width: 1366px) {
   .channel-bank { --channel-width: 128px; --master-width: 104px; }
@@ -5257,9 +5217,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .channel-bank .fader-thumb { width: 40px; height: 48px; }
   .channel-bank .channel-master .fader-thumb { width: 32px; height: 40px; }
   .channel-bank .channel-name-below { min-height: 40px; }
-  .channel-bank .fader-scale-mark:nth-child(n) { display: block; }
-  .lane-zoom-btn { min-width: 38px; min-height: 38px; }
-  .mixer-limit-bar { padding: 8px 12px; }
+  .channel-bank .fader-scale-mark:nth-child(n) { display: block; }  .mixer-limit-bar { padding: 8px 12px; }
 }
 
 /* Avisos discretos: faixa fina de projeto pesado e toast no topo,
@@ -5380,9 +5338,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 }
 .app-shell[data-theme="branco"] .mixer-track-lanes { background: #eef2f5; }
 .app-shell[data-theme="branco"] .mixer-track-row { background: rgba(20, 26, 33, 0.05); }
-.app-shell[data-theme="branco"] .mixer-lane-actions { background: #ffffff; }
-.app-shell[data-theme="branco"] .lane-zoom-btn { background: #ffffff; }
-.app-shell[data-theme="branco"] .status-success { background: #dff5ec; color: #0c4a38; border-color: #5cb894; }
+.app-shell[data-theme="branco"] .mixer-lane-actions { background: #ffffff; }.app-shell[data-theme="branco"] .status-success { background: #dff5ec; color: #0c4a38; border-color: #5cb894; }
 .app-shell[data-theme="branco"] .status-error { background: #fde3e3; color: #7a1414; border-color: #d98a8a; }
 .app-shell[data-theme="branco"] .status-info { background: #e1eefc; color: #123f6e; border-color: #7aa8d8; }
 .app-shell[data-theme="branco"] .memory-warning { background: rgba(240, 201, 76, 0.28); color: #4d3a00; }
@@ -5932,24 +5888,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   align-items: center;
   flex-wrap: nowrap;
   gap: 5px;
-}
-.lane-zoom-controls {
-  margin-left: 0;
-  gap: 2px;
-}
-.lane-zoom-pair-gap {
-  margin-left: 10px;
-}
-.lane-zoom-btn {
-  min-width: 28px;
-  min-height: 28px;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 7px;
-  font-size: 16px;
-}
-.mixer-undo {
+}.mixer-undo {
   min-width: 28px;
   min-height: 28px;
   height: 28px;
@@ -6130,15 +6069,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
     padding: 4px 6px;
     gap: 2px;
   }
-  .mixer-songline-head { min-height: 26px; }
-  .lane-zoom-btn,
-  .mixer-undo {
-    min-width: 26px;
-    width: 26px;
-    min-height: 26px;
-    height: 26px;
-  }
-  .mixer-songline-wave,
+  .mixer-songline-head { min-height: 26px; }  .mixer-songline-wave,
   .mixer-track-lanes { max-height: calc(38dvh - 36px); }
   .mixer-track-row-name { width: 88px; }
   .mixer-limit-bar { min-height: 28px; padding: 1px 4px; }
@@ -6173,15 +6104,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .mixer-songline { max-height: 42dvh; }
   .mixer-songline-wave,
   .mixer-track-lanes { max-height: calc(42dvh - 43px); }
-  .mixer-track-row-name { width: 124px; }
-  .lane-zoom-btn,
-  .mixer-undo {
-    min-width: 30px;
-    width: 30px;
-    min-height: 30px;
-    height: 30px;
-  }
-  .mixer-limit-bar { min-height: 34px; }
+  .mixer-track-row-name { width: 124px; }  .mixer-limit-bar { min-height: 34px; }
   .limit-play, .limit-stop { width: 42px; min-height: 30px; height: 30px; }
   .limit-live-btn { min-width: 36px; min-height: 30px; height: 30px; }
   .limit-chip { min-height: 30px; height: 30px; }
@@ -6228,16 +6151,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
     padding: 3px 5px;
     gap: 2px;
   }
-  .mixer-songline-head { min-height: 24px; }
-  .lane-zoom-btn,
-  .mixer-undo {
-    min-width: 24px;
-    width: 24px;
-    min-height: 24px;
-    height: 24px;
-    font-size: 14px;
-  }
-  .mixer-songline-wave,
+  .mixer-songline-head { min-height: 24px; }  .mixer-songline-wave,
   .mixer-track-lanes {
     height: auto;
     max-height: calc(38dvh - 35px);

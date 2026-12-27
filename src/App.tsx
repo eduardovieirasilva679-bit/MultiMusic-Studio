@@ -8132,7 +8132,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · zoom só com mais e menos
+                Versão 2026.12.27 · zoom só na pinça
               </p>
             </div>
           </div>
@@ -8281,24 +8281,6 @@ export default function App() {
               )}
             <section className="mixer-songline" aria-label="Linha da música">
               <div className="mixer-songline-head">
-                {tracks.length > 0 && (
-                  <span className="lane-zoom-controls" role="group" aria-label="Zoom das pistas">
-                    <button type="button" className="lane-zoom-btn" aria-label="Diminuir zoom do tempo" disabled={laneZoomX <= LANE_ZOOM_X_LEVELS[0]}
-                      onClick={() => setLaneZoomX((z) => stepZoomLevel(z, LANE_ZOOM_X_LEVELS, -1))}>−</button>
-                    <button type="button" className="lane-zoom-btn" aria-label="Aumentar zoom do tempo" disabled={laneZoomX >= LANE_ZOOM_X_LEVELS[LANE_ZOOM_X_LEVELS.length - 1]}
-                      onClick={() => setLaneZoomX((z) => stepZoomLevel(z, LANE_ZOOM_X_LEVELS, 1))}>+</button>
-                    <button type="button" className="lane-zoom-btn lane-zoom-pair-gap" aria-label="Mostrar mais faixas (pistas menores)" disabled={laneZoomY <= LANE_ZOOM_Y_LEVELS[0]}
-                      onClick={() => setLaneZoomY((z) => stepZoomLevel(z, LANE_ZOOM_Y_LEVELS, -1))}>−</button>
-                    <button type="button" className="lane-zoom-btn" aria-label="Faixas maiores (menos faixas na tela)" disabled={laneZoomY >= LANE_ZOOM_Y_LEVELS[LANE_ZOOM_Y_LEVELS.length - 1]}
-                      onClick={() => setLaneZoomY((z) => stepZoomLevel(z, LANE_ZOOM_Y_LEVELS, 1))}>+</button>
-                    {(laneZoomX !== 1 || laneZoomY !== 1) && (
-                      <button type="button" className="lane-zoom-btn lane-zoom-reset" aria-label="Voltar ao zoom normal, música inteira e todas as faixas"
-                        onClick={() => { setLaneZoomX(1); setLaneZoomY(1); if (lanesRef.current) { lanesRef.current.scrollTop = 0; } }}>
-                        ⟲
-                      </button>
-                    )}
-                  </span>
-                )}
                 {editUndoStack.length > 0 && (
                   <button
                     type="button"
