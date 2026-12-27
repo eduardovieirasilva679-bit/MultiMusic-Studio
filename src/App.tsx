@@ -8132,7 +8132,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · mover cortar esticar funcionando
+                Versão 2026.12.27 · zoom só com mais e menos
               </p>
             </div>
           </div>
@@ -8283,13 +8283,11 @@ export default function App() {
               <div className="mixer-songline-head">
                 {tracks.length > 0 && (
                   <span className="lane-zoom-controls" role="group" aria-label="Zoom das pistas">
-                    <span className="lane-zoom-axis" aria-hidden="true">↔</span>
                     <button type="button" className="lane-zoom-btn" aria-label="Diminuir zoom do tempo" disabled={laneZoomX <= LANE_ZOOM_X_LEVELS[0]}
                       onClick={() => setLaneZoomX((z) => stepZoomLevel(z, LANE_ZOOM_X_LEVELS, -1))}>−</button>
                     <button type="button" className="lane-zoom-btn" aria-label="Aumentar zoom do tempo" disabled={laneZoomX >= LANE_ZOOM_X_LEVELS[LANE_ZOOM_X_LEVELS.length - 1]}
                       onClick={() => setLaneZoomX((z) => stepZoomLevel(z, LANE_ZOOM_X_LEVELS, 1))}>+</button>
-                    <span className="lane-zoom-axis" aria-hidden="true">↕</span>
-                    <button type="button" className="lane-zoom-btn" aria-label="Mostrar mais faixas (pistas menores)" disabled={laneZoomY <= LANE_ZOOM_Y_LEVELS[0]}
+                    <button type="button" className="lane-zoom-btn lane-zoom-pair-gap" aria-label="Mostrar mais faixas (pistas menores)" disabled={laneZoomY <= LANE_ZOOM_Y_LEVELS[0]}
                       onClick={() => setLaneZoomY((z) => stepZoomLevel(z, LANE_ZOOM_Y_LEVELS, -1))}>−</button>
                     <button type="button" className="lane-zoom-btn" aria-label="Faixas maiores (menos faixas na tela)" disabled={laneZoomY >= LANE_ZOOM_Y_LEVELS[LANE_ZOOM_Y_LEVELS.length - 1]}
                       onClick={() => setLaneZoomY((z) => stepZoomLevel(z, LANE_ZOOM_Y_LEVELS, 1))}>+</button>

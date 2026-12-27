@@ -5937,13 +5937,8 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   margin-left: 0;
   gap: 2px;
 }
-.lane-zoom-axis {
-  width: 14px;
-  text-align: center;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 900;
-  line-height: 1;
+.lane-zoom-pair-gap {
+  margin-left: 10px;
 }
 .lane-zoom-btn {
   min-width: 28px;

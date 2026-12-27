@@ -614,8 +614,8 @@ arrasto do fader do MASTER com 28-30px de largura no celular.
 
 Selo: "Versão 2026.12.27 · tela mais limpa e compacta". A área das
 pistas perdeu a legenda "LINHA DA MÚSICA" e os textos de zoom: ficam
-só ↔ −/+ (tempo), ↕ −/+ (faixas) e ⟲ quando há zoom, com rótulos
-acessíveis completos. RPT, duplicar e excluir saíram das pistas e
+só −/+ (tempo), −/+ (faixas) e ⟲ quando há zoom, sem símbolos
+nem legendas, com rótulos acessíveis completos. RPT, duplicar e excluir saíram das pistas e
 aparecem ao **segurar a faixa** (toque longo de 550 ms), num menu
 compacto embaixo com fechar tocando fora; Enter/Espaço no nome da
 faixa e Shift+F10 no bloco abrem o mesmo menu pelo teclado. Toque
@@ -658,7 +658,7 @@ da parte de cima por completo. **Tocar no nome da faixa** (toque
 curto, sem segurar) mostra duplicar/excluir **na barra do
 play/stop**, substituindo temporariamente play/tempo/BPM/tom;
 fechar ou tocar fora restaura a barra. Zoom continua só com
-↔ −/+ e ↕ −/+, sem legendas.
+−/+ e −/+, sem símbolos nem legendas.
 
 Busca corrigida: **tocar na forma de onda** move o playhead para
 aquele ponto (tocando ou pausado, o play continua dali) e
@@ -683,3 +683,11 @@ gestos das pistas, simples e definitiva:
   ouvir; segurar o bloco não abre opções (é para arrastar).
 - Com as opções abertas não há mais fundo cobrindo a tela: as
   pistas continuam livres e fechar no ✕ da barra volta ao play.
+
+## Zoom só com mais e menos (2026-12-27)
+
+Selo: "Versão 2026.12.27 · zoom só com mais e menos". A pedido do
+usuário, os símbolos ↔ e ↕ saíram dos controles de zoom das
+pistas: ficam dois pares de − e + (tempo e faixas, separados por
+um respiro), sem legenda, com rótulos acessíveis completos; o ⟲
+de voltar ao normal continua discreto, só quando há zoom.
