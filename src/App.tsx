@@ -1138,6 +1138,12 @@ export default function App() {
   // Tocar numa faixa abre duplicar/excluir na barra do play; RPT só no canal de baixo
   // ocupando a largura da pista.
   const [laneActionTrackId, setLaneActionTrackId] = useState<string | null>(null);
+  // Modo explícito de edição da faixa, escolhido na barra do play:
+  // MOVER (arrastar o bloco movimenta) ou CORTAR (alças nas bordas).
+  const [laneEditMode, setLaneEditMode] = useState<{
+    trackId: string;
+    mode: "move" | "cut";
+  } | null>(null);
   const laneLongPress = useRef<null | {
     pointerId: number;
     trackId: string;
@@ -5668,50 +5674,88 @@ export default function App() {
     setLaneActionTrackId(trackId);
     try { navigator.vibrate?.(18); } catch { /* sem vibração */ }
   };
-  // Gestos nas pistas, por zona: tocar no NOME abre duplicar/excluir
-  // na barra do play; tocar na FORMA DE ONDA/bloco busca a posição;
-  // arrastar perto da LINHA do playhead (±18px) move a posição;
-  // arrastar o bloco movimenta a faixa; borda corta; pinça dá zoom.
+  // Gestos nas pistas, por zona, sem um roubar o outro:
+  // - tocar no NOME abre mover/cortar/duplicar/excluir na barra do play;
+  // - ARRASTAR o bloco movimenta a faixa (sempre, inclusive pegando
+  //   perto do começo/playhead e segurando um pouco antes de arrastar);
+  // - toque curto na forma de onda busca a posição;
+  // - arrastar a LINHA do playhead é pela alça ▼ no topo da pista ou
+  //   pelo fundo da pista perto da linha (nunca por cima do bloco);
+  // - borda corta; pinça dá zoom; um dedo no fundo rola com zoom.
+  const startPlayheadScrub = (e: React.PointerEvent, lane: HTMLElement) => {
+    e.preventDefault();
+    e.stopPropagation();
+    laneTap.current = null;
+    const rect = lane.getBoundingClientRect();
+    const seekAt = (clientX: number) =>
+      clamp((clientX - rect.left) / rect.width, 0, 1) * duration;
+    scrubRef.current = seekAt(e.clientX);
+    setScrub(scrubRef.current);
+    const move = (ev: PointerEvent) => {
+      scrubRef.current = seekAt(ev.clientX);
+      setScrub(scrubRef.current);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (scrubRef.current !== null) commitSeek(scrubRef.current);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
   const lanePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (lanePointers.current.size >= 1) return; // segundo dedo: pinça
     const target = e.target as HTMLElement;
+    if (target.closest(".playhead-knob")) return; // a alça cuida do gesto
     const row = target.closest<HTMLElement>("[data-lane-track-id]");
     const trackId = row?.dataset.laneTrackId;
     const lane = target.closest<HTMLElement>(".mixer-track-lane");
-    if (lane && duration > 0 && !target.closest(".mixer-track-row-name")) {
+    const onBlock = !!target.closest(".clip-block, .clip-handle");
+    // Playhead pelo fundo da pista: só fora do bloco, para nunca
+    // roubar o arrasto de mover a faixa (regressão de 2026-12-27).
+    if (lane && duration > 0 && !onBlock && !target.closest(".mixer-track-row-name")) {
       const rect = lane.getBoundingClientRect();
       const playheadX = rect.left + clamp(displayPosition / duration, 0, 1) * rect.width;
       if (Math.abs(e.clientX - playheadX) <= 18) {
-        e.preventDefault();
-        e.stopPropagation();
-        laneTap.current = null;
-        const seekAt = (clientX: number) =>
-          clamp((clientX - rect.left) / rect.width, 0, 1) * duration;
-        scrubRef.current = seekAt(e.clientX);
-        setScrub(scrubRef.current);
-        const move = (ev: PointerEvent) => {
-          scrubRef.current = seekAt(ev.clientX);
-          setScrub(scrubRef.current);
-        };
-        const up = () => {
-          window.removeEventListener("pointermove", move);
-          window.removeEventListener("pointerup", up);
-          window.removeEventListener("pointercancel", up);
-          if (scrubRef.current !== null) commitSeek(scrubRef.current);
-        };
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", up);
-        window.addEventListener("pointercancel", up);
+        startPlayheadScrub(e, lane);
         return;
       }
     }
+    const inEditMode = !!trackId && laneEditMode?.trackId === trackId;
     laneTap.current =
       trackId && target.closest(".mixer-track-row-name")
         ? { pointerId: e.pointerId, trackId, kind: "options", startX: e.clientX, startY: e.clientY, at: performance.now() }
-        : trackId && target.closest(".clip-block") && !target.closest(".clip-handle")
+        : trackId && onBlock && !target.closest(".clip-handle") && !inEditMode
           ? { pointerId: e.pointerId, trackId, kind: "seek", startX: e.clientX, startY: e.clientY, at: performance.now() }
           : null;
+  };
+  // Ajuste fino dos modos MOVER/CORTAR pelos botões da barra do play.
+  const fineEditTrack = (
+    track: Track,
+    principal: boolean,
+    what: "move" | "cut-start" | "cut-end",
+    delta: number
+  ) => {
+    const current = tracksRefEarly.current.find((t) => t.id === track.id) ?? track;
+    const clip = clipOf(current);
+    pushEditUndo();
+    const next =
+      what === "move"
+        ? moveClip(clip, delta)
+        : what === "cut-start"
+          ? principal
+            ? normalizeClipEdit(
+                { ...clip, offset: 0, trimStart: clip.trimStart + delta },
+                current.duration
+              )
+            : trimClipStart(clip, delta, current.duration)
+          : trimClipEnd(clip, delta, current.duration);
+    applyClipEdit(current, next);
+    saveTrackEdit(current.sourceName, next, current.duration);
+    if (playingRef.current) restartAfterEdit.current = true;
   };
   const lanePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
@@ -5756,7 +5800,9 @@ export default function App() {
         };
     const row = target.closest<HTMLElement>("[data-lane-track-id]");
     const trackId = row?.dataset.laneTrackId;
-    if (trackId) {
+    // Toque longo só no NOME: segurar o bloco para arrastar não pode
+    // abrir opções nem cancelar o arrasto no meio (regressão).
+    if (trackId && target.closest(".mixer-track-row-name")) {
       cancelLaneLongPress();
       const pointerId = e.pointerId;
       laneLongPress.current = {
@@ -5906,6 +5952,23 @@ export default function App() {
       }
     }
   };
+
+  // Rede de segurança dos gestos: ponteiro que solta fora das pistas
+  // (overlay, captura, troca de tela) nunca fica preso virando uma
+  // falsa pinça no próximo toque.
+  useEffect(() => {
+    const forget = (ev: PointerEvent) => {
+      if (lanePointers.current.delete(ev.pointerId) && lanePointers.current.size < 2) {
+        lanePinch.current = null;
+      }
+    };
+    window.addEventListener("pointerup", forget);
+    window.addEventListener("pointercancel", forget);
+    return () => {
+      window.removeEventListener("pointerup", forget);
+      window.removeEventListener("pointercancel", forget);
+    };
+  }, []);
 
   const addMarker = (name: string) => {
     if (tracks.length === 0 || duration <= 0) {
@@ -7814,7 +7877,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · canais finos igual ao Master, com RPT embaixo
+                Versão 2026.12.27 · mover e cortar a faixa
               </p>
             </div>
           </div>
@@ -8030,14 +8093,17 @@ export default function App() {
                   aria-valuenow={Math.round(displayPosition)}
                   aria-valuetext={`${formatTime(displayPosition)} de ${formatTime(duration)}`}
                   onPointerDown={(e) => {
-                    if ((e.target as HTMLElement).closest(".mixer-track-row-name, .clip-block, .clip-handle")) return;
+                    // Dentro das pistas quem cuida do gesto são as
+                    // pistas (mover/buscar/playhead/pinça). Capturar o
+                    // ponteiro aqui prendia um ponteiro fantasma e o
+                    // próximo toque virava uma falsa pinça.
+                    if ((e.target as HTMLElement).closest(".mixer-track-lanes")) return;
                     if (lanePointers.current.size >= 2 || lanePinch.current) return;
                     if (laneZoomX > 1) return; // com zoom, a área rola para o lado
                     const rect = e.currentTarget.getBoundingClientRect();
                     const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
                     scrubRef.current = ratio * duration;
                     setScrub(scrubRef.current);
-                    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ponteiro já liberado */ }
                   }}
                   onPointerMove={(e) => {
                     if (lanePinch.current) return;
@@ -8117,8 +8183,14 @@ export default function App() {
                         commitClipEdit(
                           tracksRefEarly.current.find((t) => t.id === track.id) ?? track
                         );
+                      const editModeHere =
+                        laneEditMode?.trackId === track.id ? laneEditMode.mode : null;
                       return (
-                        <div className="mixer-track-row" key={track.id} data-lane-track-id={track.id}>
+                        <div
+                          className={`mixer-track-row${editModeHere ? ` lane-row-edit-${editModeHere}` : ""}`}
+                          key={track.id}
+                          data-lane-track-id={track.id}
+                        >
                           <span
                             className="mixer-track-row-name"
                             role="button"
@@ -8179,7 +8251,13 @@ export default function App() {
                                   borderColor: track.color,
                                 }}
                                 onPointerDown={(e) => {
-                                  if (principal) return;
+                                  if (editModeHere === "cut") return; // cortar é pelas alças
+                                  if (principal) {
+                                    if (editModeHere === "move") {
+                                      showStatus("info", "A faixa 1 é a principal, referência fixa: ela não se movimenta. Movimente as faixas abaixo dela.");
+                                    }
+                                    return;
+                                  }
                                   const startClip = clipOf(track);
                                   pushEditUndo();
                                   startLaneDrag(
@@ -8277,6 +8355,21 @@ export default function App() {
                               style={{ left: `${progress * 100}%` }}
                               aria-hidden="true"
                             />
+                            <span
+                              className="playhead-knob"
+                              role="button"
+                              aria-label="Arrastar para mover onde ouvir"
+                              title="Arraste para mover onde ouvir"
+                              style={{
+                                left: `clamp(13px, ${progress * 100}%, calc(100% - 13px))`,
+                              }}
+                              onPointerDown={(e) => {
+                                const lane = (e.currentTarget as HTMLElement).closest<HTMLElement>(".mixer-track-lane");
+                                if (lane && duration > 0) startPlayheadScrub(e, lane);
+                              }}
+                            >
+                              ▼
+                            </span>
                           </div>
                         </div>
                       );
@@ -8323,7 +8416,104 @@ export default function App() {
               role="region"
               aria-label="Transporte, BPM e tom da música"
             >
-              {laneActionTrackId && tracks.some((t) => t.id === laneActionTrackId) ? (() => {
+              {laneEditMode && tracks.some((t) => t.id === laneEditMode.trackId) ? (() => {
+                const editTrack = tracks.find((t) => t.id === laneEditMode.trackId)!;
+                const editIndex = tracks.findIndex((t) => t.id === editTrack.id);
+                const editPrincipal = editIndex === 0;
+                const span = clipSpan(clipOf(editTrack));
+                return (
+                  <div
+                    className="limit-track-options limit-edit-mode"
+                    role="toolbar"
+                    aria-label={
+                      laneEditMode.mode === "move"
+                        ? `Modo mover da faixa ${editTrack.name}: arraste o bloco ou use as setas`
+                        : `Modo cortar da faixa ${editTrack.name}: arraste as alças das bordas`
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setLaneEditMode(null);
+                    }}
+                  >
+                    <span
+                      className="lane-track-menu-name"
+                      style={{ borderColor: editTrack.color }}
+                    >
+                      {laneEditMode.mode === "move" ? "↔ Mover" : "✂ Cortar"} {editIndex + 1}{" "}
+                      {editTrack.name}
+                      <small className="limit-edit-value">
+                        {laneEditMode.mode === "move"
+                          ? `começa ${formatTime(span.start)}`
+                          : `${formatTime(span.start)}–${formatTime(span.start + span.length)}`}
+                      </small>
+                    </span>
+                    {laneEditMode.mode === "move" ? (
+                      <>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn limit-fine-btn"
+                          aria-label="Mover a faixa 0,1 segundo para trás"
+                          onClick={() => fineEditTrack(editTrack, editPrincipal, "move", -0.1)}
+                        >
+                          ◀
+                        </button>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn limit-fine-btn"
+                          aria-label="Mover a faixa 0,1 segundo para frente"
+                          onClick={() => fineEditTrack(editTrack, editPrincipal, "move", 0.1)}
+                        >
+                          ▶
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="limit-edit-label" aria-hidden="true">início</span>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn limit-fine-btn"
+                          aria-label="Cortar o início 0,1 segundo para trás"
+                          onClick={() => fineEditTrack(editTrack, editPrincipal, "cut-start", -0.1)}
+                        >
+                          ◀
+                        </button>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn limit-fine-btn"
+                          aria-label="Cortar o início 0,1 segundo para frente"
+                          onClick={() => fineEditTrack(editTrack, editPrincipal, "cut-start", 0.1)}
+                        >
+                          ▶
+                        </button>
+                        <span className="limit-edit-label" aria-hidden="true">fim</span>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn limit-fine-btn"
+                          aria-label="Cortar o fim 0,1 segundo para trás"
+                          onClick={() => fineEditTrack(editTrack, editPrincipal, "cut-end", -0.1)}
+                        >
+                          ◀
+                        </button>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn limit-fine-btn"
+                          aria-label="Cortar o fim 0,1 segundo para frente"
+                          onClick={() => fineEditTrack(editTrack, editPrincipal, "cut-end", 0.1)}
+                        >
+                          ▶
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="lane-track-menu-btn limit-edit-done"
+                      autoFocus
+                      onClick={() => setLaneEditMode(null)}
+                    >
+                      ✓ Concluir
+                    </button>
+                  </div>
+                );
+              })() : laneActionTrackId && tracks.some((t) => t.id === laneActionTrackId) ? (() => {
                 const actionTrack = tracks.find((t) => t.id === laneActionTrackId)!;
                 const actionIndex = tracks.findIndex((t) => t.id === actionTrack.id);
                 return (
@@ -8341,6 +8531,44 @@ export default function App() {
                     >
                       {actionIndex + 1} {actionTrack.name}
                     </span>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="move"
+                      className="lane-track-menu-btn"
+                      disabled={actionTrack.loading}
+                      title={
+                        actionIndex === 0
+                          ? "A faixa 1 é a principal, referência fixa: ela não se movimenta"
+                          : "Arrastar o bloco para movimentar a faixa"
+                      }
+                      onClick={() => {
+                        if (actionIndex === 0) {
+                          showStatus("info", "A faixa 1 é a principal, referência fixa: ela não se movimenta. Movimente as faixas abaixo dela, ou use Cortar nela.");
+                          return;
+                        }
+                        setLaneActionTrackId(null);
+                        setLaneEditMode({ trackId: actionTrack.id, mode: "move" });
+                        showStatus("info", `Modo mover: arraste o bloco de ${actionTrack.name} ou use ◀ ▶ na barra. Toque em Concluir para voltar.`);
+                      }}
+                    >
+                      ↔ Mover
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="cut"
+                      className="lane-track-menu-btn"
+                      disabled={actionTrack.loading}
+                      title="Arrastar as alças das bordas para cortar sem apagar o áudio"
+                      onClick={() => {
+                        setLaneActionTrackId(null);
+                        setLaneEditMode({ trackId: actionTrack.id, mode: "cut" });
+                        showStatus("info", `Modo cortar: arraste as alças das bordas de ${actionTrack.name} (não apaga o áudio). Toque em Concluir para voltar.`);
+                      }}
+                    >
+                      ✂ Cortar
+                    </button>
                     <button
                       type="button"
                       role="menuitem"

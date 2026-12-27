@@ -1689,3 +1689,16 @@ tsc, 192/192 testes e build verdes. Limites de toque: MUTE/SOLO
 23px de largura no retrato e RPT 22px de altura, abaixo dos 44px
 ideais, pelo pedido de canal fino igual ao Master. Nada
 confirmado ainda no aparelho dele.
+
+## 2026-12-27 · Mover a faixa de volta + modos Mover/Cortar
+
+Relato do usuário após a entrega dos canais finos: “Agora não consigo mover a faixa”. Reproduzido antes da correção (script `qa-shots/mover-faixa.mjs`, 8 faixas, retrato e paisagem): arrastar pelo meio movia, mas pegando o bloco perto do começo o gesto virava busca (posição 00:02, faixa parada) e segurar ~700 ms antes de arrastar também não movia.
+
+Causas encontradas (três gestos roubando o arrasto):
+1. A zona de ±18 px do playhead capturava o toque por cima do bloco — com a posição em 00:00, pegar o bloco pelo começo virava busca.
+2. O toque longo de 550 ms nas pistas abria as opções e cancelava o arrasto em curso, resetando o bloco.
+3. A área invisível das alças de corte (ajuste de toque do navegador) roubava o arrasto perto das bordas, virando corte; e a captura de ponteiro da área da linha da música prendia um ponteiro fantasma, fazendo o toque seguinte virar uma falsa pinça (opções e busca paravam de responder).
+
+Correção: arrastar o bloco sempre move (exceto faixa 1 principal); playhead arrasta pela alça ▼ visível no topo da pista ou pelo fundo fora do bloco; toque longo só no nome; alças de corte só recebem toque no modo Cortar; ponteiro que solta fora das pistas é esquecido. Novas funções explícitas pedidas pelo usuário: tocar no nome mostra **↔ Mover** e **✂ Cortar** na barra do play (junto de duplicar/excluir/fechar); modo Mover com destaque, arrasto e ajuste fino ◀ ▶ de 0,1 s; modo Cortar com alças de 30 px, ajuste fino de início/fim e expansão de volta sem apagar o áudio; **✓ Concluir** restaura play/busca/opções. Faixa 1: Mover bloqueado com explicação na tela, Cortar funcionando.
+
+Prova (`qa-shots/mover-cortar.mjs`, retrato 412×915 e paisagem 915×412, 8 faixas): mover perto do começo (offset 00:00→00:02, largura 180→180, sem busca), segurar e arrastar, toque na onda busca (→00:07), alça ▼ arrasta onde ouvir (00:07→00:04), opções na barra, modo Mover (arrasto + fino + concluir), modo Cortar (fim 180→132 px, início 151→183 px, expandir 100→124 px, concluir), principal (mover bloqueado com aviso, cortar 288→248 px), arrasto com zoom de tempo e paisagem (mover, opções e cortar 498→428 px) — tudo OK. Fotos em `qa-shots/mover-cortar-*.png`. Selo: “Versão 2026.12.27 · mover e cortar a faixa”. Limitação honesta: nada confirmado ainda no aparelho do usuário; a alça ▼ tem 24×11 px (o toque curto na onda continua buscando, como alternativa).
