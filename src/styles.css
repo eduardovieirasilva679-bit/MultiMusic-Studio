@@ -5429,3 +5429,216 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   outline-offset: -2px;
   caret-color: #1fd6dd;
 }
+
+/* ---------- Canais mais estreitos (2026-12-27) ----------
+   Pedido do usuário: a tira do mixer estava um pouco grande e a
+   visualização melhora com canais mais estreitos. Redução bem
+   perceptível num passo só, mantendo o estilo Ui24 completo:
+   mostrador de dB digitável, pan, MUTE/SOLO, LEDs, escala, cap
+   prateado, nome embaixo com cor e MASTER fixo à esquerda.
+   Celular retrato: 106 -> 72px por canal e 88 -> 64px de MASTER,
+   cabendo 4 canais inteiros ao lado do MASTER (antes 2) em 412px.
+   O fader mantém 44px de largura tocável; quem encolhe é o
+   entorno (padding, escala e LEDs), não o alvo do dedo. */
+.channel-bank {
+  --channel-width: 72px;
+  --master-width: 64px;
+}
+.channel-strip {
+  gap: 3px;
+  padding: 4px 3px 0;
+}
+.channel-db-display {
+  min-height: 24px;
+  padding: 0 1px;
+  font-size: clamp(10px, calc(11px * var(--font-scale)), 12px);
+  letter-spacing: 0;
+}
+.channel-db-master {
+  font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 11.5px);
+}
+.clip-badge {
+  margin-left: 2px;
+  padding: 0 2px;
+  font-size: 7.5px;
+  letter-spacing: 0.02em;
+}
+.channel-bank .pan { height: 22px; }
+.channel-bank .pan-thumb { width: 10px; height: 18px; }
+.channel-bank .master-spacer { height: 22px; }
+.channel-bank .channel-buttons { gap: 2px; }
+.channel-bank .toggle-btn {
+  min-height: 28px;
+  padding: 2px 0;
+  font-size: clamp(8.5px, calc(9.5px * var(--font-scale)), 11px);
+  letter-spacing: 0;
+}
+.channel-fader-row { gap: 2px; }
+.led-meter { width: 6px; }
+.fader-scale { width: 14px; }
+.fader-scale-mark {
+  right: 4px;
+  font-size: 7.5px;
+}
+.fader-scale-mark::after { width: 3px; }
+.channel-bank .fader {
+  min-width: 44px;
+  background:
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 9px)
+      left calc(50% - 14px) top var(--cap-half) / 7px calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 9px)
+      left calc(50% + 7px) top var(--cap-half) / 7px calc(100% - var(--cap-half) * 2) no-repeat,
+    linear-gradient(180deg, #1d1f24, #23262c);
+}
+.channel-bank .fader-thumb { width: 28px; height: 36px; }
+.channel-bank .channel-master .fader-thumb { width: 22px; height: 30px; }
+.channel-bank .channel-name-below {
+  margin: 0 -3px;
+  min-height: 34px;
+  gap: 1px;
+  padding: 2px 2px;
+}
+.channel-bank .channel-name-below .channel-number {
+  min-width: 10px;
+  font-size: clamp(10px, calc(11px * var(--font-scale)), 13px);
+}
+.channel-bank .channel-name-below .scribble-name {
+  min-width: 0;
+  padding: 2px 0;
+  font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px);
+  text-overflow: ellipsis;
+}
+.channel-bank .channel-name-below .channel-color-btn {
+  width: 18px;
+  min-height: 32px;
+}
+.channel-bank .channel-color-dot { width: 13px; height: 13px; }
+.channel-bank .scribble-master-name {
+  font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px);
+  letter-spacing: 0.02em;
+}
+
+/* Tablet em retrato: mais canais sem rolar, sem tira fina demais. */
+@media (min-width: 700px) and (max-width: 1365px) and (orientation: portrait) {
+  .channel-bank { --channel-width: 90px; --master-width: 78px; }
+  .channel-strip { padding: 4px 4px 0; }
+  .channel-db-display { font-size: clamp(11px, calc(12px * var(--font-scale)), 13px); }
+  .channel-bank .toggle-btn { font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 12px); }
+  .led-meter { width: 7px; }
+  .fader-scale { width: 16px; }
+  .fader-scale-mark { right: 5px; font-size: 8px; }
+  .channel-bank .fader-thumb { width: 32px; height: 40px; }
+  .channel-bank .channel-master .fader-thumb { width: 26px; height: 34px; }
+  .channel-bank .channel-name-below { margin: 0 -4px; padding: 2px 3px; }
+  .channel-bank .channel-name-below .scribble-name {
+    font-size: clamp(11.5px, calc(12.5px * var(--font-scale)), 14px);
+  }
+  .channel-bank .channel-name-below .channel-color-btn { width: 21px; }
+}
+
+/* iPad/computador deitado: escala completa e cap maior, tira
+   proporcionalmente mais estreita que os 116-122px anteriores. */
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .channel-bank { --channel-width: 94px; --master-width: 80px; }
+  .channel-strip { padding: 4px 4px 0; }
+  .channel-db-display {
+    min-height: 27px;
+    font-size: clamp(11px, calc(12px * var(--font-scale)), 13px);
+  }
+  .channel-bank .pan { height: 25px; }
+  .channel-bank .pan-thumb { width: 11px; height: 20px; }
+  .channel-bank .master-spacer { height: 25px; }
+  .channel-bank .toggle-btn {
+    min-height: 33px;
+    font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 12px);
+  }
+  .led-meter { width: 7px; }
+  .fader-scale { width: 16px; }
+  .fader-scale-mark { right: 5px; font-size: 8px; }
+  .channel-bank .fader-thumb { width: 34px; height: 44px; }
+  .channel-bank .channel-master .fader-thumb { width: 26px; height: 38px; }
+  .channel-bank .channel-name-below {
+    margin: 0 -4px;
+    min-height: 38px;
+    padding: 2px 3px;
+  }
+  .channel-bank .channel-name-below .scribble-name {
+    font-size: clamp(11.5px, calc(12.5px * var(--font-scale)), 14px);
+  }
+  .channel-bank .channel-name-below .channel-color-btn { width: 21px; }
+}
+
+/* Computador: mesa profissional, mais canais lado a lado sem
+   deixar a tira fina demais em tela grande. */
+@media (min-width: 1366px) {
+  .channel-bank { --channel-width: 102px; --master-width: 88px; }
+  .channel-strip { padding: 5px 5px 0; }
+  .channel-db-display {
+    min-height: 28px;
+    font-size: clamp(11.5px, calc(12.5px * var(--font-scale)), 13.5px);
+  }
+  .channel-bank .pan { height: 26px; }
+  .channel-bank .pan-thumb { width: 11px; height: 21px; }
+  .channel-bank .master-spacer { height: 26px; }
+  .channel-bank .toggle-btn {
+    min-height: 34px;
+    font-size: clamp(10px, calc(11px * var(--font-scale)), 12px);
+  }
+  .led-meter { width: 8px; }
+  .fader-scale { width: 18px; }
+  .fader-scale-mark { right: 6px; font-size: 8.5px; }
+  .channel-bank .fader-thumb { width: 36px; height: 48px; }
+  .channel-bank .channel-master .fader-thumb { width: 28px; height: 40px; }
+  .channel-bank .channel-name-below {
+    margin: 0 -5px;
+    min-height: 40px;
+    padding: 2px 4px;
+  }
+  .channel-bank .channel-name-below .scribble-name {
+    font-size: clamp(12px, calc(13px * var(--font-scale)), 15px);
+  }
+  .channel-bank .channel-name-below .channel-color-btn { width: 23px; }
+}
+
+/* Celular deitado: estreito também na largura, inteiro na altura
+   curta. Esta regra vem por último para não ser sobrescrita pela
+   faixa de tablet (700-1365px), que antes alargava o canal para
+   116px no celular deitado. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .channel-bank { --channel-width: 76px; --master-width: 68px; }
+  .channel-strip { gap: 2px; padding: 3px 3px 0; }
+  .channel-db-display {
+    min-height: 22px;
+    font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 12px);
+  }
+  .channel-db-master { font-size: clamp(9px, calc(10px * var(--font-scale)), 11px); }
+  .channel-bank .pan { height: 17px; }
+  .channel-bank .pan-thumb { width: 10px; height: 14px; }
+  .channel-bank .master-spacer { height: 17px; }
+  .channel-bank .toggle-btn {
+    min-height: 24px;
+    height: 24px;
+    font-size: clamp(8.5px, calc(9.5px * var(--font-scale)), 11px);
+  }
+  .channel-bank .fader-thumb { width: 27px; height: 30px; }
+  .channel-bank .channel-master .fader-thumb { width: 21px; height: 25px; }
+  .channel-bank .channel-name-below {
+    min-height: 25px;
+    height: 25px;
+    margin: 0 -3px;
+    padding: 1px 2px;
+  }
+  .channel-bank .channel-name-below .scribble-name {
+    font-size: clamp(10px, calc(11px * var(--font-scale)), 12.5px);
+  }
+  .channel-bank .channel-name-below .channel-color-btn {
+    width: 17px;
+    min-height: 0;
+    height: 23px;
+  }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .channel-bank { --channel-width: 74px; --master-width: 66px; }
+  .channel-bank .fader-thumb { width: 26px; height: 28px; }
+  .channel-bank .channel-master .fader-thumb { width: 20px; height: 24px; }
+}

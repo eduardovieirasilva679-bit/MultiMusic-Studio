@@ -7677,7 +7677,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · zoom com dois dedos
+                Versão 2026.12.27 · canais mais estreitos
               </p>
             </div>
           </div>

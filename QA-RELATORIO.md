@@ -1536,3 +1536,38 @@ impede zoom da página. Dica "pinça p/ zoom" junto dos controles.
   cancela, MASTER -3,5 ao sair do campo e -90 vira -∞; paisagem
   0 no canal e +15 no MASTER, sem estouro. Fotos
   `qa-shots/digitar-db-retrato.png` e `digitar-db-paisagem.png`.
+
+## Canais mais estreitos — 27/12/2026
+
+Selo: "Versão 2026.12.27 · canais mais estreitos". Pedido do
+usuário: estreitar a faixa do mixer para melhorar a visualização.
+Redução num passo só, estilo Ui24 completo preservado.
+
+Medidas antes -> depois (8 canais importados, MASTER à esquerda;
+capacidade = canais que cabem ao lado do MASTER sem rolar):
+- Celular retrato 412x915: canal 106 -> 72px, MASTER 88 -> 64px,
+  capacidade 2,91 -> 4,61, canais inteiros visíveis 2 -> 4 (o 5º
+  aparece pela metade). Fader tocável mantido em 44px de largura,
+  MUTE/SOLO 31x28px, mostrador 64x24px, cap 28x36px.
+- Celular paisagem 915x412: canal 116 -> 76px, MASTER 96 -> 68px,
+  capacidade 6,99 -> 11,04, os 8 canais inteiros sem rolar (antes
+  6). A regra de tablet (700-1365px) não alarga mais o celular
+  deitado. Mostrador 68x22px, MUTE/SOLO 33x24px, fader 44px.
+- iPad retrato 820x1180: canal 116 -> 90px, MASTER 96 -> 78px,
+  capacidade 6,10 -> 8,07, os 8 canais inteiros (antes 6).
+- iPad paisagem 1180x820: canal 116 -> 94px, MASTER 96 -> 80px,
+  capacidade 9,17 -> 11,49.
+- Computador 1366x768 e 1920x1080: canal 128 -> 102px, MASTER
+  104 -> 88px, capacidade 9,70 -> 12,33 e 14,03 -> 17,76.
+
+Prova (`qa-shots/canais-estreitos.mjs`, fotos
+`qa-shots/canais-antes-*.png`, `qa-shots/canais-depois-*.png` e
+comparação `qa-shots/canais-estreitos-comparacao.png`): retrato,
+paisagem, iPad retrato/paisagem e computador 1366/1920 com 8
+canais tocando, medidores acesos, banco inteiro e sem estouro
+horizontal. No canal estreito: arrastar o fader 0,0 -> 11,6 dB,
+pan mexe, MUTE/SOLO acendem, digitar -9,7 no mostrador funciona.
+Fonte muito grande no retrato sem estouro e com o banco inteiro;
+nomes longos abreviam com reticências e a cor continua visível.
+tsc, 192/192 testes e build verdes (JS `main.1656d851.js`, CSS
+`main.854d6382.css`). Nada confirmado ainda no aparelho dele.

@@ -572,3 +572,18 @@ teclado numérico no celular), Enter ou sair do campo confirma,
 Esc cancela; fora de -60 a +15 ajusta ao limite com aviso curto e
 texto inválido volta ao anterior. O fader acompanha o valor
 digitado.
+
+## Canais mais estreitos (2026-12-27)
+
+Selo: "Versão 2026.12.27 · canais mais estreitos". As tiras do
+mixer foram estreitadas de forma bem perceptível, mantendo o estilo
+Ui24 completo (mostrador de dB digitável, pan, MUTE/SOLO, LEDs,
+escala, cap prateado, nome embaixo com cor e MASTER fixo à
+esquerda). No celular em retrato (412px), o canal foi de 106 para
+72px e o MASTER de 88 para 64px: cabem 4 canais inteiros ao lado
+do MASTER sem rolar (antes 2; capacidade de 2,91 para 4,61 canais).
+O fader continua com 44px de largura tocável — quem encolheu foi o
+entorno (padding, escala e LEDs). Celular deitado: 76px por canal
+e 68px de MASTER, com os 8 canais de teste visíveis sem rolar.
+Tablet: 90px em retrato e 94px em paisagem; computador: 102px,
+sem deixar a tira fina demais em tela grande.
