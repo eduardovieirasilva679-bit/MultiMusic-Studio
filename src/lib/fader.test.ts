@@ -5,7 +5,7 @@ import {
   formatDbDisplay,
   formatPan,
   MAX_VOLUME,
-  panGains,
+  panMatrix,
   snapPan,
   volumeToDb,
   volumeToFader,
@@ -56,28 +56,33 @@ describe("fader de mesa", () => {
     expect(formatPan(5)).toBe("R100");
   });
 
-  it("pan mantém a soma mono constante (não vira volume)", () => {
-    // Estéreo: centro 1/1, extremos 2/0 e 0/2, soma sempre 2.
-    expect(panGains(0, 2).left).toBeCloseTo(1, 10);
-    expect(panGains(0, 2).right).toBeCloseTo(1, 10);
-    expect(panGains(-1, 2).left).toBeCloseTo(2, 10);
-    expect(panGains(-1, 2).right).toBeCloseTo(0, 10);
-    expect(panGains(1, 2).left).toBeCloseTo(0, 10);
-    expect(panGains(1, 2).right).toBeCloseTo(2, 10);
-    // Mono: centro igual ao de antes (0,707), soma sempre 1,414.
-    expect(panGains(0, 1).left).toBeCloseTo(Math.SQRT1_2, 10);
-    expect(panGains(-1, 1).left).toBeCloseTo(Math.SQRT2, 10);
+  it("pan atravessa o conteúdo de lado sem sumir nem virar volume", () => {
+    // Centro é identidade: estéreo intacto.
+    expect(panMatrix(0, 2)).toEqual({
+      inputScale: 1, leftToLeft: 1, leftToRight: 0, rightToLeft: 0, rightToRight: 1,
+    });
+    // R100: tudo somado na direita — conteúdo só no esquerdo atravessa
+    // (antes, com balance, ele sumia: "pan pro lado direito ele some").
+    expect(panMatrix(1, 2)).toEqual({
+      inputScale: 1, leftToLeft: 0, leftToRight: 1, rightToLeft: 0, rightToRight: 1,
+    });
+    // L100: espelho, tudo somado na esquerda.
+    expect(panMatrix(-1, 2)).toEqual({
+      inputScale: 1, leftToLeft: 1, leftToRight: 0, rightToLeft: 1, rightToRight: 0,
+    });
+    // Mono entra com 0,707: centro igual ao de antes, extremo 1,414.
+    expect(panMatrix(0, 1).inputScale).toBeCloseTo(Math.SQRT1_2, 10);
     for (const pan of [-1, -0.5, -0.25, 0, 0.3, 0.7, 1]) {
-      const stereo = panGains(pan, 2);
-      expect(stereo.left + stereo.right).toBeCloseTo(2, 10);
-      const mono = panGains(pan, 1);
-      expect(mono.left + mono.right).toBeCloseTo(Math.SQRT2, 10);
+      const m = panMatrix(pan, 2);
+      // Soma mono de cada entrada constante: não vira volume.
+      expect(m.leftToLeft + m.leftToRight).toBeCloseTo(1, 10);
+      expect(m.rightToLeft + m.rightToRight).toBeCloseTo(1, 10);
     }
-    // Lado certo ganha: pan para a esquerda, L > R.
-    expect(panGains(-0.5, 2).left).toBeGreaterThan(panGains(-0.5, 2).right);
-    expect(panGains(0.5, 2).right).toBeGreaterThan(panGains(0.5, 2).left);
-    expect(panGains(Number.NaN, 2)).toEqual(panGains(0, 2));
-    expect(panGains(9, 2)).toEqual(panGains(1, 2));
+    // Lado certo ganha: conteúdo do esquerdo vai mais para a direita.
+    expect(panMatrix(0.5, 2).leftToRight).toBeGreaterThan(0);
+    expect(panMatrix(-0.5, 2).rightToLeft).toBeGreaterThan(0);
+    expect(panMatrix(Number.NaN, 2)).toEqual(panMatrix(0, 2));
+    expect(panMatrix(9, 2)).toEqual(panMatrix(1, 2));
   });
 
   it("pan encaixa no centro perto de zero e limita a faixa", () => {

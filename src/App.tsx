@@ -89,7 +89,7 @@ import {
   formatDbDisplay,
   MAX_VOLUME,
   formatPan,
-  panGains,
+  panMatrix,
   parseDbInput,
   snapPan,
   volumeToDb,
@@ -302,11 +302,12 @@ type StatusKind = "success" | "error" | "info";
 type Status = { kind: StatusKind; text: string } | null;
 
 /**
- * Cadeia de pan própria (splitter -> ganhos L/R -> merger) com a lei
- * de volume percebido constante de panGains: girar o pan move o som
- * de lado sem baixar o volume na soma mono do alto-falante do
- * celular, que era o defeito relatado ("pan funcionando como
- * volume" com o StereoPannerNode).
+ * Cadeia de pan própria com a matriz cruzada de panMatrix
+ * (splitter -> 4 ganhos -> merger): o conteúdo atravessa de lado,
+ * então faixa com som só num canal não some ao girar o pan para o
+ * outro ("quando mudo o pan pro lado direito ele some" — a cadeia
+ * anterior era balance e zerava o lado com conteúdo). A soma mono
+ * continua constante, sem virar volume no alto-falante.
  */
 type PanChain = {
   input: GainNode;
@@ -327,22 +328,32 @@ function createPanChain(
   input.channelCountMode = "explicit";
   input.channelInterpretation = "speakers";
   const splitter = context.createChannelSplitter(2);
-  const gainL = context.createGain();
-  const gainR = context.createGain();
+  const gainLL = context.createGain();
+  const gainLR = context.createGain();
+  const gainRL = context.createGain();
+  const gainRR = context.createGain();
   const output = context.createChannelMerger(2);
   input.connect(splitter);
-  splitter.connect(gainL, 0);
-  splitter.connect(gainR, 1);
-  gainL.connect(output, 0, 0);
-  gainR.connect(output, 0, 1);
+  splitter.connect(gainLL, 0);
+  splitter.connect(gainLR, 0);
+  splitter.connect(gainRL, 1);
+  splitter.connect(gainRR, 1);
+  gainLL.connect(output, 0, 0);
+  gainRL.connect(output, 0, 0);
+  gainLR.connect(output, 0, 1);
+  gainRR.connect(output, 0, 1);
   const apply = (value: number, atTime?: number) => {
-    const gains = panGains(value, channels);
-    if (atTime === undefined) {
-      gainL.gain.value = gains.left;
-      gainR.gain.value = gains.right;
-    } else {
-      gainL.gain.setTargetAtTime(gains.left, atTime, 0.02);
-      gainR.gain.setTargetAtTime(gains.right, atTime, 0.02);
+    const m = panMatrix(value, channels);
+    input.gain.value = m.inputScale;
+    const pairs: Array<[GainNode, number]> = [
+      [gainLL, m.leftToLeft],
+      [gainLR, m.leftToRight],
+      [gainRL, m.rightToLeft],
+      [gainRR, m.rightToRight],
+    ];
+    for (const [node, target] of pairs) {
+      if (atTime === undefined) node.gain.value = target;
+      else node.gain.setTargetAtTime(target, atTime, 0.02);
     }
   };
   apply(pan);
@@ -354,8 +365,10 @@ function createPanChain(
       try {
         input.disconnect();
         splitter.disconnect();
-        gainL.disconnect();
-        gainR.disconnect();
+        gainLL.disconnect();
+        gainLR.disconnect();
+        gainRL.disconnect();
+        gainRR.disconnect();
         output.disconnect();
       } catch {
         /* já desconectada */
@@ -2646,6 +2659,19 @@ export default function App() {
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
       const context = new AC();
+      // Saída mono de verdade (maxChannelCount 1): pedir 1 canal
+      // "speakers" faz o navegador somar L+R em vez de descartar um
+      // lado — pan para a direita não some no alto-falante. Com
+      // saída estéreo (fone), fica 2 canais e o pan é de verdade.
+      try {
+        context.destination.channelCount = Math.min(
+          2,
+          context.destination.maxChannelCount || 2
+        );
+        context.destination.channelInterpretation = "speakers";
+      } catch {
+        /* destino não aceita ajuste; segue o padrão do aparelho */
+      }
       const master = context.createGain();
       master.gain.value = volumeMaster;
       const analyser = context.createAnalyser();
@@ -8266,7 +8292,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · pan de verdade
+                Versão 2026.12.27 · pan sem sumir
               </p>
             </div>
           </div>

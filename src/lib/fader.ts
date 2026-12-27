@@ -60,33 +60,53 @@ export function formatPan(pan: number): string {
 }
 
 /**
- * Ganhos L/R do pan (lei de volume percebido constante).
+ * Matriz cruzada do pan: cada canal de entrada é direcionado para
+ * os dois lados, como num pan de mesa — não é só balance.
  *
- * O StereoPannerNode mantém a potência total, mas a soma mono
- * (alto-falante do celular, caixa mono) cai 3 dB nos extremos —
- * no aparelho isso soa como "o pan está funcionando como volume".
- * Aqui a soma L+R fica constante em qualquer posição: centro
- * estéreo 1/1, extremo 2/0; mono centro 0,707/0,707 (igual ao
- * centro de antes, sem pulo de nível) e extremo 1,414/0. O lado
- * para onde o pan aponta ganha, o outro perde, e o volume
- * percebido não muda ao girar o pan.
+ * A versão anterior (splitter -> ganho L / ganho R -> merger) era
+ * balance: só atenuava cada lado. Numa faixa estéreo com conteúdo
+ * só no canal esquerdo (stem mono gravado em arquivo estéreo, caso
+ * comum), girar o pan para a direita zerava o esquerdo e o direito
+ * estava vazio: o som sumia ("quando mudo o pan pro lado direito
+ * ele some", medido: RMS 0,354 no centro -> 0 em R100).
+ *
+ * Aqui o conteúdo ATRAVESSA: pan >= 0 mantém o canal direito e
+ * move o esquerdo para a direita (R100: L+R somados só na direita);
+ * pan <= 0 é o espelho. Centro é identidade (estéreo intacto),
+ * a soma mono L+R fica constante em qualquer posição (não vira
+ * volume no alto-falante) e nenhum conteúdo some em nenhum extremo.
+ * Faixa mono entra duplicada com inputScale 0,707, para o centro
+ * ficar igual ao de antes e o extremo somar 1,414 de um lado só.
  */
-export function panGains(
+export function panMatrix(
   pan: number,
   channels = 2
-): { left: number; right: number } {
+): {
+  inputScale: number;
+  leftToLeft: number;
+  leftToRight: number;
+  rightToLeft: number;
+  rightToRight: number;
+} {
   const clamped = Number.isFinite(pan)
     ? Math.max(-1, Math.min(1, pan))
     : 0;
-  const theta = ((clamped + 1) * Math.PI) / 4;
-  const cos = Math.cos(theta);
-  const sin = Math.sin(theta);
-  // Compensação da soma mono: sem ela, L+R cairia nos extremos.
-  const compensation = Math.SQRT2 / (cos + sin);
-  const scale = channels <= 1 ? Math.SQRT1_2 : 1;
+  const inputScale = channels <= 1 ? Math.SQRT1_2 : 1;
+  if (clamped >= 0) {
+    return {
+      inputScale,
+      leftToLeft: 1 - clamped,
+      leftToRight: clamped,
+      rightToLeft: 0,
+      rightToRight: 1,
+    };
+  }
   return {
-    left: Math.SQRT2 * cos * compensation * scale,
-    right: Math.SQRT2 * sin * compensation * scale,
+    inputScale,
+    leftToLeft: 1,
+    leftToRight: 0,
+    rightToLeft: -clamped,
+    rightToRight: 1 + clamped,
   };
 }
 
