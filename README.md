@@ -637,3 +637,30 @@ sem corte. iPad retrato/paisagem sem regressão (8 pistas visíveis,
 barra de 32px). Limite de toque honesto: play/stop com 24px de
 altura no celular e botões de zoom de 24-28px, abaixo dos 44px
 ideais, a pedido de compactar bem a tela.
+
+## Canais finos igual ao Master, RPT embaixo e busca na linha (2026-12-27)
+
+Selo: "Versão 2026.12.27 · canais finos igual ao Master, com RPT
+embaixo". Os canais de baixo ficaram finos igual ao MASTER: celular
+retrato canal 72 -> 54px e MASTER 50px, cabendo 6 canais inteiros
+ao lado do MASTER em 412px (antes 4); paisagem 76 -> 56px (MASTER
+52), iPad retrato 90 -> 68px (62), iPad paisagem 94 -> 72px (66),
+computador 102 -> 76px (70). Mostrador de dB digitável, pan,
+MUTE/SOLO, LEDs, escala, cap prateado, nome com cor e CLIP
+continuam no canal fino; no celular a unidade "dB" some para o
+número caber inteiro.
+
+Cada canal ganhou o botão **RPT** embaixo de MUTE/SOLO, mesmo
+estado do plano de repetições, acendendo quando ativo. O RPT saiu
+da parte de cima por completo. **Tocar no nome da faixa** (toque
+curto, sem segurar) mostra duplicar/excluir **na barra do
+play/stop**, substituindo temporariamente play/tempo/BPM/tom;
+fechar ou tocar fora restaura a barra. Zoom continua só com
+↔ −/+ e ↕ −/+, sem legendas.
+
+Busca corrigida: **tocar na forma de onda** move o playhead para
+aquele ponto (tocando ou pausado, o play continua dali) e
+**arrastar perto da linha do playhead** (±18px) move a posição com
+o tempo acompanhando na barra, inclusive com zoom. Arrastar o
+bloco continua movimentando a faixa, a borda corta e a pinça dá
+zoom. O aviso de posição não rouba mais o toque das pistas.

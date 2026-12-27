@@ -6288,3 +6288,241 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 @media (orientation: landscape) and (max-height: 500px) {
   .mixer-songline-wave { flex: none; }
 }
+
+/* ---------- Canais finos igual ao MASTER + RPT embaixo ----------
+   Print do aparelho: MASTER fino à esquerda e canais de baixo bem
+   mais largos; pedido de deixar as faixas de baixo finas igual ao
+   master. Celular retrato: canal 72 -> 54px, MASTER 50px, cabendo
+   6 canais inteiros ao lado do MASTER em 412px (antes 4). Cada
+   canal ganha o botão RPT embaixo de MUTE/SOLO, mesmo estado do
+   menu ao segurar a faixa, para escolher os canais de repetição
+   direto no mixer e limpar a parte de cima. */
+.channel-bank { --channel-width: 54px; --master-width: 50px; }
+.channel-strip { gap: 2px; padding: 3px 2px 0; }
+.channel-db-display {
+  min-height: 22px;
+  padding: 0 1px;
+  font-size: clamp(8.5px, calc(9.5px * var(--font-scale)), 10.5px);
+  letter-spacing: -0.02em;
+}
+.channel-db-unit { display: none; }
+.clip-badge { margin-left: 1px; padding: 0 1px; font-size: 6px; letter-spacing: 0; }
+.channel-bank .pan { height: 20px; }
+.channel-bank .pan-thumb { width: 9px; height: 16px; }
+.channel-bank .master-spacer { height: 20px; }
+.channel-bank .channel-buttons { gap: 2px; }
+.channel-bank .toggle-btn {
+  min-height: 26px;
+  padding: 1px 0;
+  font-size: clamp(6.2px, calc(6.8px * var(--font-scale)), 7.6px);
+  letter-spacing: -0.06em;
+}
+.channel-bank .toggle-rpt,
+.channel-bank .channel-voice-guide .toggle-repeat {
+  grid-column: 1 / -1;
+  min-height: 22px;
+  box-shadow: inset 0 -3px 0 var(--accent), 0 1px 2px rgba(0,0,0,0.5);
+}
+.channel-bank .toggle-rpt.toggle-on {
+  box-shadow: inset 0 -3px 0 rgba(0,0,0,0.35), 0 0 9px rgba(255,255,255,0.28);
+}
+/* MASTER: botão 100% com a altura de MUTE/SOLO + RPT, faders alinhados. */
+.channel-bank .channel-master .toggle-btn { min-height: 50px; height: 50px; }
+.channel-fader-row { gap: 1px; }
+.led-meter { width: 5px; }
+.fader-wrap { gap: 1px; }
+.fader-scale { width: 10px; }
+.fader-scale-mark { right: 3px; font-size: 6.5px; }
+.fader-scale-mark::after { width: 2px; }
+.channel-bank .fader {
+  min-width: 34px;
+  background:
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 9px)
+      left calc(50% - 12px) top var(--cap-half) / 6px calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 9px)
+      left calc(50% + 6px) top var(--cap-half) / 6px calc(100% - var(--cap-half) * 2) no-repeat,
+    linear-gradient(180deg, #1d1f24, #23262c);
+}
+.channel-bank .fader-thumb { width: 22px; height: 34px; }
+.channel-bank .channel-master .fader { min-width: 28px; }
+.channel-bank .channel-master .fader-thumb { width: 20px; height: 28px; }
+.channel-bank .channel-name-below {
+  margin: 0 -2px;
+  min-height: 32px;
+  gap: 1px;
+  padding: 2px 1px;
+}
+.channel-bank .channel-name-below .channel-number {
+  min-width: 9px;
+  font-size: clamp(9px, calc(10px * var(--font-scale)), 11.5px);
+}
+.channel-bank .channel-name-below .scribble-name {
+  min-width: 0;
+  padding: 1px 0;
+  font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 12px);
+  text-overflow: ellipsis;
+}
+.channel-bank .channel-name-below .channel-color-btn { width: 15px; min-height: 30px; }
+.channel-bank .channel-color-dot { width: 11px; height: 11px; }
+.channel-bank .scribble-master-name {
+  font-size: clamp(8.5px, calc(9.5px * var(--font-scale)), 10.5px);
+}
+
+/* Tablet em retrato: canal fino proporcional, unidade dB volta. */
+@media (min-width: 700px) and (max-width: 1365px) and (orientation: portrait) {
+  .channel-bank { --channel-width: 68px; --master-width: 62px; }
+  .channel-strip { padding: 4px 3px 0; }
+  .channel-db-display { min-height: 24px; font-size: clamp(10px, calc(11px * var(--font-scale)), 12px); }
+  .channel-db-unit { display: inline; }
+  .channel-db-display:has(.clip-badge) .channel-db-unit { display: none; }
+  .channel-bank .pan { height: 23px; }
+  .channel-bank .pan-thumb { width: 10px; height: 19px; }
+  .channel-bank .master-spacer { height: 23px; }
+  .channel-bank .toggle-btn { min-height: 28px; font-size: clamp(7.8px, calc(8.6px * var(--font-scale)), 9.6px); }
+  .channel-bank .toggle-rpt,
+  .channel-bank .channel-voice-guide .toggle-repeat { min-height: 24px; }
+  .channel-bank .channel-master .toggle-btn { min-height: 54px; height: 54px; }
+  .led-meter { width: 6px; }
+  .fader-scale { width: 13px; }
+  .fader-scale-mark { right: 4px; font-size: 7.5px; }
+  .channel-bank .fader { min-width: 40px; }
+  .channel-bank .fader-thumb { width: 26px; height: 40px; }
+  .channel-bank .channel-master .fader { min-width: 34px; }
+  .channel-bank .channel-master .fader-thumb { width: 24px; height: 32px; }
+  .channel-bank .channel-name-below { margin: 0 -3px; padding: 2px 2px; }
+  .channel-bank .channel-name-below .scribble-name { font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px); }
+  .channel-bank .channel-name-below .channel-color-btn { width: 18px; }
+  .channel-bank .channel-color-dot { width: 13px; height: 13px; }
+  .channel-bank .scribble-master-name { font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 11.5px); }
+}
+
+/* iPad deitado. */
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .channel-bank { --channel-width: 72px; --master-width: 66px; }
+  .channel-strip { padding: 4px 3px 0; }
+  .channel-db-display { min-height: 25px; font-size: clamp(10px, calc(11px * var(--font-scale)), 12px); }
+  .channel-db-unit { display: inline; }
+  .channel-db-display:has(.clip-badge) .channel-db-unit { display: none; }
+  .channel-bank .pan { height: 24px; }
+  .channel-bank .pan-thumb { width: 10px; height: 20px; }
+  .channel-bank .master-spacer { height: 24px; }
+  .channel-bank .toggle-btn { min-height: 30px; font-size: clamp(8.2px, calc(9px * var(--font-scale)), 10px); }
+  .channel-bank .toggle-rpt,
+  .channel-bank .channel-voice-guide .toggle-repeat { min-height: 25px; }
+  .channel-bank .channel-master .toggle-btn { min-height: 57px; height: 57px; }
+  .led-meter { width: 6px; }
+  .fader-scale { width: 13px; }
+  .fader-scale-mark { right: 4px; font-size: 7.5px; }
+  .channel-bank .fader { min-width: 42px; }
+  .channel-bank .fader-thumb { width: 27px; height: 42px; }
+  .channel-bank .channel-master .fader { min-width: 36px; }
+  .channel-bank .channel-master .fader-thumb { width: 24px; height: 36px; }
+  .channel-bank .channel-name-below { margin: 0 -3px; min-height: 36px; padding: 2px 2px; }
+  .channel-bank .channel-name-below .scribble-name { font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 13px); }
+  .channel-bank .channel-name-below .channel-color-btn { width: 18px; }
+  .channel-bank .channel-color-dot { width: 13px; height: 13px; }
+  .channel-bank .scribble-master-name { font-size: clamp(9.5px, calc(10.5px * var(--font-scale)), 11.5px); }
+}
+
+/* Computador: fino também, com alvos maiores de mouse. */
+@media (min-width: 1366px) {
+  .channel-bank { --channel-width: 76px; --master-width: 70px; }
+  .channel-strip { padding: 4px 4px 0; }
+  .channel-db-display { min-height: 26px; font-size: clamp(10.5px, calc(11.5px * var(--font-scale)), 12.5px); }
+  .channel-bank .pan { height: 25px; }
+  .channel-bank .pan-thumb { width: 11px; height: 21px; }
+  .channel-bank .master-spacer { height: 25px; }
+  .channel-bank .toggle-btn { min-height: 31px; font-size: clamp(8.6px, calc(9.4px * var(--font-scale)), 10.4px); }
+  .channel-bank .toggle-rpt,
+  .channel-bank .channel-voice-guide .toggle-repeat { min-height: 26px; }
+  .channel-bank .channel-master .toggle-btn { min-height: 59px; height: 59px; }
+  .led-meter { width: 7px; }
+  .fader-scale { width: 14px; }
+  .fader-scale-mark { right: 5px; font-size: 8px; }
+  .channel-bank .fader { min-width: 44px; }
+  .channel-bank .fader-thumb { width: 28px; height: 44px; }
+  .channel-bank .channel-master .fader { min-width: 38px; }
+  .channel-bank .channel-master .fader-thumb { width: 26px; height: 38px; }
+  .channel-bank .channel-name-below { margin: 0 -4px; min-height: 38px; padding: 2px 3px; }
+  .channel-bank .channel-name-below .scribble-name { font-size: clamp(11px, calc(12px * var(--font-scale)), 13.5px); }
+  .channel-bank .channel-name-below .channel-color-btn { width: 20px; }
+  .channel-bank .scribble-master-name { font-size: clamp(10px, calc(11px * var(--font-scale)), 12px); }
+}
+
+/* Celular deitado: fino na largura e inteiro na altura curta.
+   Por último, para vencer a faixa de tablet pela largura. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .channel-bank { --channel-width: 56px; --master-width: 52px; }
+  .channel-strip { gap: 1px; padding: 2px 2px 0; }
+  .channel-db-display { min-height: 19px; font-size: clamp(8.5px, calc(9.5px * var(--font-scale)), 10.5px); }
+  .channel-db-unit { display: none; }
+  .channel-bank .pan { height: 15px; }
+  .channel-bank .pan-thumb { width: 9px; height: 13px; }
+  .channel-bank .master-spacer { height: 15px; }
+  .channel-bank .toggle-btn {
+    min-height: 20px;
+    height: 20px;
+    font-size: clamp(6.2px, calc(6.8px * var(--font-scale)), 7.6px);
+  }
+  .channel-bank .toggle-rpt,
+  .channel-bank .channel-voice-guide .toggle-repeat { min-height: 18px; height: 18px; }
+  .channel-bank .channel-master .toggle-btn { min-height: 40px; height: 40px; }
+  .channel-bank .fader { min-width: 34px; }
+  .channel-bank .fader-thumb { width: 21px; height: 28px; }
+  .channel-bank .channel-master .fader { min-width: 30px; }
+  .channel-bank .channel-master .fader-thumb { width: 19px; height: 24px; }
+  .channel-bank .channel-name-below { min-height: 22px; height: 22px; margin: 0 -2px; padding: 1px; }
+  .channel-bank .channel-name-below .scribble-name { font-size: clamp(9px, calc(10px * var(--font-scale)), 11px); }
+  .channel-bank .channel-name-below .channel-color-btn { width: 14px; min-height: 0; height: 20px; }
+  .channel-bank .channel-color-dot { width: 10px; height: 10px; }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .channel-bank { --channel-width: 54px; --master-width: 50px; }
+  .channel-bank .fader-thumb { width: 20px; height: 26px; }
+  .channel-bank .channel-master .fader-thumb { width: 18px; height: 23px; }
+}
+
+/* Opções da faixa na barra do play: tocar na faixa troca play/stop/
+   tempo/BPM/tom por nome + duplicar/excluir/fechar, na mesma barra. */
+.mixer-limit-bar:has(.limit-track-options) {
+  position: relative;
+  z-index: 59;
+}
+.limit-track-options {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.limit-track-options .lane-track-menu-name {
+  min-height: 24px;
+  padding: 0 6px;
+  font-size: clamp(11px, calc(12px * var(--font-scale)), 13.5px);
+}
+.limit-track-options .lane-track-menu-btn {
+  min-height: 24px;
+  height: 24px;
+  padding: 2px 9px;
+  border-radius: 7px;
+  font-size: clamp(11px, calc(12px * var(--font-scale)), 13.5px);
+}
+.limit-track-options .lane-track-menu-close {
+  width: 28px;
+  min-height: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+/* Playhead mais visível e fácil de arrastar (área de ±18px no gesto). */
+.mixer-track-lanes .waveform-playhead {
+  width: 3px;
+  margin-left: -1px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.55), 0 0 8px rgba(255,255,255,0.75);
+  pointer-events: none;
+}
+
+/* Aviso não rouba toque das pistas/playhead; só o botão de fechar. */
+.status-toast { pointer-events: none; }
+.status-toast button { pointer-events: auto; }

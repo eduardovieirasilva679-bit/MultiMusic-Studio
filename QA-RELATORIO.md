@@ -1655,3 +1655,37 @@ ficava preso fazendo o próximo toque virar falsa pinça.
 Limites de toque: play/stop 24px de altura e zoom 24-28px no
 celular, abaixo dos 44px ideais, a pedido de compactar. Nada
 confirmado ainda no aparelho dele.
+
+## Canais finos + RPT embaixo + opções na barra + busca — 27/12/2026
+
+Selo: "Versão 2026.12.27 · canais finos igual ao Master, com RPT
+embaixo". Print dele: MASTER fino e canais largos; depois RPT nos
+canais de baixo, fora de cima, opções na barra do play com toque
+curto na faixa e defeito de não conseguir mover onde quer ouvir.
+
+Medidas antes -> depois (8 faixas): retrato 412x915 canal 72 ->
+54px, MASTER 50px, canais inteiros 4 -> 6; paisagem 915x412 canal
+76 -> 56px, MASTER 52px, 8/8; iPad retrato 90 -> 68px (MASTER
+62), iPad paisagem 94 -> 72px (66), computador 102 -> 76px (70),
+8/8 nos três. Canal fino retrato: mostrador 48x22, MUTE/SOLO
+23x26, RPT 48x22, fader 34px de largura, cap 22x34.
+
+Prova (`qa-shots/canais-finos.mjs`, fotos antes/depois e
+comparação): fader arrasta até 12,2 dB, pan mexe, MUTE/SOLO
+acendem, digitar -9,7 e +15,0 funciona; RPT liga/desliga pelo
+canal de baixo; toque curto no nome abre duplicar/excluir dentro
+da barra do play (28px, sem RPT, play some) e fechar restaura
+play/stop/BPM/tom; toque na forma de onda busca 00:05/00:09
+pausado sem abrir opções; arrastar o playhead de ~60% a ~25%
+mostra 00:02 durante e depois; play continua da posição; toque
+na onda tocando pula para ~80% e segue tocando; arrastar bloco
+move a faixa sem opções nem busca; com zoom de tempo o toque na
+onda busca ~50%. Zoom só ↔ −/+ ↕ −/+ confirmado no fonte, no
+build (sem "pinça p/ zoom") e na foto; "LINHA DA MÚSICA" só
+restou como título da página da engrenagem. Defeito achado na
+prova: o aviso de posição cobria as pistas e roubava o toque do
+playhead — aviso agora não bloqueia toque (só o botão fechar).
+tsc, 192/192 testes e build verdes. Limites de toque: MUTE/SOLO
+23px de largura no retrato e RPT 22px de altura, abaixo dos 44px
+ideais, pelo pedido de canal fino igual ao Master. Nada
+confirmado ainda no aparelho dele.

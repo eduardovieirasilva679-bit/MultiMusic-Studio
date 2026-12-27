@@ -1135,7 +1135,7 @@ export default function App() {
     seekLane: HTMLElement | null;
   }>(null);
   const cancelLaneDragRef = useRef<(() => void) | null>(null);
-  // Segurar uma faixa abre RPT/duplicar/excluir; nada disso fica fixo
+  // Tocar numa faixa abre duplicar/excluir na barra do play; RPT só no canal de baixo
   // ocupando a largura da pista.
   const [laneActionTrackId, setLaneActionTrackId] = useState<string | null>(null);
   const laneLongPress = useRef<null | {
@@ -1146,6 +1146,16 @@ export default function App() {
     timer: ReturnType<typeof setTimeout>;
   }>(null);
   const laneLongPressFired = useRef<number | null>(null);
+  // Toque curto no nome/bloco da faixa abre duplicar/excluir na barra
+  // do play; tocar no fundo da pista (fora do bloco) busca a posição.
+  const laneTap = useRef<null | {
+    pointerId: number;
+    trackId: string;
+    kind: "options" | "seek";
+    startX: number;
+    startY: number;
+    at: number;
+  }>(null);
   const laneMenuOpenedAt = useRef(0);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
@@ -5658,6 +5668,51 @@ export default function App() {
     setLaneActionTrackId(trackId);
     try { navigator.vibrate?.(18); } catch { /* sem vibração */ }
   };
+  // Gestos nas pistas, por zona: tocar no NOME abre duplicar/excluir
+  // na barra do play; tocar na FORMA DE ONDA/bloco busca a posição;
+  // arrastar perto da LINHA do playhead (±18px) move a posição;
+  // arrastar o bloco movimenta a faixa; borda corta; pinça dá zoom.
+  const lanePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (lanePointers.current.size >= 1) return; // segundo dedo: pinça
+    const target = e.target as HTMLElement;
+    const row = target.closest<HTMLElement>("[data-lane-track-id]");
+    const trackId = row?.dataset.laneTrackId;
+    const lane = target.closest<HTMLElement>(".mixer-track-lane");
+    if (lane && duration > 0 && !target.closest(".mixer-track-row-name")) {
+      const rect = lane.getBoundingClientRect();
+      const playheadX = rect.left + clamp(displayPosition / duration, 0, 1) * rect.width;
+      if (Math.abs(e.clientX - playheadX) <= 18) {
+        e.preventDefault();
+        e.stopPropagation();
+        laneTap.current = null;
+        const seekAt = (clientX: number) =>
+          clamp((clientX - rect.left) / rect.width, 0, 1) * duration;
+        scrubRef.current = seekAt(e.clientX);
+        setScrub(scrubRef.current);
+        const move = (ev: PointerEvent) => {
+          scrubRef.current = seekAt(ev.clientX);
+          setScrub(scrubRef.current);
+        };
+        const up = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+          window.removeEventListener("pointercancel", up);
+          if (scrubRef.current !== null) commitSeek(scrubRef.current);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+        window.addEventListener("pointercancel", up);
+        return;
+      }
+    }
+    laneTap.current =
+      trackId && target.closest(".mixer-track-row-name")
+        ? { pointerId: e.pointerId, trackId, kind: "options", startX: e.clientX, startY: e.clientY, at: performance.now() }
+        : trackId && target.closest(".clip-block") && !target.closest(".clip-handle")
+          ? { pointerId: e.pointerId, trackId, kind: "seek", startX: e.clientX, startY: e.clientY, at: performance.now() }
+          : null;
+  };
   const lanePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     const el = e.currentTarget;
@@ -5815,6 +5870,14 @@ export default function App() {
   };
   const lanePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
     if (laneLongPress.current?.pointerId === e.pointerId) cancelLaneLongPress();
+    const tap = laneTap.current;
+    if (tap?.pointerId === e.pointerId) laneTap.current = null;
+    const wasTap =
+      tap?.pointerId === e.pointerId &&
+      Math.hypot(e.clientX - tap.startX, e.clientY - tap.startY) <= 8 &&
+      performance.now() - tap.at < 550 &&
+      lanePinch.current === null &&
+      laneLongPressFired.current !== e.pointerId;
     const wasPinching = lanePinch.current !== null;
     const longPressed = laneLongPressFired.current === e.pointerId;
     if (longPressed) laneLongPressFired.current = null;
@@ -5826,6 +5889,19 @@ export default function App() {
       // Toque curto no fundo da pista (sem arrastar) busca a posição.
       if (!wasPinching && !longPressed && !pan.moved && pan.seekLane && duration > 0) {
         const rect = pan.seekLane.getBoundingClientRect();
+        commitSeek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration);
+      }
+    }
+    if (wasTap && tap?.kind === "options") openLaneActions(tap.trackId);
+    else if (wasTap && tap?.kind === "seek" && duration > 0) {
+      // Toque na forma de onda: busca sem movimentar o bloco.
+      if (cancelLaneDragRef.current) {
+        cancelLaneDragRef.current();
+        setEditUndoStack((old) => old.slice(0, -1));
+      }
+      const lane = (e.target as HTMLElement).closest<HTMLElement>(".mixer-track-lane");
+      if (lane) {
+        const rect = lane.getBoundingClientRect();
         commitSeek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration);
       }
     }
@@ -7738,7 +7814,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · tela mais limpa e compacta
+                Versão 2026.12.27 · canais finos igual ao Master, com RPT embaixo
               </p>
             </div>
           </div>
@@ -7954,6 +8030,7 @@ export default function App() {
                   aria-valuenow={Math.round(displayPosition)}
                   aria-valuetext={`${formatTime(displayPosition)} de ${formatTime(duration)}`}
                   onPointerDown={(e) => {
+                    if ((e.target as HTMLElement).closest(".mixer-track-row-name, .clip-block, .clip-handle")) return;
                     if (lanePointers.current.size >= 2 || lanePinch.current) return;
                     if (laneZoomX > 1) return; // com zoom, a área rola para o lado
                     const rect = e.currentTarget.getBoundingClientRect();
@@ -8005,6 +8082,7 @@ export default function App() {
                     onScroll={() => {
                       if (!laneProgrammaticScroll.current) laneManualScrollAt.current = performance.now();
                     }}
+                    onPointerDownCapture={lanePointerDownCapture}
                     onPointerDown={lanePointerDown}
                     onPointerMove={lanePointerMove}
                     onPointerUp={lanePointerEnd}
@@ -8046,11 +8124,11 @@ export default function App() {
                             role="button"
                             tabIndex={0}
                             aria-haspopup="menu"
-                            aria-label={`Faixa ${index + 1}, ${track.name}. Segure ou pressione Enter para RPT, duplicar e excluir.`}
+                            aria-label={`Faixa ${index + 1}, ${track.name}. Toque para duplicar e excluir na barra do play, ou pressione Enter.`}
                             style={{
                               background: `linear-gradient(180deg, ${track.color}, ${track.color}dd)`,
                             }}
-                            title={principal ? "Faixa principal: referência fixa, não se movimenta. Segure para opções." : `${track.name}. Segure para opções.`}
+                            title={principal ? "Faixa principal: referência fixa, não se movimenta. Toque para opções na barra do play." : `${track.name}. Toque para opções na barra do play.`}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" || e.key === " " || e.key === "ContextMenu") {
                                 e.preventDefault();
@@ -8245,6 +8323,63 @@ export default function App() {
               role="region"
               aria-label="Transporte, BPM e tom da música"
             >
+              {laneActionTrackId && tracks.some((t) => t.id === laneActionTrackId) ? (() => {
+                const actionTrack = tracks.find((t) => t.id === laneActionTrackId)!;
+                const actionIndex = tracks.findIndex((t) => t.id === actionTrack.id);
+                return (
+                  <div
+                    className="limit-track-options"
+                    role="menu"
+                    aria-label={`Opções da faixa ${actionTrack.name}`}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setLaneActionTrackId(null);
+                    }}
+                  >
+                    <span
+                      className="lane-track-menu-name"
+                      style={{ borderColor: actionTrack.color }}
+                    >
+                      {actionIndex + 1} {actionTrack.name}
+                    </span>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="duplicate"
+                      autoFocus
+                      className="lane-track-menu-btn"
+                      disabled={actionTrack.loading}
+                      onClick={() => {
+                        setLaneActionTrackId(null);
+                        duplicateTrack(actionTrack);
+                      }}
+                    >
+                      ⧉ Duplicar
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="delete"
+                      className="lane-track-menu-btn lane-track-menu-danger"
+                      onClick={() => {
+                        setLaneActionTrackId(null);
+                        pushEditUndo();
+                        removeTrack(actionTrack);
+                      }}
+                    >
+                      ✕ Excluir
+                    </button>
+                    <button
+                      type="button"
+                      className="lane-track-menu-close"
+                      aria-label="Fechar opções e voltar ao play e stop"
+                      onClick={() => setLaneActionTrackId(null)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                );
+              })() : (
+              <>
               {playing ? (
                 <button
                   className="btn btn-primary limit-play"
@@ -8343,11 +8478,12 @@ export default function App() {
                   </small>
                 )}
               </span>
+              </>
+              )}
             </div>
             {laneActionTrackId && (() => {
               const actionTrack = tracks.find((t) => t.id === laneActionTrackId);
               if (!actionTrack) return null;
-              const actionIndex = tracks.findIndex((t) => t.id === actionTrack.id);
               return (
                 <>
                   <button
@@ -8362,69 +8498,6 @@ export default function App() {
                       }
                     }}
                   />
-                  <div
-                    className="lane-track-menu"
-                    role="menu"
-                    aria-label={`Opções da faixa ${actionTrack.name}`}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") setLaneActionTrackId(null);
-                    }}
-                  >
-                    <span
-                      className="lane-track-menu-name"
-                      style={{ borderColor: actionTrack.color }}
-                    >
-                      {actionIndex + 1} {actionTrack.name}
-                    </span>
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={actionTrack.repeat}
-                      data-action="rpt"
-                      className={`lane-track-menu-btn${actionTrack.repeat ? " lane-track-menu-on" : ""}`}
-                      autoFocus
-                      onClick={() => {
-                        updateTrack(actionTrack.id, { repeat: !actionTrack.repeat });
-                        setLaneActionTrackId(null);
-                      }}
-                    >
-                      RPT
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-action="duplicate"
-                      className="lane-track-menu-btn"
-                      disabled={actionTrack.loading}
-                      onClick={() => {
-                        setLaneActionTrackId(null);
-                        duplicateTrack(actionTrack);
-                      }}
-                    >
-                      ⧉ Duplicar
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-action="delete"
-                      className="lane-track-menu-btn lane-track-menu-danger"
-                      onClick={() => {
-                        setLaneActionTrackId(null);
-                        pushEditUndo();
-                        removeTrack(actionTrack);
-                      }}
-                    >
-                      ✕ Excluir
-                    </button>
-                    <button
-                      type="button"
-                      className="lane-track-menu-close"
-                      aria-label="Fechar opções da faixa"
-                      onClick={() => setLaneActionTrackId(null)}
-                    >
-                      ✕
-                    </button>
-                  </div>
                 </>
               );
             })()}
@@ -8481,6 +8554,15 @@ export default function App() {
                           onClick={() => updateTrack(track.id, { solo: !track.solo })}
                         >
                           SOLO
+                        </button>
+                        <button
+                          className={`toggle-btn toggle-repeat toggle-rpt${track.repeat ? " toggle-on" : ""}`}
+                          aria-pressed={track.repeat}
+                          aria-label={`Repetição da faixa ${track.name}: ${track.repeat ? "entra na repetição" : "fora da repetição"}`}
+                          title="Escolher para a repetição"
+                          onClick={() => updateTrack(track.id, { repeat: !track.repeat })}
+                        >
+                          RPT
                         </button>
                       </div>
                       <div className="channel-fader-row">
