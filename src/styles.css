@@ -6760,3 +6760,54 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 .limit-edit-mode .lane-track-menu-btn { padding: 4px 6px; font-size: 11.5px; flex: none; }
 .limit-edit-mode .lane-track-menu-name { max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .limit-edit-mode .limit-edit-value { font-size: 10.5px; }
+
+/* ---------- Pan de verdade: alvo maior e L/C/R visíveis ----------
+   O pan mini tinha 20px de altura no canal fino e os rótulos L/C/R
+   escondidos: o dedo errava o alvo e não dava para ver para que
+   lado o som ia. Agora o pan é mais alto (o fader, flexível,
+   absorve) e L, valor (C/L40/R75) e R aparecem sobre a trilha. */
+.channel-bank .pan-wrap { position: relative; flex: none; }
+.channel-bank .pan { height: 26px; }
+.channel-bank .pan-thumb { width: 11px; height: 22px; }
+.channel-bank .master-spacer { height: 26px; }
+.channel-bank .pan-labels {
+  display: flex;
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0;
+  pointer-events: none;
+  font-size: 7.5px;
+  line-height: 1;
+  color: #aeb8c2;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  z-index: 1;
+}
+.channel-bank .pan-value {
+  color: #fff;
+  background: rgba(0, 0, 0, 0.45);
+  border-radius: 3px;
+  padding: 1px 3px;
+}
+@media (min-width: 700px) and (max-width: 1365px) and (orientation: portrait) {
+  .channel-bank .pan { height: 28px; }
+  .channel-bank .pan-thumb { height: 24px; }
+  .channel-bank .master-spacer { height: 28px; }
+}
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .channel-bank .pan { height: 29px; }
+  .channel-bank .pan-thumb { height: 25px; }
+  .channel-bank .master-spacer { height: 29px; }
+}
+@media (min-width: 1366px) {
+  .channel-bank .pan { height: 30px; }
+  .channel-bank .pan-thumb { height: 26px; }
+  .channel-bank .master-spacer { height: 30px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .channel-bank .pan { height: 20px; }
+  .channel-bank .pan-thumb { height: 17px; }
+  .channel-bank .master-spacer { height: 20px; }
+}

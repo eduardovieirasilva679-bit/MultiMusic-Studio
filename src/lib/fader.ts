@@ -59,6 +59,37 @@ export function formatPan(pan: number): string {
   return pan < 0 ? `L${amount}` : `R${amount}`;
 }
 
+/**
+ * Ganhos L/R do pan (lei de volume percebido constante).
+ *
+ * O StereoPannerNode mantém a potência total, mas a soma mono
+ * (alto-falante do celular, caixa mono) cai 3 dB nos extremos —
+ * no aparelho isso soa como "o pan está funcionando como volume".
+ * Aqui a soma L+R fica constante em qualquer posição: centro
+ * estéreo 1/1, extremo 2/0; mono centro 0,707/0,707 (igual ao
+ * centro de antes, sem pulo de nível) e extremo 1,414/0. O lado
+ * para onde o pan aponta ganha, o outro perde, e o volume
+ * percebido não muda ao girar o pan.
+ */
+export function panGains(
+  pan: number,
+  channels = 2
+): { left: number; right: number } {
+  const clamped = Number.isFinite(pan)
+    ? Math.max(-1, Math.min(1, pan))
+    : 0;
+  const theta = ((clamped + 1) * Math.PI) / 4;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  // Compensação da soma mono: sem ela, L+R cairia nos extremos.
+  const compensation = Math.SQRT2 / (cos + sin);
+  const scale = channels <= 1 ? Math.SQRT1_2 : 1;
+  return {
+    left: Math.SQRT2 * cos * compensation * scale,
+    right: Math.SQRT2 * sin * compensation * scale,
+  };
+}
+
 /** Ímã no centro do pan: perto de 0, encaixa em 0 (duplo toque também centra). */
 export function snapPan(pan: number, threshold = 0.04): number {
   if (!Number.isFinite(pan)) return 0;

@@ -89,6 +89,7 @@ import {
   formatDbDisplay,
   MAX_VOLUME,
   formatPan,
+  panGains,
   parseDbInput,
   snapPan,
   volumeToDb,
@@ -300,11 +301,74 @@ type Marker = { id: string; name: string; time: number; end?: number | null; man
 type StatusKind = "success" | "error" | "info";
 type Status = { kind: StatusKind; text: string } | null;
 
+/**
+ * Cadeia de pan própria (splitter -> ganhos L/R -> merger) com a lei
+ * de volume percebido constante de panGains: girar o pan move o som
+ * de lado sem baixar o volume na soma mono do alto-falante do
+ * celular, que era o defeito relatado ("pan funcionando como
+ * volume" com o StereoPannerNode).
+ */
+type PanChain = {
+  input: GainNode;
+  output: ChannelMergerNode;
+  setPan: (pan: number, atTime?: number) => void;
+  disconnect: () => void;
+};
+
+function createPanChain(
+  context: BaseAudioContext,
+  pan: number,
+  channels: number
+): PanChain {
+  // Upmix explícito: faixa mono entra duplicada em L/R antes do
+  // splitter (que é "discrete" e não duplica sozinho).
+  const input = context.createGain();
+  input.channelCount = 2;
+  input.channelCountMode = "explicit";
+  input.channelInterpretation = "speakers";
+  const splitter = context.createChannelSplitter(2);
+  const gainL = context.createGain();
+  const gainR = context.createGain();
+  const output = context.createChannelMerger(2);
+  input.connect(splitter);
+  splitter.connect(gainL, 0);
+  splitter.connect(gainR, 1);
+  gainL.connect(output, 0, 0);
+  gainR.connect(output, 0, 1);
+  const apply = (value: number, atTime?: number) => {
+    const gains = panGains(value, channels);
+    if (atTime === undefined) {
+      gainL.gain.value = gains.left;
+      gainR.gain.value = gains.right;
+    } else {
+      gainL.gain.setTargetAtTime(gains.left, atTime, 0.02);
+      gainR.gain.setTargetAtTime(gains.right, atTime, 0.02);
+    }
+  };
+  apply(pan);
+  return {
+    input,
+    output,
+    setPan: apply,
+    disconnect: () => {
+      try {
+        input.disconnect();
+        splitter.disconnect();
+        gainL.disconnect();
+        gainR.disconnect();
+        output.disconnect();
+      } catch {
+        /* já desconectada */
+      }
+    },
+  };
+}
+
 type TrackNodes = {
   /** Ganho do plano de repetições (faixas da passagem), antes do volume. */
   planGain: GainNode;
   gain: GainNode;
-  pan: StereoPannerNode;
+  pan: PanChain;
   analyser: AnalyserNode;
 };
 
@@ -933,18 +997,16 @@ interface PanProps {
   label: string;
 }
 
-/** Pan estilo mesa: arrastar, setas, duplo toque/clique para centralizar. */
+/**
+ * Pan estilo mesa: arrastar PARA OS LADOS a partir de onde o dedo
+ * pegou (arrasto relativo, sem pular para a posição do toque — no
+ * canal fino o pan tem ~48px e o toque absoluto jogava o som para
+ * um extremo de uma vez, parecendo mudança de volume). Mexer o dedo
+ * para cima/baixo não muda nada; setas e duplo toque centralizam.
+ */
 function PanControl({ value, onChange, label }: PanProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const dragging = useRef(false);
-
-  const updateFromPointer = (clientX: number) => {
-    const el = trackRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 24) return;
-    onChange(snapPan(((clientX - rect.left - 12) / (rect.width - 24)) * 2 - 1));
-  };
+  const drag = useRef<null | { pointerId: number; startX: number; startPan: number }>(null);
 
   return (
     <div className="pan-wrap">
@@ -965,20 +1027,24 @@ function PanControl({ value, onChange, label }: PanProps) {
             ? `esquerda ${Math.abs(Math.round(value * 100))}%`
             : `direita ${Math.round(value * 100)}%`
         }
-        title="Arraste para ajustar o pan. Duplo toque/clique centraliza."
+        title="Arraste para os lados para ajustar o pan (L esquerda, R direita). Duplo toque/clique centraliza."
         onPointerDown={(e) => {
-          dragging.current = true;
+          drag.current = { pointerId: e.pointerId, startX: e.clientX, startPan: value };
           try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ponteiro já liberado */ }
-          updateFromPointer(e.clientX);
         }}
         onPointerMove={(e) => {
-          if (dragging.current) updateFromPointer(e.clientX);
+          const current = drag.current;
+          const el = trackRef.current;
+          if (!current || current.pointerId !== e.pointerId || !el) return;
+          const rect = el.getBoundingClientRect();
+          const travel = Math.max(24, rect.width - 16);
+          onChange(snapPan(current.startPan + ((e.clientX - current.startX) / travel) * 2));
         }}
         onPointerUp={() => {
-          dragging.current = false;
+          drag.current = null;
         }}
         onPointerCancel={() => {
-          dragging.current = false;
+          drag.current = null;
         }}
         onDoubleClick={() => onChange(0)}
         onKeyDown={(e) => {
@@ -2316,8 +2382,14 @@ export default function App() {
     source.detune.value = natural.detuneCents;
     const gain = context.createGain();
     gain.gain.value = volume;
+    const pan = createPanChain(
+      context,
+      voiceGuideRef.current.pan,
+      buffer.numberOfChannels
+    );
     source.connect(gain);
-    gain.connect(masterGainRef.current ?? context.destination);
+    gain.connect(pan.input);
+    pan.output.connect(masterGainRef.current ?? context.destination);
     source.start();
     return true;
   };
@@ -2716,7 +2788,7 @@ export default function App() {
         context.currentTime,
         0.02
       );
-      current.pan.pan.setTargetAtTime(track.pan, context.currentTime, 0.02);
+      current.pan.setPan(track.pan, context.currentTime);
     });
   }, [tracks, voiceGuide]);
 
@@ -4518,15 +4590,14 @@ export default function App() {
         const planGain = offline.createGain();
         const fadeGain = offline.createGain();
         const gain = offline.createGain();
-        const pan = offline.createStereoPanner();
+        const pan = createPanChain(offline, track.pan, buffer.numberOfChannels);
         const audible =
           onlyTrackId !== null || (!track.mute && (!hasSolo || track.solo));
         gain.gain.value = audible ? track.volume : 0;
-        pan.pan.value = track.pan;
         planGain.connect(fadeGain);
         fadeGain.connect(gain);
-        gain.connect(pan);
-        pan.connect(master);
+        gain.connect(pan.input);
+        pan.output.connect(master);
         const clip = clipOf(track);
         const clipEnd = clipSpan(clip).end;
         const executed = program?.executedBlocks ?? [];
@@ -4644,8 +4715,10 @@ export default function App() {
         source.detune.value = natural.detuneCents;
         const gain = offline.createGain();
         gain.gain.value = voiceGuide.volume;
+        const pan = createPanChain(offline, voiceGuide.pan, buffer.numberOfChannels);
         source.connect(gain);
-        gain.connect(master);
+        gain.connect(pan.input);
+        pan.output.connect(master);
         source.start(guideAnnouncementStartSeconds(ann.time, rate));
       }
     }
@@ -4915,16 +4988,15 @@ export default function App() {
       const planGain = context.createGain();
       const fadeGain = context.createGain();
       const gain = context.createGain();
-      const pan = context.createStereoPanner();
+      const pan = createPanChain(context, track.pan, buffer.numberOfChannels);
       const analyser = context.createAnalyser();
       analyser.fftSize = 2048;
       const audible = !track.mute && (!hasSolo || track.solo);
       gain.gain.value = audible ? track.volume : 0;
-      pan.pan.value = track.pan;
       planGain.connect(fadeGain);
       fadeGain.connect(gain);
-      gain.connect(pan);
-      pan.connect(analyser);
+      gain.connect(pan.input);
+      pan.output.connect(analyser);
       analyser.connect(masterGainRef.current!);
       nodes.current.set(track.id, { planGain, gain, pan, analyser });
 
@@ -8194,7 +8266,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · faixas começando no canto
+                Versão 2026.12.27 · pan de verdade
               </p>
             </div>
           </div>
@@ -9480,7 +9552,11 @@ export default function App() {
                       "Volume da voz guia",
                       false
                     )}
-                    <div className="master-spacer" aria-hidden="true" />
+                    <PanControl
+                      value={voiceGuide.pan}
+                      onChange={(pan) => setVoiceGuide((old) => ({ ...old, pan }))}
+                      label="Pan da voz guia"
+                    />
                     <div className="channel-buttons">
                       <button
                         className={`toggle-btn toggle-mute${voiceGuide.mute ? " toggle-on" : ""}`}

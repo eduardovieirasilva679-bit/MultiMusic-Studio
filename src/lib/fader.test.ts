@@ -5,6 +5,7 @@ import {
   formatDbDisplay,
   formatPan,
   MAX_VOLUME,
+  panGains,
   snapPan,
   volumeToDb,
   volumeToFader,
@@ -53,6 +54,30 @@ describe("fader de mesa", () => {
     expect(formatPan(-0.4)).toBe("L40");
     expect(formatPan(0.75)).toBe("R75");
     expect(formatPan(5)).toBe("R100");
+  });
+
+  it("pan mantém a soma mono constante (não vira volume)", () => {
+    // Estéreo: centro 1/1, extremos 2/0 e 0/2, soma sempre 2.
+    expect(panGains(0, 2).left).toBeCloseTo(1, 10);
+    expect(panGains(0, 2).right).toBeCloseTo(1, 10);
+    expect(panGains(-1, 2).left).toBeCloseTo(2, 10);
+    expect(panGains(-1, 2).right).toBeCloseTo(0, 10);
+    expect(panGains(1, 2).left).toBeCloseTo(0, 10);
+    expect(panGains(1, 2).right).toBeCloseTo(2, 10);
+    // Mono: centro igual ao de antes (0,707), soma sempre 1,414.
+    expect(panGains(0, 1).left).toBeCloseTo(Math.SQRT1_2, 10);
+    expect(panGains(-1, 1).left).toBeCloseTo(Math.SQRT2, 10);
+    for (const pan of [-1, -0.5, -0.25, 0, 0.3, 0.7, 1]) {
+      const stereo = panGains(pan, 2);
+      expect(stereo.left + stereo.right).toBeCloseTo(2, 10);
+      const mono = panGains(pan, 1);
+      expect(mono.left + mono.right).toBeCloseTo(Math.SQRT2, 10);
+    }
+    // Lado certo ganha: pan para a esquerda, L > R.
+    expect(panGains(-0.5, 2).left).toBeGreaterThan(panGains(-0.5, 2).right);
+    expect(panGains(0.5, 2).right).toBeGreaterThan(panGains(0.5, 2).left);
+    expect(panGains(Number.NaN, 2)).toEqual(panGains(0, 2));
+    expect(panGains(9, 2)).toEqual(panGains(1, 2));
   });
 
   it("pan encaixa no centro perto de zero e limita a faixa", () => {
