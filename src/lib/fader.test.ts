@@ -63,3 +63,35 @@ describe("fader de mesa", () => {
     expect(snapPan(Number.NaN)).toBe(0);
   });
 });
+
+import { parseDbInput } from "./fader";
+
+describe("digitar o dB no mostrador", () => {
+  it("aceita vírgula, ponto, sinal e sufixo dB", () => {
+    expect(parseDbInput("-9,7")?.db).toBeCloseTo(-9.7, 5);
+    expect(parseDbInput("-9.7 dB")?.db).toBeCloseTo(-9.7, 5);
+    expect(parseDbInput("+15")?.db).toBe(15);
+    expect(parseDbInput("0")?.volume).toBeCloseTo(1, 10);
+    expect(parseDbInput(" -6 ")?.volume).toBeCloseTo(0.501, 3);
+    expect(parseDbInput("+15")?.volume).toBeCloseTo(MAX_VOLUME, 10);
+  });
+
+  it("fora da faixa ajusta ao limite e sinaliza", () => {
+    const high = parseDbInput("40");
+    expect(high?.db).toBe(15);
+    expect(high?.clamped).toBe(true);
+    const low = parseDbInput("-90");
+    expect(low?.db).toBe(-60);
+    expect(low?.volume).toBe(0);
+    expect(low?.clamped).toBe(true);
+    expect(parseDbInput("-9,7")?.clamped).toBe(false);
+  });
+
+  it("texto inválido retorna null", () => {
+    expect(parseDbInput("abc")).toBeNull();
+    expect(parseDbInput("")).toBeNull();
+    expect(parseDbInput("-")).toBeNull();
+    expect(parseDbInput("1,2,3")).toBeNull();
+    expect(parseDbInput("--5")).toBeNull();
+  });
+});

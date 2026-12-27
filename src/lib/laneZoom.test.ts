@@ -41,3 +41,86 @@ describe("zoom das pistas", () => {
     expect(laneRowHeight(3.4)).toBe(156);
   });
 });
+
+import {
+  anchoredScrollLeft,
+  anchoredScrollTop,
+  clampZoomValue,
+  pinchAxis,
+  pinchZoomValue,
+  stepZoomLevel,
+  LANE_ZOOM_Y_LEVELS,
+} from "./laneZoom";
+
+describe("pinça com dois dedos", () => {
+  it("afastar os dedos aumenta o zoom e aproximar diminui, com limites", () => {
+    expect(pinchZoomValue(1, 100, 200, LANE_ZOOM_X_LEVELS)).toBeCloseTo(2, 5);
+    expect(pinchZoomValue(4, 200, 100, LANE_ZOOM_X_LEVELS)).toBeCloseTo(2, 5);
+    expect(pinchZoomValue(1, 50, 5000, LANE_ZOOM_X_LEVELS)).toBe(12);
+    expect(pinchZoomValue(12, 500, 10, LANE_ZOOM_X_LEVELS)).toBe(1);
+    expect(clampZoomValue(0.2, LANE_ZOOM_Y_LEVELS)).toBe(0.55);
+    expect(clampZoomValue(99, LANE_ZOOM_Y_LEVELS)).toBe(3.4);
+  });
+
+  it("botões −/+ andam para o próximo nível a partir do valor da pinça", () => {
+    expect(stepZoomLevel(2, LANE_ZOOM_X_LEVELS, 1)).toBe(2.5);
+    expect(stepZoomLevel(2, LANE_ZOOM_X_LEVELS, -1)).toBe(1.5);
+    expect(stepZoomLevel(12, LANE_ZOOM_X_LEVELS, 1)).toBe(12);
+    expect(stepZoomLevel(1, LANE_ZOOM_X_LEVELS, -1)).toBe(1);
+  });
+
+  it("eixo pela direção dominante: horizontal é tempo, vertical é faixas", () => {
+    expect(pinchAxis(80, 10, 160, 14)).toBe("x");
+    expect(pinchAxis(10, 80, 14, 170)).toBe("y");
+    expect(pinchAxis(80, 80, 86, 84)).toBeNull(); // gesto pequeno: ainda não decide
+    expect(pinchAxis(160, 20, 60, 24)).toBe("x"); // fechar a pinça também é tempo
+  });
+
+  it("zoom ancorado: o instante sob o meio da pinça não pula", () => {
+    // Pista base 300px, nome 100px, sem rolagem, pinça no meio (250px).
+    // Sob o meio está (250-100)/300 = 50% da música.
+    const next = anchoredScrollLeft({
+      startScrollLeft: 0,
+      startAnchorX: 250,
+      currentAnchorX: 250,
+      nameWidth: 100,
+      baseWidth: 300,
+      startZoom: 1,
+      newZoom: 4,
+      maxScrollLeft: 100 + 1200 - 400,
+    });
+    // Com zoom 4x, 50% fica em 100 + 600 = 700; rolagem = 700 - 250.
+    expect(next).toBeCloseTo(450, 5);
+    // Meio da pinça andando junto desloca a rolagem na mesma medida.
+    const moved = anchoredScrollLeft({
+      startScrollLeft: 0,
+      startAnchorX: 250,
+      currentAnchorX: 300,
+      nameWidth: 100,
+      baseWidth: 300,
+      startZoom: 1,
+      newZoom: 4,
+      maxScrollLeft: 900,
+    });
+    expect(moved).toBeCloseTo(400, 5);
+    // Nunca passa dos limites.
+    expect(
+      anchoredScrollLeft({
+        startScrollLeft: 0, startAnchorX: 390, currentAnchorX: 390,
+        nameWidth: 100, baseWidth: 300, startZoom: 1, newZoom: 12, maxScrollLeft: 3300,
+      })
+    ).toBeLessThanOrEqual(3300);
+  });
+
+  it("altura das faixas ancorada no meio da pinça vertical", () => {
+    const next = anchoredScrollTop({
+      startScrollTop: 100,
+      startAnchorY: 150,
+      currentAnchorY: 150,
+      startRowHeight: 46,
+      newRowHeight: 92,
+      maxScrollTop: 1000,
+    });
+    expect(next).toBeCloseTo(350, 5);
+  });
+});

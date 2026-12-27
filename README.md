@@ -554,3 +554,21 @@ amostragem — metade da memória (8 faixas estéreo de 8 min:
 ~1,47 GB → ~0,74 GB), com aviso honesto da perda de brilho acima
 de 12 kHz nessas faixas. Cores do sistema ganharam **Preto, Cinza
 e Branco** (Branco com texto escuro legível em tudo).
+
+Selo: "Versão 2026.12.27 · zoom com dois dedos". Nas pistas,
+**pinça com dois dedos** (celular e tablet): afastar/aproximar os
+dedos na horizontal dá zoom no tempo ancorado no meio da pinça (a
+música não pula); na vertical, muda a altura das faixas. O eixo é
+travado pela direção dominante do gesto. Um dedo rola a área,
+toque curto no fundo da pista busca a posição e arrastar
+bloco/borda continua igual — começar a pinça cancela o arrasto em
+curso sem confirmar. Sem zoom da página do navegador
+(`touch-action: none` na área das pistas). Botões Tempo/Faixas
+−/+ e Normal continuam, andando entre os níveis a partir do valor
+da pinça; computador mantém Ctrl+roda.
+O mostrador digital de dB do canal e do MASTER é editável: tocar
+abre a digitação do valor (ex.: -9,7, 0, +15; vírgula ou ponto,
+teclado numérico no celular), Enter ou sair do campo confirma,
+Esc cancela; fora de -60 a +15 ajusta ao limite com aviso curto e
+texto inválido volta ao anterior. O fader acompanha o valor
+digitado.

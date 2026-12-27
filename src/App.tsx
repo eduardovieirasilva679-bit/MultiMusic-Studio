@@ -81,18 +81,22 @@ import {
   formatDbDisplay,
   MAX_VOLUME,
   formatPan,
+  parseDbInput,
   snapPan,
   volumeToDb,
   volumeToFader,
 } from "./lib/fader";
 import {
-  clampZoomIndex,
+  anchoredScrollLeft,
+  anchoredScrollTop,
   followPlayheadScrollLeft,
   laneRowHeight,
-  LANE_ZOOM_X_DEFAULT,
+  pinchAxis,
+  pinchZoomValue,
+  stepZoomLevel,
   LANE_ZOOM_X_LEVELS,
-  LANE_ZOOM_Y_DEFAULT,
   LANE_ZOOM_Y_LEVELS,
+  type PinchAxis,
 } from "./lib/laneZoom";
 import { downsampleChannels, shouldDownsample } from "./lib/downsample";
 import { parseTimeInput, validateManualSection } from "./lib/manualSection";
@@ -657,7 +661,7 @@ function VerticalFader({ value, onChange, label, variant = "channel" }: FaderPro
         title="Arraste para ajustar (até +15 dB). Duplo toque/clique volta a 0 dB."
         onPointerDown={(e) => {
           dragging.current = true;
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ponteiro já liberado */ }
           updateFromPointer(e.clientY);
         }}
         onPointerMove={(e) => {
@@ -760,7 +764,7 @@ function BpmFader({ value, originalBpm, onChange }: BpmFaderProps) {
         title="Arraste para ajustar o BPM. Duplo toque/clique volta ao BPM original."
         onPointerDown={(e) => {
           dragging.current = true;
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ponteiro já liberado */ }
           updateFromPointer(e.clientX);
         }}
         onPointerMove={(e) => {
@@ -863,7 +867,7 @@ function PanControl({ value, onChange, label }: PanProps) {
         title="Arraste para ajustar o pan. Duplo toque/clique centraliza."
         onPointerDown={(e) => {
           dragging.current = true;
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ponteiro já liberado */ }
           updateFromPointer(e.clientX);
         }}
         onPointerMove={(e) => {
@@ -1092,19 +1096,45 @@ export default function App() {
   // Canal tocado por último ganha destaque laranja, como o canal
   // selecionado da mesa de referência.
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  // Mostrador de dB editável: tocar abre a digitação do valor.
+  const [editingDb, setEditingDb] = useState<{ id: string; text: string } | null>(null);
+  const dbEditCancelled = useRef(false);
   const [heavyDetailOpen, setHeavyDetailOpen] = useState(false);
   const [heavyDismissedKey, setHeavyDismissedKey] = useState<string>(() => {
     try { return localStorage.getItem("multimusic-heavy-dismissed") ?? ""; } catch { return ""; }
   });
   // Zoom das pistas: horizontal (tempo) e vertical (altura das faixas).
-  const [laneZoomXIndex, setLaneZoomXIndex] = useState(LANE_ZOOM_X_DEFAULT);
-  const [laneZoomYIndex, setLaneZoomYIndex] = useState(LANE_ZOOM_Y_DEFAULT);
-  const laneZoomX = LANE_ZOOM_X_LEVELS[laneZoomXIndex];
-  const laneZoomY = LANE_ZOOM_Y_LEVELS[laneZoomYIndex];
+  // Valor contínuo para a pinça com dois dedos ser suave; os botões
+  // −/+ andam entre os níveis conhecidos.
+  const [laneZoomX, setLaneZoomX] = useState(1);
+  const [laneZoomY, setLaneZoomY] = useState(1);
   const lanesRef = useRef<HTMLDivElement | null>(null);
   const [laneBaseWidth, setLaneBaseWidth] = useState(320);
   const laneManualScrollAt = useRef(0);
   const laneProgrammaticScroll = useRef(false);
+  // Pinça com dois dedos nas pistas + rolagem manual com um dedo.
+  const lanePointers = useRef(new Map<number, { x: number; y: number }>());
+  const lanePinch = useRef<null | {
+    axis: PinchAxis | null;
+    startDx: number;
+    startDy: number;
+    startZoomX: number;
+    startZoomY: number;
+    startScrollLeft: number;
+    startScrollTop: number;
+    startMidX: number;
+    startMidY: number;
+  }>(null);
+  const lanePan = useRef<null | {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startScrollLeft: number;
+    startScrollTop: number;
+    moved: boolean;
+    seekLane: HTMLElement | null;
+  }>(null);
+  const cancelLaneDragRef = useRef<(() => void) | null>(null);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
   const [position, setPosition] = useState(0);
@@ -3105,12 +3135,23 @@ export default function App() {
     const move = (ev: PointerEvent) => {
       onDelta(((ev.clientX - startX) / laneWidth) * duration);
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
+      if (cancelLaneDragRef.current === cancel) cancelLaneDragRef.current = null;
+    };
+    const up = () => {
+      cleanup();
       onDone();
     };
+    // Pinça com dois dedos começando: desfaz o arrasto e cancela sem
+    // confirmar, para o bloco não pular enquanto a pessoa dá zoom.
+    const cancel = () => {
+      cleanup();
+      onDelta(0);
+    };
+    cancelLaneDragRef.current = cancel;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
@@ -5576,6 +5617,161 @@ export default function App() {
     }
   };
 
+  /**
+   * Pinça com dois dedos nas pistas (celular/tablet): afastar os dedos
+   * na horizontal dá zoom no tempo ancorado no meio da pinça; na
+   * vertical, muda a altura das faixas. Um dedo rola a área; toque
+   * curto no fundo da pista busca a posição. O navegador não dá zoom
+   * na página porque a área usa touch-action: none.
+   */
+  const lanePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const el = e.currentTarget;
+    lanePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (lanePointers.current.size === 2) {
+      // Começou a pinça: cancela arrasto de bloco/borda e busca em curso.
+      cancelLaneDragRef.current?.();
+      scrubRef.current = null;
+      setScrub(null);
+      lanePan.current = null;
+      const [a, b] = Array.from(lanePointers.current.values());
+      const rect = el.getBoundingClientRect();
+      lanePinch.current = {
+        axis: null,
+        startDx: b.x - a.x,
+        startDy: b.y - a.y,
+        startZoomX: laneZoomX,
+        startZoomY: laneZoomY,
+        startScrollLeft: el.scrollLeft,
+        startScrollTop: el.scrollTop,
+        startMidX: (a.x + b.x) / 2 - rect.left,
+        startMidY: (a.y + b.y) / 2 - rect.top,
+      };
+      laneManualScrollAt.current = performance.now();
+      return;
+    }
+    if (lanePointers.current.size > 2) return;
+    const target = e.target as HTMLElement;
+    const onControl = target.closest("button, .clip-block, .clip-handle");
+    lanePan.current = onControl
+      ? null
+      : {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          startScrollLeft: el.scrollLeft,
+          startScrollTop: el.scrollTop,
+          moved: false,
+          seekLane: target.closest(".mixer-track-lane") as HTMLElement | null,
+        };
+  };
+  const lanePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!lanePointers.current.has(e.pointerId)) return;
+    lanePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const el = e.currentTarget;
+    const pinch = lanePinch.current;
+    if (pinch && lanePointers.current.size >= 2) {
+      const [a, b] = Array.from(lanePointers.current.values());
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      if (!pinch.axis) {
+        pinch.axis = pinchAxis(pinch.startDx, pinch.startDy, dx, dy);
+        if (!pinch.axis) return;
+      }
+      const rect = el.getBoundingClientRect();
+      const midX = (a.x + b.x) / 2 - rect.left;
+      const midY = (a.y + b.y) / 2 - rect.top;
+      laneManualScrollAt.current = performance.now();
+      if (pinch.axis === "x") {
+        const nextZoom = pinchZoomValue(
+          pinch.startZoomX,
+          Math.max(24, Math.abs(pinch.startDx)),
+          Math.max(24, Math.abs(dx)),
+          LANE_ZOOM_X_LEVELS
+        );
+        const name =
+          el.querySelector(".mixer-track-row-name")?.getBoundingClientRect()
+            .width ?? 104;
+        const actions =
+          el.querySelector(".mixer-lane-actions")?.getBoundingClientRect()
+            .width ?? 118;
+        const maxScrollLeft =
+          name + laneBaseWidth * nextZoom + actions + 34 - el.clientWidth;
+        const nextScroll = anchoredScrollLeft({
+          startScrollLeft: pinch.startScrollLeft,
+          startAnchorX: pinch.startMidX,
+          currentAnchorX: midX,
+          nameWidth: name,
+          baseWidth: laneBaseWidth,
+          startZoom: pinch.startZoomX,
+          newZoom: nextZoom,
+          maxScrollLeft,
+        });
+        setLaneZoomX(nextZoom);
+        requestAnimationFrame(() => {
+          laneProgrammaticScroll.current = true;
+          el.scrollLeft = nextScroll;
+          requestAnimationFrame(() => {
+            laneProgrammaticScroll.current = false;
+          });
+        });
+      } else {
+        const nextZoom = pinchZoomValue(
+          pinch.startZoomY,
+          Math.max(24, Math.abs(pinch.startDy)),
+          Math.max(24, Math.abs(dy)),
+          LANE_ZOOM_Y_LEVELS
+        );
+        const nextScroll = anchoredScrollTop({
+          startScrollTop: pinch.startScrollTop,
+          startAnchorY: pinch.startMidY,
+          currentAnchorY: midY,
+          startRowHeight: laneRowHeight(pinch.startZoomY),
+          newRowHeight: laneRowHeight(nextZoom),
+          maxScrollTop: Math.max(0, el.scrollHeight - el.clientHeight) * 2,
+        });
+        setLaneZoomY(nextZoom);
+        requestAnimationFrame(() => {
+          laneProgrammaticScroll.current = true;
+          el.scrollTop = nextScroll;
+          requestAnimationFrame(() => {
+            laneProgrammaticScroll.current = false;
+          });
+        });
+      }
+      return;
+    }
+    const pan = lanePan.current;
+    if (pan && pan.pointerId === e.pointerId) {
+      const dx = e.clientX - pan.startX;
+      const dy = e.clientY - pan.startY;
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) pan.moved = true;
+      if (pan.moved) {
+        laneManualScrollAt.current = performance.now();
+        laneProgrammaticScroll.current = true;
+        el.scrollLeft = pan.startScrollLeft - dx;
+        el.scrollTop = pan.startScrollTop - dy;
+        requestAnimationFrame(() => {
+          laneProgrammaticScroll.current = false;
+        });
+      }
+    }
+  };
+  const lanePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const wasPinching = lanePinch.current !== null;
+    lanePointers.current.delete(e.pointerId);
+    if (lanePointers.current.size < 2) lanePinch.current = null;
+    const pan = lanePan.current;
+    if (pan && pan.pointerId === e.pointerId) {
+      lanePan.current = null;
+      // Toque curto no fundo da pista (sem arrastar) busca a posição.
+      if (!wasPinching && !pan.moved && pan.seekLane && duration > 0) {
+        const rect = pan.seekLane.getBoundingClientRect();
+        commitSeek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration);
+      }
+    }
+  };
+
   const addMarker = (name: string) => {
     if (tracks.length === 0 || duration <= 0) {
       showStatus("error", "Importe uma faixa antes de criar marcadores.");
@@ -6131,9 +6327,90 @@ export default function App() {
     </div>
   );
 
+  /**
+   * Mostrador digital de dB editável: tocar abre a digitação
+   * (teclado numérico no celular); Enter ou sair do campo confirma,
+   * Esc cancela. Fora de -60 a +15 ajusta ao limite com aviso;
+   * texto inválido volta ao valor anterior.
+   */
+  const dbDisplay = (
+    id: string,
+    volume: number,
+    onChange: (volume: number) => void,
+    label: string,
+    clip: boolean,
+    extraClass = ""
+  ) => {
+    if (editingDb?.id === id) {
+      const confirm = () => {
+        if (dbEditCancelled.current) {
+          dbEditCancelled.current = false;
+          setEditingDb(null);
+          return;
+        }
+        const parsed = parseDbInput(editingDb.text);
+        setEditingDb(null);
+        if (!parsed) {
+          showStatus(
+            "info",
+            `Valor de dB inválido: “${editingDb.text}”. Use um número de -60 a +15, ex.: -9,7.`
+          );
+          return;
+        }
+        onChange(parsed.volume);
+        if (parsed.clamped) {
+          showStatus(
+            "info",
+            `dB ajustado para ${parsed.db.toString().replace(".", ",")}: o limite é de -60 a +15.`
+          );
+        }
+      };
+      return (
+        <input
+          className={`channel-db-display channel-db-input ${extraClass}`}
+          type="text"
+          inputMode="decimal"
+          autoFocus
+          value={editingDb.text}
+          aria-label={`Digitar dB de ${label}, de -60 a +15`}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setEditingDb({ id, text: e.target.value })}
+          onBlur={confirm}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              dbEditCancelled.current = true;
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      );
+    }
+    return (
+      <button
+        type="button"
+        className={`channel-db-display channel-db-button ${extraClass}`}
+        aria-label={`${label}: ${formatDbDisplay(volume)}${clip ? ", clipando" : ""}. Toque para digitar o dB.`}
+        title="Toque para digitar o dB"
+        onClick={() =>
+          setEditingDb({
+            id,
+            text: formatDbDisplay(volume).replace(" dB", "").replace("-∞", "-60"),
+          })
+        }
+      >
+        {formatDbDisplay(volume)}
+        {clip && <span className="clip-badge">CLIP</span>}
+      </button>
+    );
+  };
+
   const masterStrip = (
       <article className="channel-strip channel-master" aria-label="Canal master">
-        <div className="channel-db-display channel-db-master" aria-label={`Volume master ${formatDbDisplay(volumeMaster)}${masterClip ? ", clipando" : ""}`}>{formatDbDisplay(volumeMaster)}{masterClip && <span className="clip-badge">CLIP</span>}</div>
+        {dbDisplay("master", volumeMaster, setVolumeMaster, "Volume master", masterClip, "channel-db-master")}
         <div className="master-spacer" aria-hidden="true" />
         <div className="channel-buttons">
           <button
@@ -7400,7 +7677,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.26 · faders estilo mesa digital
+                Versão 2026.12.27 · zoom com dois dedos
               </p>
             </div>
           </div>
@@ -7551,24 +7828,25 @@ export default function App() {
               <div className="mixer-songline-head">
                 <strong>LINHA DA MÚSICA</strong>
                 <span className="mixer-songline-hint">
-                  faixa 1 principal fixa · arraste as outras · bordas cortam
+                  pinça com dois dedos dá zoom · faixa 1 principal fixa · bordas cortam
                 </span>
                 {tracks.length > 0 && (
-                  <span className="lane-zoom-controls" role="group" aria-label="Zoom das pistas">
+                  <span className="lane-zoom-controls" role="group" aria-label="Zoom das pistas" title="Pinça com dois dedos também dá zoom">
+                    <span className="lane-pinch-hint" aria-hidden="true">pinça p/ zoom</span>
                     <span className="lane-zoom-label">Tempo</span>
-                    <button type="button" className="lane-zoom-btn" aria-label="Diminuir zoom do tempo" disabled={laneZoomXIndex === 0}
-                      onClick={() => setLaneZoomXIndex((i) => clampZoomIndex(i - 1, LANE_ZOOM_X_LEVELS))}>−</button>
-                    <span className="lane-zoom-value" aria-label={`Zoom do tempo ${laneZoomX} vezes`}>{laneZoomX}×</span>
-                    <button type="button" className="lane-zoom-btn" aria-label="Aumentar zoom do tempo" disabled={laneZoomXIndex === LANE_ZOOM_X_LEVELS.length - 1}
-                      onClick={() => setLaneZoomXIndex((i) => clampZoomIndex(i + 1, LANE_ZOOM_X_LEVELS))}>+</button>
+                    <button type="button" className="lane-zoom-btn" aria-label="Diminuir zoom do tempo" disabled={laneZoomX <= LANE_ZOOM_X_LEVELS[0]}
+                      onClick={() => setLaneZoomX((z) => stepZoomLevel(z, LANE_ZOOM_X_LEVELS, -1))}>−</button>
+                    <span className="lane-zoom-value" aria-label={`Zoom do tempo ${laneZoomX.toFixed(1).replace(".", ",")} vezes`}>{(Math.round(laneZoomX * 10) / 10).toString().replace(".", ",")}×</span>
+                    <button type="button" className="lane-zoom-btn" aria-label="Aumentar zoom do tempo" disabled={laneZoomX >= LANE_ZOOM_X_LEVELS[LANE_ZOOM_X_LEVELS.length - 1]}
+                      onClick={() => setLaneZoomX((z) => stepZoomLevel(z, LANE_ZOOM_X_LEVELS, 1))}>+</button>
                     <span className="lane-zoom-label">Faixas</span>
-                    <button type="button" className="lane-zoom-btn" aria-label="Mostrar mais faixas (pistas menores)" disabled={laneZoomYIndex === 0}
-                      onClick={() => setLaneZoomYIndex((i) => clampZoomIndex(i - 1, LANE_ZOOM_Y_LEVELS))}>−</button>
-                    <button type="button" className="lane-zoom-btn" aria-label="Faixas maiores (menos faixas na tela)" disabled={laneZoomYIndex === LANE_ZOOM_Y_LEVELS.length - 1}
-                      onClick={() => setLaneZoomYIndex((i) => clampZoomIndex(i + 1, LANE_ZOOM_Y_LEVELS))}>+</button>
-                    {(laneZoomXIndex !== LANE_ZOOM_X_DEFAULT || laneZoomYIndex !== LANE_ZOOM_Y_DEFAULT) && (
+                    <button type="button" className="lane-zoom-btn" aria-label="Mostrar mais faixas (pistas menores)" disabled={laneZoomY <= LANE_ZOOM_Y_LEVELS[0]}
+                      onClick={() => setLaneZoomY((z) => stepZoomLevel(z, LANE_ZOOM_Y_LEVELS, -1))}>−</button>
+                    <button type="button" className="lane-zoom-btn" aria-label="Faixas maiores (menos faixas na tela)" disabled={laneZoomY >= LANE_ZOOM_Y_LEVELS[LANE_ZOOM_Y_LEVELS.length - 1]}
+                      onClick={() => setLaneZoomY((z) => stepZoomLevel(z, LANE_ZOOM_Y_LEVELS, 1))}>+</button>
+                    {(laneZoomX !== 1 || laneZoomY !== 1) && (
                       <button type="button" className="lane-zoom-btn lane-zoom-reset" aria-label="Voltar ao zoom normal, música inteira e todas as faixas"
-                        onClick={() => { setLaneZoomXIndex(LANE_ZOOM_X_DEFAULT); setLaneZoomYIndex(LANE_ZOOM_Y_DEFAULT); if (lanesRef.current) lanesRef.current.scrollLeft = 0; }}>
+                        onClick={() => { setLaneZoomX(1); setLaneZoomY(1); if (lanesRef.current) { lanesRef.current.scrollLeft = 0; lanesRef.current.scrollTop = 0; } }}>
                         Normal
                       </button>
                     )}
@@ -7620,14 +7898,16 @@ export default function App() {
                   aria-valuenow={Math.round(displayPosition)}
                   aria-valuetext={`${formatTime(displayPosition)} de ${formatTime(duration)}`}
                   onPointerDown={(e) => {
+                    if (lanePointers.current.size >= 2 || lanePinch.current) return;
                     if (laneZoomX > 1) return; // com zoom, a área rola para o lado
                     const rect = e.currentTarget.getBoundingClientRect();
                     const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
                     scrubRef.current = ratio * duration;
                     setScrub(scrubRef.current);
-                    e.currentTarget.setPointerCapture(e.pointerId);
+                    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ponteiro já liberado */ }
                   }}
                   onPointerMove={(e) => {
+                    if (lanePinch.current) return;
                     if (scrubRef.current === null) return;
                     const rect = e.currentTarget.getBoundingClientRect();
                     const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
@@ -7654,21 +7934,25 @@ export default function App() {
                   }}
                 >
                   <div
-                    className={`mixer-track-lanes${laneZoomYIndex < LANE_ZOOM_Y_DEFAULT ? " lanes-zoom-y-small" : ""}`}
+                    className={`mixer-track-lanes${laneZoomY < 1 ? " lanes-zoom-y-small" : ""}`}
                     ref={lanesRef}
                     style={{ "--lane-row-h": `${laneRowHeight(laneZoomY)}px` } as CSSProperties}
                     onWheel={(e) => {
                       // Computador: Ctrl + roda do mouse dá zoom no tempo.
                       if (e.ctrlKey || e.metaKey) {
                         e.preventDefault();
-                        setLaneZoomXIndex((i) =>
-                          clampZoomIndex(i + (e.deltaY < 0 ? 1 : -1), LANE_ZOOM_X_LEVELS)
+                        setLaneZoomX((z) =>
+                          stepZoomLevel(z, LANE_ZOOM_X_LEVELS, e.deltaY < 0 ? 1 : -1)
                         );
                       }
                     }}
                     onScroll={() => {
                       if (!laneProgrammaticScroll.current) laneManualScrollAt.current = performance.now();
                     }}
+                    onPointerDown={lanePointerDown}
+                    onPointerMove={lanePointerMove}
+                    onPointerUp={lanePointerEnd}
+                    onPointerCancel={lanePointerEnd}
                   >
                     {tracks.map((track, index) => {
                       const clip = clipOf(track);
@@ -7711,11 +7995,6 @@ export default function App() {
                             className="mixer-track-lane edit-lane"
                             style={{ width: `${Math.round(laneBaseWidth * laneZoomX)}px` }}
                             aria-label={`Pista da faixa ${track.name}`}
-                            onPointerDown={(e) => {
-                              if ((e.target as HTMLElement).closest(".clip-block")) return;
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              commitSeek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration);
-                            }}
                           >
                             {duration > 0 &&
                               repeatRegions.map((region, i) => (
@@ -8039,10 +8318,17 @@ export default function App() {
                       onFocusCapture={() => setSelectedChannelId(track.id)}
                       style={{ "--track-color": color } as CSSProperties}
                     >
-                      <div className="channel-db-display" aria-label={`Volume da faixa ${track.name}: ${formatDbDisplay(track.volume)}`}>
-                        {track.loading ? "⏳" : formatDbDisplay(track.volume)}
-                        {trackClips[track.id] && <span className="clip-badge">CLIP</span>}
-                      </div>
+                      {track.loading ? (
+                        <div className="channel-db-display" aria-label={`Faixa ${track.name} carregando`}>⏳</div>
+                      ) : (
+                        dbDisplay(
+                          track.id,
+                          track.volume,
+                          (volume) => updateTrack(track.id, { volume }),
+                          `Volume da faixa ${track.name}`,
+                          !!trackClips[track.id]
+                        )
+                      )}
                       <PanControl
                         value={track.pan}
                         onChange={(pan) => updateTrack(track.id, { pan })}
@@ -8123,7 +8409,13 @@ export default function App() {
                     aria-label="Canal da voz guia"
                     style={{ "--track-color": voiceGuide.color } as CSSProperties}
                   >
-                    <div className="channel-db-display" aria-label={`Volume da voz guia ${formatDbDisplay(voiceGuide.volume)}`}>{formatDbDisplay(voiceGuide.volume)}</div>
+                    {dbDisplay(
+                      "voz-guia",
+                      voiceGuide.volume,
+                      (volume) => setVoiceGuide((old) => ({ ...old, volume })),
+                      "Volume da voz guia",
+                      false
+                    )}
                     <div className="master-spacer" aria-hidden="true" />
                     <div className="channel-buttons">
                       <button

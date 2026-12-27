@@ -1506,3 +1506,33 @@ Selo: "Versão 2026.12.26 · faders estilo mesa digital".
 - Temas Preto/Cinza/Branco (`qa-shots/temas-novos.mjs`): contraste
   medido texto/badge/mostrador > 13:1 nos três, fotos de capa,
   configurações, mixer e paisagem.
+
+## Zoom com dois dedos (2026-12-27)
+
+Selo: "Versão 2026.12.27 · zoom com dois dedos". Pinça nas pistas
+com eixo travado pela direção dominante: horizontal = zoom do
+tempo ancorado no meio da pinça, vertical = altura das faixas
+ancorada. Zoom virou valor contínuo (botões andam entre níveis);
+um dedo rola manualmente, toque curto busca posição, pinça
+cancela arrasto de bloco/borda desfazendo, `touch-action: none`
+impede zoom da página. Dica "pinça p/ zoom" junto dos controles.
+- Matemática (`lib/laneZoom` + testes): proporção da pinça com
+  limites 1–12×/0,55–3,4×, eixo dominante, âncora horizontal e
+  vertical, botões a partir de valor contínuo.
+- Navegador (`qa-shots/pinca-zoom.mjs`, pinça simulada com dois
+  ponteiros, 8 faixas): retrato 412×915 pinça 80->240px = 3× com
+  rolagem ancorada (scrollLeft 178), fechar volta a 1×, pinça
+  vertical pistas 48->138px, cortar pós-pinça 370->320px, um dedo
+  rola 0->108px; paisagem 915×412 pinça 90->270px = 3× ancorado
+  (scrollLeft 677); `visualViewport.scale` sempre 1, sem estouro.
+  Fotos `qa-shots/pinca-antes/depois-retrato.png` e
+  `pinca-antes/depois-paisagem.png`.
+- Limite honesto: gesto simulado no navegador; a sensação no
+  aparelho real (celular/tablet do usuário) ainda não foi
+  confirmada por ele.
+- Digitar o dB (`qa-shots/digitar-db.mjs`, `lib/fader.parseDbInput`
+  + testes): retrato -9,7 e +15 no canal, 40 ajusta a 15 com
+  aviso de limite, "abc" volta ao anterior com aviso, Esc
+  cancela, MASTER -3,5 ao sair do campo e -90 vira -∞; paisagem
+  0 no canal e +15 no MASTER, sem estouro. Fotos
+  `qa-shots/digitar-db-retrato.png` e `digitar-db-paisagem.png`.

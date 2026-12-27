@@ -73,3 +73,31 @@ export function formatDbDisplay(volume: number): string {
   const text = db.toFixed(1).replace(".", ",").replace("-0,0", "0,0");
   return `${text} dB`;
 }
+
+/** Menor dB digitável no mostrador (fundo da escala do fader). */
+export const MIN_DB = -60;
+
+/**
+ * Lê o dB digitado no mostrador: "-9,7", "+15", "0", "-9.7 dB".
+ * Fora da faixa (-60 a +15) ajusta ao limite e avisa via `clamped`.
+ * Texto inválido retorna null (o valor anterior fica).
+ */
+export function parseDbInput(
+  text: string
+): { db: number; volume: number; clamped: boolean } | null {
+  const cleaned = text
+    .trim()
+    .toLowerCase()
+    .replace(/\s*db\s*$/, "")
+    .replace(",", ".")
+    .replace(/^\+/, "");
+  if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
+  const raw = Number(cleaned);
+  if (!Number.isFinite(raw)) return null;
+  const db = Math.max(MIN_DB, Math.min(MAX_GAIN_DB, raw));
+  return {
+    db,
+    volume: db <= MIN_DB ? 0 : Math.pow(10, db / 20),
+    clamped: db !== raw,
+  };
+}

@@ -5395,3 +5395,37 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 /* Canais estilo Ui24 continuam grafite nos três temas (mesa digital),
    com mostrador/LEDs legíveis sobre o escuro. */
 .app-shell[data-theme="branco"] .channel-bank { border-color: #9fb0bf; }
+
+/* Pinça com dois dedos nas pistas: o gesto é do aplicativo (zoom
+   ancorado), não do navegador — sem zoom da página inteira. A
+   rolagem com um dedo é manual, no mesmo manipulador. */
+.mixer-track-lanes { touch-action: none; }
+.lane-pinch-hint {
+  font-size: calc(10.5px * var(--font-scale));
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .lane-pinch-hint { font-size: calc(10px * var(--font-scale)); }
+}
+
+/* Mostrador de dB editável: botão discreto e campo no mesmo visual */
+.channel-db-button {
+  width: 100%;
+  cursor: text;
+  font: inherit;
+  padding: 0 2px;
+}
+.channel-db-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.channel-db-input {
+  width: 100%;
+  text-align: center;
+  padding: 0 2px;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  caret-color: #1fd6dd;
+}
