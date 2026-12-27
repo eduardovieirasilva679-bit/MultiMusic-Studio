@@ -18,7 +18,7 @@ import {
 
 describe("edição de bloco da faixa", () => {
   it("padrão é a faixa inteira desde o zero", () => {
-    expect(defaultClipEdit(60)).toEqual({ offset: 0, trimStart: 0, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0 });
+    expect(defaultClipEdit(60)).toEqual({ offset: 0, trimStart: 0, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0, repeatUntil: 0 });
     expect(clipSpan(defaultClipEdit(60))).toEqual({ start: 0, end: 60, length: 60 });
     expect(isClipEdited(defaultClipEdit(60), 60)).toBe(false);
   });
@@ -31,10 +31,10 @@ describe("edição de bloco da faixa", () => {
 
   it("cortar o início anda a borda e o corte juntos; expandir volta", () => {
     const cut = trimClipStart(defaultClipEdit(60), 10, 60);
-    expect(cut).toEqual({ offset: 10, trimStart: 10, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0 });
+    expect(cut).toEqual({ offset: 10, trimStart: 10, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0, repeatUntil: 0 });
     expect(clipSpan(cut)).toEqual({ start: 10, end: 60, length: 50 });
     const back = trimClipStart(cut, -10, 60);
-    expect(back).toEqual({ offset: 0, trimStart: 0, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0 });
+    expect(back).toEqual({ offset: 0, trimStart: 0, trimEnd: 60, stretch: 1, fadeIn: 0, fadeOut: 0, repeatUntil: 0 });
     // Não expande além do arquivo nem corta abaixo do mínimo.
     expect(trimClipStart(cut, -30, 60).trimStart).toBe(0);
     expect(clipSpan(trimClipStart(cut, 100, 60)).length).toBeCloseTo(0.5);
@@ -56,6 +56,7 @@ describe("edição de bloco da faixa", () => {
       stretch: 1,
       fadeIn: 0,
       fadeOut: 0,
+      repeatUntil: 0,
     });
   });
 
@@ -137,11 +138,30 @@ describe("esticar a faixa (sem mudar o tom)", () => {
   });
 
   it("esticar até o final iguala a faixa mais longa", () => {
-    // Click de 60s, música de 433s (7:13): fator ~7,2 passa do teto.
-    const click = defaultClipEdit(60);
+    // Click de 60s, música de 433s (7:13): fator ~7,2 passa do teto
+    // de 400%, então o padrão original se repete até o final.
+    const click = { ...defaultClipEdit(60), stretch: 4 };
     const capped = stretchToProjectEnd(click, 433, 60);
-    expect(capped.reached).toBe(false);
-    expect(clipSpan(capped.edit).end).toBeCloseTo(240);
+    expect(capped.reached).toBe(true);
+    expect(capped.looped).toBe(true);
+    expect(capped.edit.stretch).toBe(1);
+    expect(capped.edit.repeatUntil).toBe(433);
+    expect(clipSpan(capped.edit).end).toBeCloseTo(433);
+    // Os trechos de reprodução repetem o padrão mantendo o espaçamento.
+    const segs = mapClipSegments(
+      [{ elapsedStart: 0, musicalStart: 0, musicalEnd: 433 }],
+      capped.edit
+    );
+    expect(segs.length).toBe(8);
+    expect(segs[1]).toMatchObject({ elapsedStart: 60, musicalStart: 0, musicalEnd: 60 });
+    expect(segs[7].musicalEnd).toBeCloseTo(433 - 420);
+    // Começar no meio de uma volta cai na fase certa do padrão.
+    const mid = mapClipSegments(
+      [{ elapsedStart: 0, musicalStart: 221, musicalEnd: 433 }],
+      capped.edit
+    );
+    expect(mid[0].musicalStart).toBeCloseTo(41);
+    expect(isClipEdited(capped.edit, 60)).toBe(true);
     // Click de 180s até 433s: alcança com ~241%.
     const ok = stretchToProjectEnd(defaultClipEdit(180), 433, 180);
     expect(ok.reached).toBe(true);

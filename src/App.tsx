@@ -56,6 +56,7 @@ import {
 } from "./lib/recordingStore";
 import {
   MAX_FADE_SECONDS,
+  clipBaseLength,
   clipSpan,
   defaultClipEdit,
   fadeGainAt,
@@ -200,6 +201,7 @@ type Track = {
   stretch?: number;
   fadeIn?: number;
   fadeOut?: number;
+  repeatUntil?: number;
 };
 
 /** Edição normalizada do bloco de uma faixa. */
@@ -212,6 +214,7 @@ function clipOf(track: Track): ClipEdit {
       stretch: track.stretch,
       fadeIn: track.fadeIn,
       fadeOut: track.fadeOut,
+      repeatUntil: track.repeatUntil,
     },
     track.duration
   );
@@ -393,6 +396,7 @@ function readTrackEdits(): Record<string, ClipEdit> {
           stretch: typeof v.stretch === "number" ? v.stretch : 1,
           fadeIn: typeof v.fadeIn === "number" ? v.fadeIn : 0,
           fadeOut: typeof v.fadeOut === "number" ? v.fadeOut : 0,
+          repeatUntil: typeof v.repeatUntil === "number" ? v.repeatUntil : 0,
         };
       }
     }
@@ -1228,6 +1232,8 @@ export default function App() {
     seekLane: HTMLElement | null;
   }>(null);
   const cancelLaneDragRef = useRef<(() => void) | null>(null);
+  // Arrasto de edição em curso: a rolagem centrada não briga com ele.
+  const laneDragActive = useRef(false);
   // Tocar numa faixa abre duplicar/excluir na barra do play; RPT só no canal de baixo
   // ocupando a largura da pista.
   const [laneActionTrackId, setLaneActionTrackId] = useState<string | null>(null);
@@ -1637,6 +1643,7 @@ export default function App() {
           | "stretch"
           | "fadeIn"
           | "fadeOut"
+          | "repeatUntil"
         >
         >;
         markers: Marker[];
@@ -3248,6 +3255,7 @@ export default function App() {
       stretch: edit.stretch,
       fadeIn: edit.fadeIn,
       fadeOut: edit.fadeOut,
+      repeatUntil: edit.repeatUntil ?? 0,
     });
   };
 
@@ -3267,10 +3275,12 @@ export default function App() {
     e.stopPropagation();
     const laneWidth = lane.getBoundingClientRect().width;
     const startX = e.clientX;
+    laneDragActive.current = true;
     const move = (ev: PointerEvent) => {
       onDelta(((ev.clientX - startX) / laneWidth) * duration);
     };
     const cleanup = () => {
+      laneDragActive.current = false;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
@@ -3819,6 +3829,7 @@ export default function App() {
                 stretch: savedEdit.stretch,
                 fadeIn: savedEdit.fadeIn,
                 fadeOut: savedEdit.fadeOut,
+                repeatUntil: savedEdit.repeatUntil,
               };
               return readyTrack;
             })
@@ -3952,6 +3963,7 @@ export default function App() {
           | "stretch"
           | "fadeIn"
           | "fadeOut"
+          | "repeatUntil"
         >
     > = {};
     tracksRef.current.forEach((t) => {
@@ -3968,6 +3980,7 @@ export default function App() {
         stretch: t.stretch,
         fadeIn: t.fadeIn,
         fadeOut: t.fadeOut,
+        repeatUntil: t.repeatUntil,
       };
     });
     songSettings.current.set(id, { tracks: settings, markers: markersRef.current });
@@ -4035,6 +4048,7 @@ export default function App() {
           stretch: savedEdit.stretch,
           fadeIn: savedEdit.fadeIn,
           fadeOut: savedEdit.fadeOut,
+          repeatUntil: savedEdit.repeatUntil,
         };
         return { track, buffer: entry.buffer };
       }
@@ -5885,6 +5899,55 @@ export default function App() {
     setLaneActionTrackId(trackId);
     try { navigator.vibrate?.(18); } catch { /* sem vibração */ }
   };
+  /**
+   * Entrar num modo de edição (Mover/Cortar/Esticar/Fade): numa música
+   * longa em zoom 1×, 1px vale mais de 1s e a alça do fim fica fora da
+   * tela — arrastar parecia não funcionar. Ao entrar, aproxima o zoom
+   * (janela de ~45s) e traz a borda certa para perto do centro, sem
+   * mudar a posição da música; a rolagem centrada pausa no modo e
+   * volta ao concluir.
+   */
+  const scrollLanesToTime = (time: number, zoom: number) => {
+    const el = lanesRef.current;
+    if (!el || duration <= 0) return;
+    laneProgrammaticScroll.current = true;
+    el.scrollLeft = centerScrollLeft(time, duration, laneBaseWidth * zoom);
+    laneProgrammaticScroll.current = false;
+  };
+  const enterLaneEditMode = (
+    track: Track,
+    mode: "move" | "cut" | "stretch" | "fade"
+  ) => {
+    const clip = clipOf(track);
+    const span = clipSpan(clip);
+    const baseEnd = span.start + clipBaseLength(clip);
+    const focus =
+      mode === "stretch"
+        ? Math.max(span.start, baseEnd - 6)
+        : mode === "move"
+          ? span.start + Math.min(15, span.length / 2)
+          : span.start + 6;
+    const zoomNeeded = duration > 0 ? duration / 45 : 1;
+    const level =
+      LANE_ZOOM_X_LEVELS.find((l) => l >= zoomNeeded) ??
+      LANE_ZOOM_X_LEVELS[LANE_ZOOM_X_LEVELS.length - 1];
+    const zoom = Math.max(laneZoomX, level);
+    if (zoom !== laneZoomX) setLaneZoomX(zoom);
+    setLaneActionTrackId(null);
+    setLaneEditMode({ trackId: track.id, mode });
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        scrollLanesToTime(focus, zoom);
+        const el = lanesRef.current;
+        const row = el?.querySelector<HTMLElement>(
+          `[data-lane-track-id="${track.id}"]`
+        );
+        if (el && row) {
+          el.scrollTop = Math.max(0, row.offsetTop - 24);
+        }
+      })
+    );
+  };
   // Gestos na linha estilo CapCut, por zona, sem um roubar o outro:
   // - a linha do play é FIXA no centro; a música desliza embaixo dela;
   // - ARRASTAR a linha do tempo (régua/fundo) navega e busca ao soltar;
@@ -6443,7 +6506,7 @@ export default function App() {
   useEffect(() => {
     const el = lanesRef.current;
     if (!el || duration <= 0 || tracks.length === 0) return;
-    if (lanePan.current || lanePinch.current) return;
+    if (lanePan.current || lanePinch.current || laneEditMode || laneDragActive.current) return;
     const target = centerScrollLeft(displayPosition, duration, laneBaseWidth * laneZoomX);
     if (Math.abs(el.scrollLeft - target) < 0.5) return;
     if (laneScrollAnim.current !== null) cancelAnimationFrame(laneScrollAnim.current);
@@ -8069,7 +8132,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · linha da música estilo CapCut
+                Versão 2026.12.27 · mover cortar esticar funcionando
               </p>
             </div>
           </div>
@@ -8575,9 +8638,14 @@ export default function App() {
                                 />
                                 <span className="clip-peaks" aria-hidden="true">
                                   {Array.from({ length: bars }).map((_, i) => {
+                                    const patternLength = clipBaseLength(clip);
+                                    const phase =
+                                      (clip.repeatUntil ?? 0) > 0 && patternLength > 0
+                                        ? (((i / bars) * span.length) % patternLength) / patternLength
+                                        : i / bars;
                                     const peak =
                                       lanePeaks.length > 0
-                                        ? lanePeaks[Math.min(lanePeaks.length - 1, Math.floor((i / bars) * lanePeaks.length))] ?? 0
+                                        ? lanePeaks[Math.min(lanePeaks.length - 1, Math.floor(phase * lanePeaks.length))] ?? 0
                                         : 0;
                                     const barPos = duration > 0 ? (span.start + (i / bars) * span.length) / duration : 0;
                                     return (
@@ -8607,7 +8675,11 @@ export default function App() {
                                     style={{ width: `${Math.min(100, (clip.fadeOut / span.length) * 100)}%` }}
                                   />
                                 )}
-                                {Math.abs(clip.stretch - 1) > 0.001 && (
+                                {(clip.repeatUntil ?? 0) > 0 ? (
+                                  <span className="clip-stretch-badge" aria-hidden="true">
+                                    ↻ até o final
+                                  </span>
+                                ) : Math.abs(clip.stretch - 1) > 0.001 && (
                                   <span className="clip-stretch-badge" aria-hidden="true">
                                     {Math.round(clip.stretch * 100)}%
                                   </span>
@@ -8733,7 +8805,9 @@ export default function App() {
                           : mode === "cut"
                             ? `${formatTime(span.start)}–${formatTime(span.start + span.length)}`
                             : mode === "stretch"
-                              ? `${stretchPct}% · ${formatTime(span.length)}`
+                              ? (editClip.repeatUntil ?? 0) > 0
+                                ? `↻ repetindo até ${formatTime(span.end)}`
+                                : `${stretchPct}% · ${formatTime(span.length)}`
                               : `in ${editClip.fadeIn.toFixed(1).replace(".", ",")}s · out ${editClip.fadeOut.toFixed(1).replace(".", ",")}s`}
                       </small>
                     </span>
@@ -8809,11 +8883,12 @@ export default function App() {
                             );
                             applyAndSave(result.edit);
                             showStatus(
-                              result.reached ? "success" : "info",
-                              result.reached
-                                ? `“${editTrack.name}” esticada até o final (${Math.round(result.edit.stretch * 100)}%, ${formatTime(clipSpan(result.edit).length)}), sem mudar o tom.`
-                                : `“${editTrack.name}” esticou até o limite de 400% (${formatTime(clipSpan(result.edit).length)}) e ainda não alcança o final (${formatTime(otherEnd)}). Nos extremos o som perde qualidade.`
+                              "success",
+                              result.looped
+                                ? `“${editTrack.name}” repetindo até o final (${formatTime(otherEnd)}), espaçamento original.`
+                                : `“${editTrack.name}” esticada até o final (${Math.round(result.edit.stretch * 100)}%, ${formatTime(clipSpan(result.edit).length)}), sem mudar o tom.`
                             );
+                            scrollLanesToTime(otherEnd, laneZoomX);
                           }}
                         >
                           até o final
@@ -8858,7 +8933,7 @@ export default function App() {
                           onClick={() =>
                             applyAndSave(
                               normalizeClipEdit(
-                                { ...editClip, stretch: 1 },
+                                { ...editClip, stretch: 1, repeatUntil: 0 },
                                 editTrack.duration
                               )
                             )
@@ -8919,6 +8994,36 @@ export default function App() {
                         </label>
                       </>
                     )}
+                    {(mode === "cut" || mode === "stretch") && (
+                      <>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn"
+                          data-action="edit-jump-start"
+                          title="Levar a vista à borda do início da faixa"
+                          onClick={() => scrollLanesToTime(span.start + 6, laneZoomX)}
+                        >
+                          ⇤
+                        </button>
+                        <button
+                          type="button"
+                          className="lane-track-menu-btn"
+                          data-action="edit-jump-end"
+                          title="Levar a vista à borda do fim da faixa"
+                          onClick={() =>
+                            scrollLanesToTime(
+                              Math.max(
+                                span.start,
+                                span.start + clipBaseLength(editClip) - 6
+                              ),
+                              laneZoomX
+                            )
+                          }
+                        >
+                          ⇥
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       className="lane-track-menu-btn limit-edit-done"
@@ -8964,9 +9069,8 @@ export default function App() {
                           showStatus("info", "A faixa 1 é a principal, referência fixa: ela não se movimenta. Movimente as faixas abaixo dela, ou use Cortar nela.");
                           return;
                         }
-                        setLaneActionTrackId(null);
-                        setLaneEditMode({ trackId: actionTrack.id, mode: "move" });
-                        showStatus("info", `Modo mover: arraste o bloco de ${actionTrack.name} ou use ◀ ▶ na barra. Toque em Concluir para voltar.`);
+                        enterLaneEditMode(actionTrack, "move");
+                        showStatus("info", `Mover ${actionTrack.name}: arraste o bloco (aproximei a linha).`);
                       }}
                     >
                       ↔ Mover
@@ -8979,9 +9083,8 @@ export default function App() {
                       disabled={actionTrack.loading}
                       title="Arrastar as alças das bordas para cortar sem apagar o áudio"
                       onClick={() => {
-                        setLaneActionTrackId(null);
-                        setLaneEditMode({ trackId: actionTrack.id, mode: "cut" });
-                        showStatus("info", `Modo cortar: arraste as alças das bordas de ${actionTrack.name} (não apaga o áudio). Toque em Concluir para voltar.`);
+                        enterLaneEditMode(actionTrack, "cut");
+                        showStatus("info", `Cortar ${actionTrack.name}: arraste a alça branca. ⇤ ⇥ levam às bordas.`);
                       }}
                     >
                       ✂ Cortar
@@ -8994,9 +9097,8 @@ export default function App() {
                       disabled={actionTrack.loading}
                       title="Esticar ou encolher a faixa arrastando as bordas, sem mudar o tom"
                       onClick={() => {
-                        setLaneActionTrackId(null);
-                        setLaneEditMode({ trackId: actionTrack.id, mode: "stretch" });
-                        showStatus("info", `Modo esticar: arraste as bordas de ${actionTrack.name} para esticar sem mudar o tom (25% a 400%), ou toque em “até o final”. Nos extremos o som perde qualidade.`);
+                        enterLaneEditMode(actionTrack, "stretch");
+                        showStatus("info", `Esticar ${actionTrack.name}: arraste a alça branca ou toque em “até o final”.`);
                       }}
                     >
                       ⇔ Esticar
@@ -9023,8 +9125,7 @@ export default function App() {
                       disabled={actionTrack.loading}
                       title="Fade-in e fade-out da faixa, em segundos"
                       onClick={() => {
-                        setLaneActionTrackId(null);
-                        setLaneEditMode({ trackId: actionTrack.id, mode: "fade" });
+                        enterLaneEditMode(actionTrack, "fade");
                         showStatus("info", `Fade de ${actionTrack.name}: arraste as barrinhas in/out (0 a 10 segundos). Vale no play e na exportação.`);
                       }}
                     >

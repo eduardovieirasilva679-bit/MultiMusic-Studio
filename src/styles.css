@@ -6828,3 +6828,24 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 }
 .mixer-track-lanes .clip-peaks { gap: 2px; padding: 3px 2px; }
 .mixer-track-lanes .clip-peaks span { min-width: 2px; border-radius: 2px; }
+
+/* ---------- Mover/cortar/esticar funcionando (2026-12-27) ----------
+   Alças grandes e por cima do nome/linha central, nome sem roubar o
+   arrasto e aviso sem cobrir as pistas. */
+.mixer-track-lanes .mixer-track-row-name { pointer-events: none; }
+.mixer-track-lanes .clip-handle { z-index: 6; }
+.mixer-track-lanes .clip-selected .clip-handle,
+.mixer-track-lanes .lane-row-edit-cut .clip-handle,
+.mixer-track-lanes .lane-row-edit-stretch .clip-handle {
+  width: 34px;
+  background: rgba(255, 255, 255, 0.95);
+}
+.mixer-track-lanes .lane-row-edit-move .mixer-clip-block {
+  box-shadow: 0 0 0 2px rgba(255,255,255,0.9), 0 2px 12px rgba(0,0,0,0.5);
+}
+.status-toast { pointer-events: none; }
+.status-toast button { pointer-events: auto; }
+.limit-edit-mode { gap: 4px; }
+.limit-edit-mode .lane-track-menu-btn { padding: 4px 6px; font-size: 11.5px; flex: none; }
+.limit-edit-mode .lane-track-menu-name { max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.limit-edit-mode .limit-edit-value { font-size: 10.5px; }
