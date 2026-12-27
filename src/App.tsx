@@ -5681,7 +5681,10 @@ export default function App() {
   // - toque curto na forma de onda busca a posição;
   // - arrastar a LINHA do playhead é pela alça ▼ no topo da pista ou
   //   pelo fundo da pista perto da linha (nunca por cima do bloco);
-  // - borda corta; pinça dá zoom; um dedo no fundo rola com zoom.
+  // - arrastar a BORDA sempre corta/expande de volta, sem modo antes;
+  // - com as opções abertas na barra, arrastar continua funcionando
+  //   (não há fundo cobrindo as pistas);
+  // - pinça dá zoom; um dedo no fundo rola com zoom.
   const startPlayheadScrub = (e: React.PointerEvent, lane: HTMLElement) => {
     e.preventDefault();
     e.stopPropagation();
@@ -5724,11 +5727,10 @@ export default function App() {
         return;
       }
     }
-    const inEditMode = !!trackId && laneEditMode?.trackId === trackId;
     laneTap.current =
       trackId && target.closest(".mixer-track-row-name")
         ? { pointerId: e.pointerId, trackId, kind: "options", startX: e.clientX, startY: e.clientY, at: performance.now() }
-        : trackId && onBlock && !target.closest(".clip-handle") && !inEditMode
+        : trackId && onBlock && !target.closest(".clip-handle")
           ? { pointerId: e.pointerId, trackId, kind: "seek", startX: e.clientX, startY: e.clientY, at: performance.now() }
           : null;
   };
@@ -7877,7 +7879,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · mover e cortar a faixa
+                Versão 2026.12.27 · arrastar move e expande
               </p>
             </div>
           </div>
@@ -8154,11 +8156,11 @@ export default function App() {
                     onPointerUp={lanePointerEnd}
                     onPointerCancel={lanePointerEnd}
                     onContextMenu={(e) => {
-                      const row = (e.target as HTMLElement).closest<HTMLElement>("[data-lane-track-id]");
-                      if (row?.dataset.laneTrackId) {
-                        e.preventDefault();
-                        openLaneActions(row.dataset.laneTrackId);
-                      }
+                      // Segurar a faixa no Android dispara contextmenu:
+                      // só impede o menu do navegador. Opções abrem
+                      // apenas tocando no NOME da faixa; segurar o
+                      // bloco é para arrastar/mover.
+                      e.preventDefault();
                     }}
                   >
                     {tracks.map((track, index) => {
@@ -8251,7 +8253,10 @@ export default function App() {
                                   borderColor: track.color,
                                 }}
                                 onPointerDown={(e) => {
-                                  if (editModeHere === "cut") return; // cortar é pelas alças
+                                  // Arrastar o bloco SEMPRE move a faixa
+                                  // (modos Mover/Cortar são só ajuda com
+                                  // ajuste fino/alças grandes, nunca
+                                  // pré-requisito para arrastar).
                                   if (principal) {
                                     if (editModeHere === "move") {
                                       showStatus("info", "A faixa 1 é a principal, referência fixa: ela não se movimenta. Movimente as faixas abaixo dela.");
@@ -8709,26 +8714,9 @@ export default function App() {
               </>
               )}
             </div>
-            {laneActionTrackId && (() => {
-              const actionTrack = tracks.find((t) => t.id === laneActionTrackId);
-              if (!actionTrack) return null;
-              return (
-                <>
-                  <button
-                    type="button"
-                    className="lane-track-menu-backdrop"
-                    aria-label="Fechar opções da faixa"
-                    onClick={() => {
-                      // Soltar o dedo do toque longo gera um clique:
-                      // ele não pode fechar o menu que acabou de abrir.
-                      if (performance.now() - laneMenuOpenedAt.current > 700) {
-                        setLaneActionTrackId(null);
-                      }
-                    }}
-                  />
-                </>
-              );
-            })()}
+            {/* Sem fundo sobre a tela com as opções abertas: a barra
+                do play mostra as opções e as pistas continuam livres
+                para arrastar/mover/expandir. Fecha no ✕ da barra. */}
             {tracks.length === 0 ? (
               <div className="channel-bank" aria-label="Canais do mixer">
                 {masterStrip}

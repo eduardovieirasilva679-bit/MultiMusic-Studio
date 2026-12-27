@@ -665,3 +665,20 @@ aquele ponto (tocando ou pausado, o play continua dali) e
 o tempo acompanhando na barra, inclusive com zoom. Arrastar o
 bloco continua movimentando a faixa, a borda corta e a pinça dá
 zoom. O aviso de posição não rouba mais o toque das pistas.
+
+## Arrastar move e expande (2026-12-27)
+
+Selo: "Versão 2026.12.27 · arrastar move e expande". Divisão de
+gestos das pistas, simples e definitiva:
+
+- **Arrastar o bloco sempre move a faixa** (exceto a 1 principal),
+  mesmo com as opções abertas na barra do play.
+- **Arrastar as bordas sempre corta e expande de volta** (alças
+  visíveis de 14px), sem precisar entrar em modo antes. Os modos
+  Mover/Cortar da barra continuam como ajuda (ajuste fino de 0,1 s
+  e alças grandes de 30px), nunca como pré-requisito.
+- **Toque curto só abre as opções tocando no nome da faixa** (área
+  do nome à esquerda). Tocar no bloco/forma de onda busca onde
+  ouvir; segurar o bloco não abre opções (é para arrastar).
+- Com as opções abertas não há mais fundo cobrindo a tela: as
+  pistas continuam livres e fechar no ✕ da barra volta ao play.

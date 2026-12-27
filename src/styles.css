@@ -6028,16 +6028,8 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   min-height: 196px;
 }
 
-/* Menu ao segurar a faixa: folha compacta embaixo, sem ocupar a pista. */
-.lane-track-menu-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 58;
-  border: none;
-  padding: 0;
-  background: rgba(0, 0, 0, 0.42);
-  cursor: pointer;
-}
+/* Opções da faixa ficam só na barra do play, sem fundo cobrindo a
+   tela: as pistas continuam livres para arrastar com elas abertas. */
 .lane-track-menu {
   position: fixed;
   z-index: 59;
@@ -6558,7 +6550,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   border-width: 2.5px;
   box-shadow: 0 0 0 2px rgba(255,255,255,0.85), 0 0 12px rgba(255,255,255,0.45);
 }
-.lane-row-edit-move .clip-handle { pointer-events: none; opacity: 0.35; }
+.lane-row-edit-move .clip-handle { opacity: 0.55; }
 .lane-row-edit-move .mixer-track-row-name,
 .lane-row-edit-cut .mixer-track-row-name {
   outline: 2px solid #fff;
@@ -6593,11 +6585,11 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .limit-track-options .limit-fine-btn { width: 27px; }
 }
 
-/* Fora do modo CORTAR, a alça de corte não recebe toque: arrastar o
-   bloco sempre move a faixa, sem a área invisível da alça roubar o
-   gesto perto das bordas. Cortar é no modo CORTAR (alças grandes). */
-.mixer-track-lanes .clip-handle { pointer-events: none; }
-.mixer-track-lanes .lane-row-edit-cut .clip-handle { pointer-events: auto; }
+/* Arrastar a borda SEMPRE corta/expande de volta, sem entrar em modo
+   antes: a alça visível (14px) recebe o toque nas bordas e o meio do
+   bloco move a faixa. O modo CORTAR só aumenta as alças (ajuda). */
+.mixer-track-lanes .clip-handle { pointer-events: auto; width: 14px; }
+.mixer-track-lanes .lane-row-edit-cut .clip-handle { width: 30px; }
 .playhead-knob { height: 11px; width: 24px; margin-left: -12px; font-size: 8px; }
 .lane-row-edit-move .playhead-knob,
 .lane-row-edit-cut .playhead-knob { pointer-events: none; opacity: 0.45; }
