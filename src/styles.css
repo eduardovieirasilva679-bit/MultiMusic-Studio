@@ -4543,3 +4543,350 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
     min-height: 34px;
   }
 }
+
+/* ---------- Mixer no layout novo (imagem do usuário) ----------
+   Topo numa linha só: ☰ + selo "Mixer" | Importar faixas + engrenagem.
+   Cima: pistas das faixas listadas (nome à esquerda + forma de onda).
+   Divisória horizontal marcada. Baixo: faders com o nome EMBAIXO. */
+.app-header {
+  gap: 8px;
+  padding: 5px 8px;
+}
+.header-menu {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px 8px;
+  font-size: calc(20px * var(--font-scale));
+  line-height: 1;
+}
+.header-page-badge {
+  flex: none;
+  background: var(--text);
+  color: #14181f;
+  font-weight: 900;
+  font-size: calc(16px * var(--font-scale));
+  letter-spacing: 0.02em;
+  border-radius: 10px;
+  padding: 7px 14px;
+  white-space: nowrap;
+}
+.header-project {
+  font-size: calc(13px * var(--font-scale));
+  color: var(--muted);
+}
+.header-import {
+  min-height: 44px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  font-size: calc(14px * var(--font-scale));
+  font-weight: 800;
+}
+.header-settings {
+  min-width: 44px;
+  min-height: 44px;
+}
+@media (max-width: 640px) {
+  .header-project { display: none; }
+  .header-page-badge { margin-right: auto; }
+  .header-import { font-size: calc(13px * var(--font-scale)); padding: 6px 10px; }
+}
+
+/* Pistas das faixas na área superior */
+.mixer-track-lanes {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--input-bg);
+}
+.mixer-track-row {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.mixer-track-row-name {
+  flex: none;
+  width: 104px;
+  display: flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 8px;
+  color: #161616;
+  font-weight: 800;
+  font-size: calc(13px * var(--font-scale));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mixer-track-row-wave {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  overflow: hidden;
+}
+.mixer-track-bar {
+  flex: 1;
+  min-width: 1px;
+  border-radius: 2px;
+  opacity: 0.38;
+}
+.mixer-track-bar-played { opacity: 1; }
+.mixer-track-row-guide {
+  border-top: 2px dashed var(--muted);
+  align-self: center;
+  height: 0;
+}
+.mixer-track-lanes .waveform-playhead,
+.mixer-track-lanes .waveform-marker,
+.mixer-track-lanes .waveform-repeat { z-index: 2; }
+
+/* Divisória marcada entre a área superior e os canais */
+.mixer-divider {
+  flex: none;
+  height: 9px;
+  border-radius: 5px;
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  box-shadow: 0 0 12px var(--accent);
+}
+.panel-mixer { gap: 6px; }
+
+/* Nome da faixa embaixo do fader, em selo legível */
+.channel-name-below {
+  flex: none;
+  min-height: 36px;
+  border-radius: 9px;
+  padding: 3px 5px;
+}
+.channel-name-below .scribble-name {
+  font-size: calc(14px * var(--font-scale));
+  text-align: left;
+}
+.channel-name-below .channel-number { font-size: calc(14px * var(--font-scale)); }
+.channel-name-below .channel-color-btn,
+.channel-name-below .channel-remove { min-height: 36px; }
+@media (orientation: portrait) {
+  .channel-bank { flex-basis: 30%; min-height: 216px; }
+}
+@media (min-width: 700px) {
+  .mixer-track-row-name { width: 140px; font-size: calc(14px * var(--font-scale)); }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-header { padding: 3px 8px; }
+  .header-menu, .header-settings, .header-import { min-height: 38px; }
+  .header-page-badge { font-size: calc(13px * var(--font-scale)); padding: 5px 10px; }
+  .mixer-divider { height: 6px; }
+  .mixer-track-row-name { width: 104px; font-size: calc(11px * var(--font-scale)); }
+  .channel-bank .channel-name-below { min-height: 24px; height: 24px; padding: 0 3px; }
+  .channel-bank .channel-name-below .scribble-name { font-size: calc(12px * var(--font-scale)); }
+  .channel-bank .channel-name-below .channel-color-btn,
+  .channel-bank .channel-name-below .channel-remove { min-height: 0; height: 24px; }
+}
+
+/* Afino pela foto: selo do nome na pista é compacto e centrado, como
+   na imagem; a pista ganha fundo leve para ler como faixa da linha. */
+.mixer-track-row {
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 10px;
+  padding: 3px;
+}
+.mixer-track-row-name {
+  align-self: center;
+  height: min(42px, 100%);
+  min-height: 24px;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .app-header { padding: 2px 8px; }
+  .header-menu, .header-settings, .header-import { min-height: 34px; }
+  .header-page-badge { padding: 4px 10px; }
+  .mixer-track-row-name { height: min(30px, 100%); min-height: 18px; }
+}
+
+/* Nome embaixo legível no retrato: botões de cor/remover estreitos. */
+.channel-name-below { gap: 1px; }
+.channel-name-below .channel-number { min-width: 11px; }
+.channel-name-below .scribble-name { padding: 2px 0; font-size: calc(13px * var(--font-scale)); }
+.channel-name-below .channel-color-btn { width: 21px; }
+.channel-name-below .channel-remove { width: 21px; }
+
+/* Pistas editáveis do mixer + MASTER fixo à esquerda.
+   Faixa 1 principal fixa; demais arrastam; bordas cortam; ações na pista.
+   Embaixo só mixer: volume/pan/mute/solo + MASTER fixo à esquerda. */
+.channel-master {
+  position: sticky;
+  left: 0;
+  right: auto;
+  z-index: 3;
+  box-shadow: 8px 0 14px rgba(0, 0, 0, 0.45);
+}
+.channel-bank .channel-buttons { grid-template-columns: repeat(2, 1fr); }
+.channel-bank .channel-master .channel-buttons { grid-template-columns: 1fr; }
+.mixer-songline-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--font-scale));
+  letter-spacing: 0;
+}
+.mixer-undo { flex: none; min-height: 32px; }
+.mixer-track-lanes {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+.mixer-track-row {
+  flex: 1 0 46px;
+  min-height: 46px;
+}
+.mixer-track-lane {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  align-self: stretch;
+  border: none;
+  background: transparent;
+  overflow: hidden;
+}
+.mixer-clip-block { top: 3px; bottom: 3px; min-width: 36px; }
+.mixer-clip-principal { cursor: default; }
+.mixer-principal-badge {
+  flex: none;
+  margin-left: 6px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  border-radius: 6px;
+  padding: 1px 5px;
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.mixer-lane-actions {
+  flex: none;
+  width: 118px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.mixer-lane-actions .toggle-btn,
+.mixer-lane-actions .btn {
+  flex: 1;
+  min-height: 38px;
+  min-width: 0;
+  padding: 2px;
+}
+.mixer-track-row-guide {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+}
+@media (max-width: 640px) {
+  .mixer-songline-hint { display: none; }
+  .mixer-lane-actions { width: 104px; }
+  .mixer-track-row-name { width: 88px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .mixer-track-row { flex-basis: 34px; min-height: 34px; }
+  .mixer-lane-actions { width: 104px; }
+  .mixer-lane-actions .toggle-btn,
+  .mixer-lane-actions .btn { min-height: 30px; }
+  .mixer-principal-badge { display: none; }
+}
+
+/* Selo "principal" embaixo do nome na pista, sem cortar. */
+.mixer-track-row-name { flex-wrap: wrap; align-content: center; row-gap: 2px; }
+.mixer-principal-badge { margin-left: 0; }
+
+/* Barra-limite entre as pistas e o mixer: play/stop, tempo, BPM e
+   tom detectado. Substitui a divisória e o transporte de rodapé no
+   mixer, devolvendo altura aos canais. */
+.mixer-limit-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--panel-2), var(--panel));
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 14px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.limit-play,
+.limit-stop {
+  flex: none;
+  width: 56px;
+  min-height: 48px;
+  font-size: calc(19px * var(--font-scale));
+  line-height: 1;
+}
+.limit-live-btn {
+  flex: none;
+  min-width: 44px;
+  min-height: 48px;
+  padding: 4px 6px;
+}
+.limit-time {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 800;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-size: calc(15px * var(--font-scale));
+}
+.limit-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  font-weight: 800;
+  font-size: calc(13px * var(--font-scale));
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+.limit-bpm { cursor: pointer; }
+.limit-key { border-color: var(--accent); }
+.limit-key-confidence {
+  font-size: calc(10px * var(--font-scale));
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+@media (max-width: 640px) {
+  .mixer-limit-bar { gap: 6px; padding: 5px 6px; }
+  .limit-play, .limit-stop { width: 48px; min-height: 46px; }
+  .limit-time { font-size: calc(12.5px * var(--font-scale)); }
+  .limit-chip { font-size: calc(12px * var(--font-scale)); padding: 5px 8px; min-height: 42px; }
+  /* A confiança continua no rótulo acessível e na página Tempo/Tom. */
+  .limit-key-confidence { display: none; }
+}
+@media (max-width: 400px) {
+  .limit-key-confidence { display: none; }
+  .limit-play, .limit-stop { width: 46px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .mixer-limit-bar { padding: 4px 8px; gap: 6px; border-width: 1px; }
+  .limit-play, .limit-stop { width: 52px; min-height: 40px; font-size: calc(16px * var(--font-scale)); }
+  .limit-live-btn { min-height: 40px; }
+  .limit-chip { min-height: 38px; font-size: calc(12px * var(--font-scale)); padding: 4px 10px; }
+  .limit-time { font-size: calc(13px * var(--font-scale)); }
+}

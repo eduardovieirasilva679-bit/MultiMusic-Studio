@@ -1410,3 +1410,62 @@ repetições programadas”.
   `mesa-compacta-menu-{retrato,paisagem,ipad-retrato,ipad-paisagem}.png`
   e uma por página/orientação. Selo: "Versão 2026.12.26 · mesa
   compacta com menu na engrenagem". Nada confirmado ainda no aparelho.
+
+## Mixer no layout novo (imagem do usuário) — 26/12/2026
+
+Selo: “Versão 2026.12.26 · mixer no layout novo”. Cabeçalho numa linha só
+(☰, selo “Mixer”, Importar faixas, engrenagem); em cima as faixas
+empilhadas, cada uma com sua linha musical editável (movimentar, cortar
+nas bordas, duplicar, excluir com confirmação e DESFAZER; faixa 1
+principal fixa com selo, não se movimenta); divisória marcada; embaixo
+só o mixer (volume com nome embaixo do fader, pan, MUTE, SOLO) e MASTER
+fixo à esquerda.
+
+Medidas antes → depois (3 faixas): retrato 412×915 cabeçalho 59→55px,
+área superior 553→522px, canais 212→233px; paisagem 915×412 cabeçalho
+39→39px, área superior 147→147px, canais 164→152px (divisória de 6px);
+iPad retrato 820×1180 cabeçalho 59→55px, canais 285→312px; iPad
+paisagem 1180×820 cabeçalho 55→55px, canais 448→433px.
+
+Prova: `qa-shots/mixer-layout-novo.mjs` (retrato/paisagem/iPad, play,
+fader, engrenagem, fonte muito grande) e `qa-shots/mixer-pistas.mjs`
+(MASTER à esquerda, selo principal, faixa 1 não movimenta, faixa 2
+movimenta por teclado e arrasto, cortar fim, duplicar 3→4, excluir
+4→3 com confirmação, desfazer, 12 faixas com pistas rolando e mixer
+visível) — tudo certo. Fotos em `qa-shots/mixer-pistas-*.png` e
+comparação com a imagem do usuário em
+`qa-shots/mixer-layout-comparacao.png`. tsc, 164/164 testes e build
+verdes (JS `main.6debcc47.js`, CSS `main.1db4b0ce.css`).
+
+## Barra-limite com play e tom detectado — 26/12/2026
+
+Selo: "Versão 2026.12.26 · barra do play com tom detectado". A
+divisória entre pistas e canais virou barra-limite com ▶/❚❚, ■,
+tempo, chip de BPM (abre Tempo/Tom), anterior/próxima no modo ao vivo
+e chip do tom detectado com confiança. Rodapé de transporte removido
+só no mixer (continua nas outras páginas). Canais ganharam altura:
+retrato 233→253px, paisagem 152→156px, iPad retrato 312→333px
+(barra de 60/50/64px substituindo divisória + rodapé).
+
+Detecção (`src/lib/keyDetection.ts`): cromagrama por picos espectrais
+(FFT 8192, limiar relativo, supressão de harmônicos 2f–6f, graves com
+peso maior), janelas espalhadas pelas faixas musicais (clique/voz guia
+fora pelo nome; começo/fim com peso maior), perfis
+Krumhansl–Schmuckler maior/menor, limiares de correlação/margem e
+guarda contra nota única. Análise em segundo plano em fatias, cache
+por faixas/cortes; "Tom detectando…" / "Tom —" honestos; tom
+resultante com semitons valendo na barra e na página Tempo/Tom.
+
+Prova: 11 testes novos (`keyDetection.test.ts`) — Dó maior
+(C–Am–F–G, faixa única e piano+baixo separados), Lá menor
+(Am–Dm–E–Am), Fá# maior (F#–B–C#–F#), Ré maior com 3 faixas;
+silêncio, ruído branco e clique sozinho não inventam tom. Navegador
+(`qa-shots/barra-limite.mjs`, click+piano+baixo em Dó maior):
+retrato/paisagem/iPad com "Tom Dó maior" confiança alta, play/stop na
+barra, tempo inteiro sem corte, chip BPM abrindo Tempo/Tom com rodapé
+e tom detectado, voltar ao mixer sem rodapé, +2 semitons mostrando
+"Tom Dó maior → Ré maior", fonte muito grande sem estouro, MASTER à
+esquerda mantido — tudo certo. Fotos `qa-shots/barra-limite-*.png`.
+tsc, 175/175 testes e build verdes (JS `main.1a2f47fe.js`, CSS
+`main.8d74e048.css`). Nada confirmado ainda no aparelho dele;
+precisão em músicas reais (modulação, relativa empatada) é estimativa.

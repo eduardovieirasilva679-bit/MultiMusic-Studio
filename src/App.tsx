@@ -21,6 +21,16 @@ import {
 } from "./lib/tempo";
 import { detectSections } from "./lib/sectionDetection";
 import {
+  accumulateChroma,
+  analysisCenters,
+  chromaForFrame,
+  detectKeyFromChroma,
+  framePositionWeight,
+  isNonTonalTrackName,
+  transposedKeyName,
+} from "./lib/keyDetection";
+import type { KeyDetection } from "./lib/keyDetection";
+import {
   pickPortugueseVoice,
   sanitizeVoiceGuideSettings,
   sectionAtPosition,
@@ -1058,6 +1068,10 @@ export default function App() {
   // Menu da engrenagem da mesa: abre Linha da música, Tempo/Tom e Projeto.
   const [deskMenuOpen, setDeskMenuOpen] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
+  // Tom detectado automaticamente das faixas (barra-limite do mixer).
+  const [detectedKey, setDetectedKey] = useState<KeyDetection | null>(null);
+  const [keyDetecting, setKeyDetecting] = useState(false);
+  const keyCacheRef = useRef<Map<string, KeyDetection | null>>(new Map());
   const [colorPickerTrackId, setColorPickerTrackId] = useState<string | null>(null);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
@@ -1457,6 +1471,96 @@ export default function App() {
     () => [...markers].sort((a, b) => a.time - b.time),
     [markers]
   );
+
+  // Detecção automática do tom: analisa as faixas musicais prontas
+  // (clique/voz guia fora) em segundo plano, em fatias, sem travar a
+  // tela. Resultado fica em cache por conjunto de faixas/cortes.
+  const keySignature = useMemo(
+    () =>
+      tracks
+        .filter((t) => !t.loading && !isNonTonalTrackName(t.name))
+        .map((t) => {
+          const clip = clipOf(t);
+          return `${t.id}:${t.sourceName}:${t.duration.toFixed(2)}:${clip.trimStart.toFixed(2)}:${clip.trimEnd.toFixed(2)}`;
+        })
+        .join("|"),
+    [tracks]
+  );
+  const anyTrackLoading = tracks.some((t) => t.loading);
+  useEffect(() => {
+    if (!keySignature) {
+      setDetectedKey(null);
+      setKeyDetecting(false);
+      return;
+    }
+    if (anyTrackLoading) {
+      setKeyDetecting(true);
+      return;
+    }
+    const cached = keyCacheRef.current.get(keySignature);
+    if (cached !== undefined) {
+      setDetectedKey(cached);
+      setKeyDetecting(false);
+      return;
+    }
+    let cancelled = false;
+    setKeyDetecting(true);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const usable = tracksRefEarly.current.filter(
+          (t) => !t.loading && !isNonTonalTrackName(t.name)
+        );
+        const perTrack = Math.max(8, Math.floor(240 / Math.max(1, usable.length)));
+        const accumulator = new Array(12).fill(0);
+        let frames = 0;
+        let sinceYield = 0;
+        for (const track of usable) {
+          const buffer = buffers.current.get(track.id);
+          if (!buffer) continue;
+          const clip = clipOf(track);
+          const channels = Array.from(
+            { length: Math.min(2, buffer.numberOfChannels) },
+            (_, ch) => buffer.getChannelData(ch)
+          );
+          const centers = analysisCenters(
+            {
+              channels,
+              sampleRate: buffer.sampleRate,
+              startSeconds: clip.trimStart,
+              // trimEnd é a posição do fim dentro do arquivo.
+              endSeconds: Math.max(clip.trimStart, clip.trimEnd),
+            },
+            perTrack
+          );
+          for (let ci = 0; ci < centers.length; ci++) {
+            if (cancelled) return;
+            const frame = chromaForFrame(channels, buffer.sampleRate, centers[ci]);
+            if (frame) {
+              accumulateChroma(
+                accumulator,
+                frame,
+                framePositionWeight(centers.length > 1 ? ci / (centers.length - 1) : 0.5)
+              );
+              frames++;
+            }
+            if (++sinceYield >= 16) {
+              sinceYield = 0;
+              await new Promise((resolve) => window.setTimeout(resolve, 0));
+            }
+          }
+        }
+        if (cancelled) return;
+        const result = frames >= 4 ? detectKeyFromChroma(accumulator) : null;
+        keyCacheRef.current.set(keySignature, result);
+        setDetectedKey(result);
+        setKeyDetecting(false);
+      })();
+    }, 500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [keySignature, anyTrackLoading]);
 
   // Resolve cada bloco: área viva da seção vinculada (até a próxima
   // seção/fim), tempos salvos enquanto a seção não existe nesta sessão,
@@ -5829,10 +5933,10 @@ export default function App() {
   }, [screen]);
 
   const importButtonLabel = importing
-    ? `IMPORTANDO ${importing.done}/${importing.total}…`
+    ? `Importando ${importing.done}/${importing.total}…`
     : tracks.length >= MAX_TRACKS
-    ? `LIMITE ${MAX_TRACKS} FAIXAS`
-    : "＋ IMPORTAR ÁUDIO";
+    ? `Limite ${MAX_TRACKS} faixas`
+    : "Importar faixas";
 
   const importReportBox = importReport.length > 0 && (
     <div className="report-box" role="alert">
@@ -5850,9 +5954,6 @@ export default function App() {
 
   const masterStrip = (
       <article className="channel-strip channel-master" aria-label="Canal master">
-        <div className="scribble scribble-master">
-          <span className="scribble-master-name">MASTER</span>
-        </div>
         <div className="channel-meta">L / R STEREO</div>
         <div className="master-spacer" aria-hidden="true" />
         <div className="channel-buttons">
@@ -5875,6 +5976,9 @@ export default function App() {
         </div>
         <div className="channel-value">
           {Math.round(volumeMaster * 100)}% · {formatDb(volumeMaster)}
+        </div>
+        <div className="scribble scribble-master channel-name-below">
+          <span className="scribble-master-name">MASTER</span>
         </div>
       </article>
   );
@@ -7120,7 +7224,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.26 · mesa compacta com menu na engrenagem
+                Versão 2026.12.26 · barra do play com tom detectado
               </p>
             </div>
           </div>
@@ -7134,21 +7238,28 @@ export default function App() {
           className="btn btn-ghost btn-small header-menu"
           onClick={goToMenu}
           aria-label="Voltar ao menu principal sem apagar as faixas"
+          title="Menu principal"
         >
-          ☰ <span className="header-menu-label">MENU</span>
+          ☰
         </button>
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">MM</span>
-          <span className="brand-text">
-            MULTIMUSIC <strong>STUDIO</strong>
-          </span>
-        </div>
+        <span className="header-page-badge">
+          {activeTab === "mixer"
+            ? "Mixer"
+            : deskPages.find((page) => page.id === activeTab)?.label}
+        </span>
         <div className="header-project" title={projectName}>
           {projectName.trim() || "Meu projeto"}
           <span className="header-project-meta">
             {tracks.length}/{MAX_TRACKS} faixas
           </span>
         </div>
+        <button
+          className="btn btn-primary btn-small header-import"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={!!importing || tracks.length >= MAX_TRACKS}
+        >
+          {importButtonLabel}
+        </button>
         <button
           className="btn btn-ghost btn-small header-settings"
           onClick={() => setDeskMenuOpen((open) => !open)}
@@ -7159,13 +7270,6 @@ export default function App() {
           title="Linha da música, Tempo/Tom e Projeto"
         >
           <MenuIcon id="configuracoes" />
-        </button>
-        <button
-          className="btn btn-primary btn-small header-import"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={!!importing || tracks.length >= MAX_TRACKS}
-        >
-          {importButtonLabel}
         </button>
       </header>
 
@@ -7247,6 +7351,18 @@ export default function App() {
             <section className="mixer-songline" aria-label="Linha da música">
               <div className="mixer-songline-head">
                 <strong>LINHA DA MÚSICA</strong>
+                <span className="mixer-songline-hint">
+                  faixa 1 principal fixa · arraste as outras · bordas cortam
+                </span>
+                {editUndoStack.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small mixer-undo"
+                    onClick={undoEdit}
+                  >
+                    DESFAZER
+                  </button>
+                )}
                 <span>
                   {formatTime(displayPosition)} / {formatTime(duration)}
                   {repeatRegions.length > 0 ? ` · ${repeatAreasLabel}` : ""}
@@ -7316,13 +7432,234 @@ export default function App() {
                     }
                   }}
                 >
-                  <OverallWaveform
-                    peaks={overallPeaks}
-                    progress={duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0}
-                    markers={markers}
-                    duration={duration}
-                    repeatRegions={repeatRegions}
-                  />
+                  <div className="mixer-track-lanes">
+                    {tracks.map((track, index) => {
+                      const clip = clipOf(track);
+                      const span = clipSpan(clip);
+                      const principal = index === 0;
+                      const left = duration > 0 ? (span.start / duration) * 100 : 0;
+                      const width = duration > 0 ? (span.length / duration) * 100 : 0;
+                      const bars = 72;
+                      const progress =
+                        duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0;
+                      const peakStart =
+                        track.duration > 0
+                          ? Math.floor((clip.trimStart / track.duration) * track.peaks.length)
+                          : 0;
+                      const peakEnd =
+                        track.duration > 0
+                          ? Math.ceil((clip.trimEnd / track.duration) * track.peaks.length)
+                          : 0;
+                      const lanePeaks = track.peaks.slice(peakStart, peakEnd);
+                      const commit = () =>
+                        commitClipEdit(
+                          tracksRefEarly.current.find((t) => t.id === track.id) ?? track
+                        );
+                      return (
+                        <div className="mixer-track-row" key={track.id}>
+                          <span
+                            className="mixer-track-row-name"
+                            style={{
+                              background: `linear-gradient(180deg, ${track.color}, ${track.color}dd)`,
+                            }}
+                            title={principal ? "Faixa principal: referência fixa, não se movimenta" : track.name}
+                          >
+                            {index + 1} {track.name}
+                            {track.loading ? " ⏳" : ""}
+                            {principal && (
+                              <span className="mixer-principal-badge">principal</span>
+                            )}
+                          </span>
+                          <div
+                            className="mixer-track-lane edit-lane"
+                            aria-label={`Pista da faixa ${track.name}`}
+                            onPointerDown={(e) => {
+                              if ((e.target as HTMLElement).closest(".clip-block")) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              commitSeek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * duration);
+                            }}
+                          >
+                            {duration > 0 &&
+                              repeatRegions.map((region, i) => (
+                                <div
+                                  key={i}
+                                  className="waveform-repeat"
+                                  style={{
+                                    left: `${(region.start / duration) * 100}%`,
+                                    width: `${Math.max(0, ((region.end - region.start) / duration) * 100)}%`,
+                                  }}
+                                />
+                              ))}
+                            {!track.loading && (
+                              <div
+                                className={`clip-block mixer-clip-block${principal ? " mixer-clip-principal" : ""}`}
+                                role="slider"
+                                tabIndex={0}
+                                aria-label={
+                                  principal
+                                    ? `Bloco da faixa principal ${track.name}, referência fixa que não se movimenta. Shift mais setas corta o início, Alt mais setas corta o fim.`
+                                    : `Bloco da faixa ${track.name}, começa em ${formatTime(span.start)}, dura ${formatTime(span.length)}. Arraste ou use setas para movimentar, Shift mais setas corta o início, Alt mais setas corta o fim.`
+                                }
+                                aria-valuemin={0}
+                                aria-valuemax={Math.round(duration)}
+                                aria-valuenow={Math.round(span.start)}
+                                aria-valuetext={`começa em ${formatTime(span.start)}`}
+                                style={{
+                                  left: `${left}%`,
+                                  width: `${Math.max(2, width)}%`,
+                                  borderColor: track.color,
+                                }}
+                                onPointerDown={(e) => {
+                                  if (principal) return;
+                                  const startClip = clipOf(track);
+                                  pushEditUndo();
+                                  startLaneDrag(
+                                    e,
+                                    (delta) => applyClipEdit(track, moveClip(startClip, delta)),
+                                    commit
+                                  );
+                                }}
+                                onKeyDown={(e) => {
+                                  const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                                  if (!step) return;
+                                  e.preventDefault();
+                                  if (principal && !e.shiftKey && !e.altKey) {
+                                    showStatus("info", "A faixa 1 é a principal, referência fixa: ela não se movimenta. Movimente as faixas abaixo dela.");
+                                    return;
+                                  }
+                                  pushEditUndo();
+                                  const next = e.shiftKey
+                                    ? principal
+                                      ? normalizeClipEdit({ ...clip, offset: 0, trimStart: clip.trimStart + step }, track.duration)
+                                      : trimClipStart(clip, step, track.duration)
+                                    : e.altKey
+                                      ? trimClipEnd(clip, step, track.duration)
+                                      : moveClip(clip, step);
+                                  applyClipEdit(track, next);
+                                  saveTrackEdit(track.sourceName, next, track.duration);
+                                  if (playingRef.current) restartAfterEdit.current = true;
+                                }}
+                              >
+                                <span
+                                  className="clip-handle clip-handle-left"
+                                  role="button"
+                                  aria-label={`Cortar o início de ${track.name}`}
+                                  title="Arraste para cortar o início"
+                                  onPointerDown={(e) => {
+                                    const startClip = clipOf(track);
+                                    pushEditUndo();
+                                    startLaneDrag(
+                                      e,
+                                      (delta) =>
+                                        applyClipEdit(
+                                          track,
+                                          principal
+                                            ? normalizeClipEdit({ ...startClip, offset: 0, trimStart: startClip.trimStart + delta }, track.duration)
+                                            : trimClipStart(startClip, delta, track.duration)
+                                        ),
+                                      commit
+                                    );
+                                  }}
+                                />
+                                <span className="clip-peaks" aria-hidden="true">
+                                  {Array.from({ length: bars }).map((_, i) => {
+                                    const peak =
+                                      lanePeaks.length > 0
+                                        ? lanePeaks[Math.min(lanePeaks.length - 1, Math.floor((i / bars) * lanePeaks.length))] ?? 0
+                                        : 0;
+                                    const barPos = duration > 0 ? (span.start + (i / bars) * span.length) / duration : 0;
+                                    return (
+                                      <span
+                                        key={i}
+                                        className={barPos <= progress ? "mixer-track-bar-played" : undefined}
+                                        style={{
+                                          height: `${Math.max(8, Math.round(peak * 100))}%`,
+                                          background: track.color,
+                                          opacity: barPos <= progress ? 1 : 0.45,
+                                        }}
+                                      />
+                                    );
+                                  })}
+                                </span>
+                                <span
+                                  className="clip-handle clip-handle-right"
+                                  role="button"
+                                  aria-label={`Cortar o fim de ${track.name}`}
+                                  title="Arraste para cortar o fim"
+                                  onPointerDown={(e) => {
+                                    const startClip = clipOf(track);
+                                    pushEditUndo();
+                                    startLaneDrag(
+                                      e,
+                                      (delta) => applyClipEdit(track, trimClipEnd(startClip, delta, track.duration)),
+                                      commit
+                                    );
+                                  }}
+                                />
+                              </div>
+                            )}
+                            <span
+                              className="waveform-playhead"
+                              style={{ left: `${progress * 100}%` }}
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <span className="mixer-lane-actions">
+                            <button
+                              type="button"
+                              className={`toggle-btn toggle-repeat${track.repeat ? " toggle-on" : ""}`}
+                              aria-pressed={track.repeat}
+                              aria-label={`Repetir faixa ${track.name} na área de repetição selecionada`}
+                              title="Incluir esta faixa na repetição de faixas selecionadas (RPT)"
+                              onClick={() => updateTrack(track.id, { repeat: !track.repeat })}
+                            >
+                              RPT
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-small"
+                              disabled={track.loading}
+                              onClick={() => duplicateTrack(track)}
+                              aria-label={`Duplicar faixa ${track.name}`}
+                              title="Duplicar faixa (com o mesmo corte)"
+                            >
+                              ⧉
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-small"
+                              onClick={() => { pushEditUndo(); removeTrack(track); }}
+                              aria-label={`Excluir faixa ${track.name}`}
+                              title="Excluir faixa"
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {voiceGuide.enabled && (
+                      <div className="mixer-track-row">
+                        <span
+                          className="mixer-track-row-name"
+                          style={{
+                            background: `linear-gradient(180deg, ${voiceGuide.color}, ${voiceGuide.color}dd)`,
+                          }}
+                        >
+                          🔊 VOZ GUIA
+                        </span>
+                        <div className="mixer-track-lane edit-lane" aria-label="Pista da voz guia">
+                          <span className="mixer-track-row-guide" aria-hidden="true" />
+                          <span
+                            className="waveform-playhead"
+                            style={{ left: `${(duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0) * 100}%` }}
+                            aria-hidden="true"
+                          />
+                        </div>
+                        <span className="mixer-lane-actions" aria-hidden="true" />
+                      </div>
+                    )}
+                  </div>
                   {markers.map((marker) => (
                     <span
                       key={marker.id}
@@ -7337,15 +7674,122 @@ export default function App() {
                 </div>
               )}
             </section>
+            {/* Barra-limite entre as pistas e o mixer: play/stop, tempo,
+                BPM valendo e o tom detectado da música. */}
+            <div
+              className="mixer-limit-bar"
+              role="region"
+              aria-label="Transporte, BPM e tom da música"
+            >
+              {playing ? (
+                <button
+                  className="btn btn-primary limit-play"
+                  onClick={pauseAudio}
+                  aria-label="Pausar reprodução"
+                >
+                  ❚❚
+                </button>
+              ) : (
+                <button
+                  className="btn btn-primary limit-play"
+                  onClick={() => void playAudio()}
+                  disabled={tracks.length === 0 || tracks.every((t) => t.loading)}
+                  aria-label={paused ? "Retomar reprodução da posição atual" : "Tocar"}
+                >
+                  ▶
+                </button>
+              )}
+              <button
+                className="btn btn-danger limit-stop"
+                onClick={stopPlayback}
+                disabled={!playing && !paused && position === 0}
+                aria-label="Parar reprodução e zerar a posição"
+              >
+                ■
+              </button>
+              {liveActive && liveIndex !== null && (
+                <>
+                  <button
+                    className="btn btn-ghost limit-live-btn"
+                    disabled={previousSongIndex(liveIndex) === null || !!liveLoading}
+                    onClick={() => void liveGoTo(previousSongIndex(liveIndex))}
+                    aria-label="Música anterior da setlist"
+                  >
+                    ⏮
+                  </button>
+                  <button
+                    className="btn btn-ghost limit-live-btn"
+                    disabled={
+                      nextSongIndex(liveIndex, liveSongs.length) === null ||
+                      !!liveLoading
+                    }
+                    onClick={() =>
+                      void liveGoTo(nextSongIndex(liveIndex, liveSongs.length))
+                    }
+                    aria-label="Próxima música da setlist agora"
+                  >
+                    ⏭
+                  </button>
+                </>
+              )}
+              <span className="limit-time" aria-hidden="true">
+                {formatTime(displayPosition)} / {formatTime(duration)}
+                {currentPass
+                  ? ` · Rep ${currentPass.pass}/${currentPass.totalLabel}`
+                  : ""}
+              </span>
+              <button
+                type="button"
+                className="limit-chip limit-bpm"
+                onClick={() => openDeskPage("tempo")}
+                aria-label={`Andamento valendo ${formatBpm(currentEffectiveBpm)} BPM, compasso ${beatsPerBar} por 4. Abrir a página Tempo/Tom`}
+              >
+                {transformPending
+                  ? `Ajustando… ${formatBpm(appliedTransform.bpm)} BPM`
+                  : `${formatBpm(currentEffectiveBpm)} BPM`}
+              </button>
+              <span
+                className="limit-chip limit-key"
+                role="status"
+                aria-label={
+                  detectedKey
+                    ? effectiveSemitones !== 0
+                      ? `Tom detectado ${detectedKey.name}, valendo ${transposedKeyName(detectedKey, effectiveSemitones)} com a mudança de tom, confiança ${detectedKey.confidence}`
+                      : `Tom detectado ${detectedKey.name}, confiança ${detectedKey.confidence}`
+                    : keyDetecting
+                      ? "Detectando o tom da música"
+                      : "Tom ainda não detectado"
+                }
+                title={
+                  detectedKey
+                    ? `Tom detectado automaticamente das faixas (confiança ${detectedKey.confidence}). Música que muda de tom no meio pode variar.`
+                    : "O tom é detectado automaticamente das faixas importadas."
+                }
+              >
+                {detectedKey
+                  ? effectiveSemitones !== 0
+                    ? `Tom ${detectedKey.name} → ${transposedKeyName(detectedKey, effectiveSemitones)}`
+                    : `Tom ${detectedKey.name}`
+                  : keyDetecting
+                    ? "Tom detectando…"
+                    : "Tom —"}
+                {detectedKey && (
+                  <small className="limit-key-confidence">
+                    {detectedKey.confidence}
+                  </small>
+                )}
+              </span>
+            </div>
             {tracks.length === 0 ? (
               <div className="channel-bank" aria-label="Canais do mixer">
-                <div className="mixer-bank-hint" aria-hidden="true">
-                  Os canais aparecem aqui, com faders menores e o MASTER à direita.
-                </div>
                 {masterStrip}
+                <div className="mixer-bank-hint" aria-hidden="true">
+                  Os canais aparecem aqui, com o MASTER fixo à esquerda e os faders ao lado.
+                </div>
               </div>
             ) : (
               <div className="channel-bank" aria-label="Canais do mixer">
+                {masterStrip}
                 {tracks.map((track, index) => {
                   const color = track.color;
                   return (
@@ -7355,8 +7799,50 @@ export default function App() {
                       aria-busy={track.loading || undefined}
                       style={{ "--track-color": color } as CSSProperties}
                     >
+                      <div className="channel-meta">
+                        {track.loading ? "⏳ carregando…" : formatTime(track.duration)}
+                      </div>
+                      <PanControl
+                        value={track.pan}
+                        onChange={(pan) => updateTrack(track.id, { pan })}
+                        label={`Pan da faixa ${track.name}`}
+                      />
+                      <div className="channel-buttons">
+                        <button
+                          className={`toggle-btn toggle-mute${track.mute ? " toggle-on" : ""}`}
+                          aria-pressed={track.mute}
+                          aria-label={`Mudo da faixa ${track.name}`}
+                          onClick={() => updateTrack(track.id, { mute: !track.mute })}
+                        >
+                          MUTE
+                        </button>
+                        <button
+                          className={`toggle-btn toggle-solo${track.solo ? " toggle-on" : ""}`}
+                          aria-pressed={track.solo}
+                          aria-label={`Solo da faixa ${track.name}`}
+                          onClick={() => updateTrack(track.id, { solo: !track.solo })}
+                        >
+                          SOLO
+                        </button>
+                      </div>
+                      <div className="channel-fader-row">
+                        <LedMeter
+                          value={trackMeters[track.id] || 0}
+                          label={`Nível da faixa ${track.name}`}
+                        />
+                        <VerticalFader
+                          value={track.volume}
+                          onChange={(volume) => updateTrack(track.id, { volume })}
+                          label={`Volume da faixa ${track.name}`}
+                        />
+                      </div>
+                      <div className="channel-value">
+                        {track.loading
+                          ? "⏳ carregando…"
+                          : `${Math.round(track.volume * 100)}% · ${formatDb(track.volume)}`}
+                      </div>
                       <div
-                        className="scribble"
+                        className="scribble channel-name-below"
                         style={{
                           background: `linear-gradient(180deg, ${color}, ${color}dd)`,
                         }}
@@ -7394,65 +7880,6 @@ export default function App() {
                             aria-hidden="true"
                           />
                         </button>
-                        <button
-                          className="channel-remove"
-                          onClick={() => removeTrack(track)}
-                          aria-label={`Remover faixa ${track.name}`}
-                          title={`Remover faixa ${track.name}`}
-                        >
-                          ✕
-                        </button>
-                      </div>
-                      <div className="channel-meta">
-                        {track.loading ? "⏳ carregando…" : formatTime(track.duration)}
-                      </div>
-                      <PanControl
-                        value={track.pan}
-                        onChange={(pan) => updateTrack(track.id, { pan })}
-                        label={`Pan da faixa ${track.name}`}
-                      />
-                      <div className="channel-buttons">
-                        <button
-                          className={`toggle-btn toggle-mute${track.mute ? " toggle-on" : ""}`}
-                          aria-pressed={track.mute}
-                          aria-label={`Mudo da faixa ${track.name}`}
-                          onClick={() => updateTrack(track.id, { mute: !track.mute })}
-                        >
-                          MUTE
-                        </button>
-                        <button
-                          className={`toggle-btn toggle-solo${track.solo ? " toggle-on" : ""}`}
-                          aria-pressed={track.solo}
-                          aria-label={`Solo da faixa ${track.name}`}
-                          onClick={() => updateTrack(track.id, { solo: !track.solo })}
-                        >
-                          SOLO
-                        </button>
-                        <button
-                          className={`toggle-btn toggle-repeat${track.repeat ? " toggle-on" : ""}`}
-                          aria-pressed={track.repeat}
-                          aria-label={`Repetir faixa ${track.name} na área de repetição selecionada`}
-                          title="Incluir esta faixa na repetição de faixas selecionadas (RPT)"
-                          onClick={() => updateTrack(track.id, { repeat: !track.repeat })}
-                        >
-                          RPT
-                        </button>
-                      </div>
-                      <div className="channel-fader-row">
-                        <LedMeter
-                          value={trackMeters[track.id] || 0}
-                          label={`Nível da faixa ${track.name}`}
-                        />
-                        <VerticalFader
-                          value={track.volume}
-                          onChange={(volume) => updateTrack(track.id, { volume })}
-                          label={`Volume da faixa ${track.name}`}
-                        />
-                      </div>
-                      <div className="channel-value">
-                        {track.loading
-                          ? "⏳ carregando…"
-                          : `${Math.round(track.volume * 100)}% · ${formatDb(track.volume)}`}
                       </div>
                     </article>
                   );
@@ -7463,35 +7890,6 @@ export default function App() {
                     aria-label="Canal da voz guia"
                     style={{ "--track-color": voiceGuide.color } as CSSProperties}
                   >
-                    <div
-                      className="scribble"
-                      style={{
-                        background: `linear-gradient(180deg, ${voiceGuide.color}, ${voiceGuide.color}dd)`,
-                      }}
-                    >
-                      <span className="channel-number">🔊</span>
-                      <span className="scribble-name scribble-static">
-                        VOZ GUIA
-                      </span>
-                      <button
-                        type="button"
-                        className="channel-color-btn"
-                        onClick={() => {
-                          const idx = CHANNEL_COLORS.indexOf(voiceGuide.color);
-                          const next =
-                            CHANNEL_COLORS[(idx + 1) % CHANNEL_COLORS.length];
-                          setVoiceGuide((old) => ({ ...old, color: next }));
-                        }}
-                        aria-label="Trocar a cor da faixa voz guia"
-                        title="Cor da voz guia"
-                      >
-                        <span
-                          className="channel-color-dot"
-                          style={{ background: voiceGuide.color }}
-                          aria-hidden="true"
-                        />
-                      </button>
-                    </div>
                     <div className="channel-meta">voz do aparelho</div>
                     <div className="master-spacer" aria-hidden="true" />
                     <div className="channel-buttons">
@@ -7538,10 +7936,38 @@ export default function App() {
                       {Math.round(voiceGuide.volume * 100)}% ·{" "}
                       {formatDb(voiceGuide.volume)}
                     </div>
+                    <div
+                      className="scribble channel-name-below"
+                      style={{
+                        background: `linear-gradient(180deg, ${voiceGuide.color}, ${voiceGuide.color}dd)`,
+                      }}
+                    >
+                      <span className="channel-number">🔊</span>
+                      <span className="scribble-name scribble-static">
+                        VOZ GUIA
+                      </span>
+                      <button
+                        type="button"
+                        className="channel-color-btn"
+                        onClick={() => {
+                          const idx = CHANNEL_COLORS.indexOf(voiceGuide.color);
+                          const next =
+                            CHANNEL_COLORS[(idx + 1) % CHANNEL_COLORS.length];
+                          setVoiceGuide((old) => ({ ...old, color: next }));
+                        }}
+                        aria-label="Trocar a cor da faixa voz guia"
+                        title="Cor da voz guia"
+                      >
+                        <span
+                          className="channel-color-dot"
+                          style={{ background: voiceGuide.color }}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </div>
                   </article>
                 )}
 
-                {masterStrip}
               </div>
             )}
             {colorPickerTrackId &&
@@ -9252,6 +9678,15 @@ export default function App() {
                       : "Desativado: tom original. Os botões só preparam o valor."
                   }
                 />
+                <p className="muted" role="status">
+                  {detectedKey
+                    ? effectiveSemitones !== 0
+                      ? `Tom detectado da música: ${detectedKey.name} (confiança ${detectedKey.confidence}). Com a alteração valendo, está em ${transposedKeyName(detectedKey, effectiveSemitones)}.`
+                      : `Tom detectado da música: ${detectedKey.name} (confiança ${detectedKey.confidence}).`
+                    : keyDetecting
+                      ? "Detectando o tom da música a partir das faixas…"
+                      : "Tom da música ainda não detectado: importe faixas musicais para a detecção automática."}
+                </p>
                 <div className="bpm-label">TOM (SEMITONS)</div>
                 <div className="bpm-value" aria-live="polite">
                   {semitones > 0 ? `+${semitones}` : semitones}
@@ -9532,6 +9967,9 @@ export default function App() {
 
       {statusToast}
 
+      {/* No mixer, play/stop/tempo/BPM moram na barra-limite entre as
+          pistas e os canais; o rodapé só aparece nas outras páginas. */}
+      {activeTab !== "mixer" && (
       <footer className="transport" aria-label="Transporte">
         {playing ? (
           <button className="btn btn-primary transport-main" onClick={pauseAudio} aria-label="Pausar reprodução">
@@ -9609,6 +10047,7 @@ export default function App() {
           MASTER {Math.round(volumeMaster * 100)}%
         </div>
       </footer>
+      )}
         </>
       )}
       {screen !== "mesa" && statusToast}

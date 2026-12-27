@@ -34,8 +34,8 @@ O `homepage: "."` no `package.json` faz o build usar caminhos relativos, então 
 - **Detecção automática de seções**: botão na linha da música analisa a energia e as faixas ativas e sugere marcadores de intro/verso/pré-refrão/refrão/ponte/final. É uma estimativa editável, não uma certeza — confira e ajuste.
 - **Tempo/Tom e metrônomo**: BPM original e alvo (fader horizontal realista estilo mesa, igual ao fader de volume girado, com escala 30–300 e duplo toque para voltar ao original; botões −5/−1/+1/+5/÷2/×2 e tap tempo) e tom em semitons (−12 a +12). **As alterações só entram no som quando os quadrados “Ativar alteração de BPM” e “Ativar alteração de tom” estão marcados** (padrão: desmarcados; mexer nos controles só prepara o valor). Com o quadrado marcado, mudar o BPM **preserva o tom** e mudar o tom **preserva o andamento** (time-stretch WSOLA + reamostragem, gerado em segundo plano com aviso “ajustando…”); BPM e tom são independentes e combináveis. Compasso de 1/4 a 16/4, subdivisões do clique (1–4 por tempo), primeiro tempo, clique sincronizado acompanhando o BPM que está valendo para as faixas e metrônomo independente ficam em **Criar faixa** (menu principal), para preparar a gravação — o metrônomo toca no BPM original e no compasso configurados lá. As configurações continuam valendo para o projeto inteiro: o transporte mostra o compasso (ex.: “162 BPM · Tom +4 · 4/4”) e a página TEMPO/TOM indica onde compasso e clique foram parar. O transporte mostra sempre o BPM e o tom que estão valendo (ex.: “170 BPM · Tom 0”). Os valores preparados ficam salvos neste dispositivo, mas os quadrados sempre começam desmarcados ao abrir o app — nada interfere sem um clique novo. A geração do ajuste roda em paralelo por faixa (workers, com fallback) e o primeiro som ouvido já é o ajuste com qualidade; enquanto gera, o som anterior continua e o diagnóstico mostra a porcentagem.
 - **Introdução e menu principal**: o app abre numa capa em tela cheia no tema escolhido, com animação de equalizador e um único botão, “TOQUE PARA ENTRAR”, que entra com som curto de abertura. O menu principal tem **Novo projeto**, **Projetos salvos**, **Criar faixa**, **Conhecer MultiMusic Pro** e **Configurações**; com faixas carregadas, também aparece **Continuar projeto atual**. Da mesa, o botão MENU no cabeçalho volta ao menu sem apagar as faixas (pausando a reprodução).
-- **Interface de mesa digital compacta, sem rolagem de página**: cabeçalho enxuto (projeto, engrenagem, importar) e transporte fixo embaixo com play/pause/stop, posição, BPM/compasso e master. O **MIXER é a tela principal, sem faixa de abas**; a **engrenagem ao lado de IMPORTAR ÁUDIO** abre **LINHA DA MÚSICA**, **TEMPO/TOM** e **PROJETO**, cada página em tela própria com botão **← MIXER** para voltar (trocar de página não interrompe a reprodução e o transporte continua visível). Rolagem só dentro da página ou do banco de canais.
-- **Mixer como mesa**: cada faixa é um canal vertical (channel strip) com etiqueta colorida e nome editável, pan arrastável (duplo toque centraliza), botões MUTE/SOLO/RPT que acendem, medidor de LEDs vertical, fader vertical igual ao cap de mesa da referência — botão alto grafite com cintura côncava, ranhuras fortes e linha central branca, slot preto e escala em dB densa com tracinhos dos dois lados (duplo toque volta a 0 dB, setas do teclado funcionam) e canal MASTER destacado fixo à direita, um pouco menor e mais estreito que os canais (faixa e cap de fader menores, mesmo desenho realista; caps estreitos: canais 38px e master 30px de largura no retrato, alturas 84px/72px). No celular os canais rolam na horizontal; no iPad/desktop cabem mais canais de uma vez.
+- **Interface de mesa digital compacta, sem rolagem de página**: cabeçalho enxuto numa linha só (☰, selo “Mixer”, Importar faixas e engrenagem) e transporte fixo embaixo com play/pause/stop, posição, BPM/compasso e master. O **MIXER é a tela principal, sem faixa de abas**; a **engrenagem ao lado de Importar faixas** abre **LINHA DA MÚSICA**, **TEMPO/TOM** e **PROJETO**, cada página em tela própria com botão **← MIXER** para voltar (trocar de página não interrompe a reprodução e o transporte continua visível). Rolagem só dentro da página ou do banco de canais.
+- **Mixer no layout novo (imagem do usuário)**: em cima, as faixas empilhadas uma embaixo da outra, cada uma com sua própria linha musical (forma de onda da faixa na pista, nome à esquerda, playhead comum e marcadores); uma divisória horizontal marcada separa de baixo, onde fica só o mixer — fader de volume com o **nome da faixa embaixo**, pan, MUTE e SOLO por canal e o **MASTER fixo à esquerda** (sempre visível ao rolar os canais), um pouco menor e mais estreito que os canais. Nas pistas de cima dá para **movimentar** as faixas (arrastar o bloco), **cortar** início/fim arrastando as bordas, **duplicar** e **excluir** (com confirmação e DESFAZER); a **faixa 1 é a principal, referência fixa** (selo “principal”) e não se movimenta — as demais se movimentam em relação a ela. Com muitas faixas, as pistas rolam na vertical sem esconder o mixer de baixo. A edição vale no play, nas repetições, no BPM/tom e na exportação, igual à edição completa da página Linha da música.
 - **Cor do sistema nas Configurações**: Azul (grafite/azul com ciano), Laranja (preto com laranja), Amarelo (cinza com amarelo/verde) e Verde, com amostras de cor; aplica na hora em todas as telas e fica salva neste dispositivo. Cor e fonte ficam **só nas Configurações do menu principal**; a engrenagem da mesa abre as páginas da mesa (Linha da música, Tempo/Tom e Projeto).
 - **Tamanho da fonte nas Configurações**: Pequena, Normal (padrão), Grande e Muito grande, com prévia “Aa” em cada opção; aplica na hora em todas as telas (capa, menu, mesa, linha da música, tempo/BPM e projeto) e fica salvo neste dispositivo. Na paisagem de altura curta, a mesa usa uma escala máxima um pouco menor para o fader continuar inteiro ao rotacionar.
 - Layout responsivo com rotação: retrato compacto; ao girar para paisagem a mesa aproveita a largura sem cortar nada — no celular deitado cabeçalho e transporte ficam finos, os canais/master cabem inteiros e organizados na altura (fader completo visível, cap menor, master sem itens duplicados e escala só com 0/−10/−40 deitado) e rolam na horizontal quando não couberem todos; no iPad deitado os controles ficam grandes. Vale para celular deitado, iPad nos dois sentidos e desktop.
@@ -494,3 +494,31 @@ não para a reprodução. Ganho medido no navegador (2 faixas): retrato
 canais: 131→164). Selo: "Versão 2026.12.26 · mesa compacta com menu
 na engrenagem". Aguardando a imagem de referência dele para ajustes
 finos do layout compacto.
+
+## Barra-limite do mixer com tom detectado (2026-12-26)
+
+Entre as pistas (linhas da música) e o mixer de baixo há uma
+**barra-limite** bem definida, no lugar da divisória: **▶/❚❚ play e
+pausa, ■ stop, tempo atual/total, BPM que está valendo** (toque abre a
+página Tempo/Tom) e o **tom detectado da música** (ex.: "Tom Dó
+maior", com confiança alta/média). No mixer o transporte de rodapé
+saiu — play/stop/tempo/BPM moram na barra-limite, sem duplicação; nas
+outras páginas (Linha da música, Tempo/Tom, Projeto) o rodapé continua
+visível. Ganho de altura para os canais (3 faixas): retrato 412×915
+233→253 px (+20), paisagem 915×412 152→156 px (+4), iPad retrato
+820×1180 312→333 px (+21).
+
+A detecção de tom ouve as faixas musicais importadas (clique e voz
+guia ficam fora pelo nome): cromagrama de picos espectrais com
+supressão de harmônicos, em janelas espalhadas pela música (começo e
+fim pesam mais), correlacionado com os perfis de tonalidade de
+Krumhansl–Schmuckler maior/menor. Roda em segundo plano ao importar,
+sem travar a tela, e fica em cache por conjunto de faixas. Sem faixas,
+silêncio, ruído ou evidência fraca mostram **"Tom —"** (nunca inventa);
+durante a análise, "Tom detectando…". Se o quadrado de tom estiver
+marcado, a barra mostra o tom resultante (ex.: "Tom Dó maior → Ré
+maior" com +2 semitons), e a página Tempo/Tom repete a informação.
+Limitações honestas: é uma estimativa — música que modula no meio,
+poucas notas, percussão sozinha ou relativa maior/menor muito
+empatada podem errar ou ficar sem tom. Selo: "Versão 2026.12.26 ·
+barra do play com tom detectado".
