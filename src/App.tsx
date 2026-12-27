@@ -333,14 +333,28 @@ function createPanChain(
   const gainRL = context.createGain();
   const gainRR = context.createGain();
   const output = context.createChannelMerger(2);
+  // Atraso curto (0,5 ms) só nos caminhos CRUZADOS: nos extremos a
+  // matriz soma L+R de um lado só, e se o conteúdo dos dois canais
+  // estiver invertido um em relação ao outro (R = −L, stem fora de
+  // fase), a soma cancela e o som SOME no fone — reproduzido ao
+  // vivo: centro RMS 0,283/0,283 -> R100 e L100 RMS 0/0. Com o
+  // atraso, o conteúdo cruzado não cancela o direto e continua
+  // audível do lado escolhido. No centro os ganhos cruzados são 0,
+  // então o estéreo original fica intacto, sem atraso audível.
+  const delayLR = context.createDelay(0.01);
+  delayLR.delayTime.value = 0.0005;
+  const delayRL = context.createDelay(0.01);
+  delayRL.delayTime.value = 0.0005;
   input.connect(splitter);
   splitter.connect(gainLL, 0);
   splitter.connect(gainLR, 0);
   splitter.connect(gainRL, 1);
   splitter.connect(gainRR, 1);
   gainLL.connect(output, 0, 0);
-  gainRL.connect(output, 0, 0);
-  gainLR.connect(output, 0, 1);
+  gainRL.connect(delayRL);
+  delayRL.connect(output, 0, 0);
+  gainLR.connect(delayLR);
+  delayLR.connect(output, 0, 1);
   gainRR.connect(output, 0, 1);
   const apply = (value: number, atTime?: number) => {
     const m = panMatrix(value, channels);
@@ -353,7 +367,13 @@ function createPanChain(
     ];
     for (const [node, target] of pairs) {
       if (atTime === undefined) node.gain.value = target;
-      else node.gain.setTargetAtTime(target, atTime, 0.02);
+      else {
+        // Arrastar o pan dispara dezenas de updates: cancela a
+        // automação anterior para não acumular eventos no parâmetro
+        // (no celular isso pode travar o valor ouvido no caminho).
+        node.gain.cancelScheduledValues(atTime);
+        node.gain.setTargetAtTime(target, atTime, 0.02);
+      }
     }
   };
   apply(pan);
@@ -369,6 +389,8 @@ function createPanChain(
         gainLR.disconnect();
         gainRL.disconnect();
         gainRR.disconnect();
+        delayLR.disconnect();
+        delayRL.disconnect();
         output.disconnect();
       } catch {
         /* já desconectada */
@@ -2659,25 +2681,22 @@ export default function App() {
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
       const context = new AC();
-      // Saída mono de verdade (maxChannelCount 1): pedir 1 canal
-      // "speakers" faz o navegador somar L+R em vez de descartar um
-      // lado — pan para a direita não some no alto-falante. Com
-      // saída estéreo (fone), fica 2 canais e o pan é de verdade.
-      try {
-        context.destination.channelCount = Math.min(
-          2,
-          context.destination.maxChannelCount || 2
-        );
-        context.destination.channelInterpretation = "speakers";
-      } catch {
-        /* destino não aceita ajuste; segue o padrão do aparelho */
-      }
+      // Não mexer no channelCount do destino: o padrão do aparelho
+      // já é estéreo no fone e soma L+R no alto-falante mono. Forçar
+      // o valor aqui era um suspeito a mais no caminho da saída.
       const master = context.createGain();
       master.gain.value = volumeMaster;
       const analyser = context.createAnalyser();
       analyser.fftSize = 2048;
+      // Analyser fora da série: master vai direto ao destino e o
+      // medidor escuta de lado (com ganho 0 para ser processado).
+      // Assim nenhum nó de medição pode derrubar um canal do som.
+      const analyserSink = context.createGain();
+      analyserSink.gain.value = 0;
+      master.connect(context.destination);
       master.connect(analyser);
-      analyser.connect(context.destination);
+      analyser.connect(analyserSink);
+      analyserSink.connect(context.destination);
       audioContext.current = context;
       masterGainRef.current = master;
       masterAnalyserRef.current = analyser;
@@ -5022,8 +5041,14 @@ export default function App() {
       planGain.connect(fadeGain);
       fadeGain.connect(gain);
       gain.connect(pan.input);
+      // Pan direto ao master; o medidor da faixa escuta de lado
+      // (ganho 0), fora da série do som.
+      pan.output.connect(masterGainRef.current!);
+      const analyserSink = context.createGain();
+      analyserSink.gain.value = 0;
       pan.output.connect(analyser);
-      analyser.connect(masterGainRef.current!);
+      analyser.connect(analyserSink);
+      analyserSink.connect(masterGainRef.current!);
       nodes.current.set(track.id, { planGain, gain, pan, analyser });
 
       // A faixa repete um bloco se o RPT permite e ela alcança o fim
@@ -8292,7 +8317,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · pan sem sumir
+                Versão 2026.12.27 · pan funcionando ao vivo
               </p>
             </div>
           </div>
