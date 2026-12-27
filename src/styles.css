@@ -4890,3 +4890,508 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .limit-chip { min-height: 38px; font-size: calc(12px * var(--font-scale)); padding: 4px 10px; }
   .limit-time { font-size: calc(13px * var(--font-scale)); }
 }
+
+/* ---------- Faders estilo mesa digital (referência Ui24) ----------
+   Desenho próprio, sem assets/marca: tira grafite estreita separada
+   por linha fina, mostrador digital ciano de dB no topo, pan mini,
+   MUTE/SOLO claros, LEDs em coluna, slot longo e cap prateado com
+   ranhuras; MASTER à esquerda com cap vermelho. */
+.channel-bank {
+  --channel-width: 106px;
+  --master-width: 88px;
+  gap: 0;
+  padding: 0 0 2px;
+  background: #17191c;
+  border: 1px solid #0c0d0f;
+  border-radius: 6px;
+}
+.channel-strip {
+  gap: 3px;
+  padding: 4px 4px 0;
+  background: linear-gradient(180deg, #2b2e33, #202227 55%, #1b1d21);
+  border: none;
+  border-right: 1px solid #0d0e10;
+  border-left: 1px solid rgba(255, 255, 255, 0.05);
+  border-radius: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.channel-master {
+  border-right: 2px solid #0d0e10;
+  box-shadow: 8px 0 14px rgba(0, 0, 0, 0.5);
+}
+.channel-selected {
+  box-shadow:
+    inset 0 0 0 2px #e07b24,
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+/* Mostrador digital de dB */
+.channel-db-display {
+  flex: none;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #05080a, #0a1114);
+  border: 1px solid #000;
+  border-radius: 3px;
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255,255,255,0.07);
+  color: #1fd6dd;
+  font-family: "Courier New", ui-monospace, monospace;
+  font-weight: 700;
+  font-size: clamp(11px, calc(13px * var(--font-scale)), 15px);
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 7px rgba(31, 214, 221, 0.65);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.channel-db-master { color: #ffd23e; text-shadow: 0 0 7px rgba(255, 210, 62, 0.6); }
+/* Pan mini, como o da referência */
+.channel-bank .pan-wrap { flex: none; }
+.channel-bank .pan {
+  height: 22px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #191b1f, #23262b);
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.8);
+}
+.channel-bank .pan::before {
+  left: 7px; right: 7px; height: 3px;
+  background: #0a0b0c;
+  box-shadow: 0 1px 0 rgba(255,255,255,0.14);
+}
+.channel-bank .pan-center-mark { top: 3px; bottom: 3px; background: #8b939c; opacity: 0.9; }
+.channel-bank .pan-thumb {
+  width: 11px;
+  height: 18px;
+  border-radius: 2px;
+  background:
+    linear-gradient(90deg, transparent 42%, rgba(0,0,0,0.75) 42% 58%, transparent 58%),
+    linear-gradient(180deg, #e8ecef, #9aa3ab 55%, #626a72);
+  border: 1px solid #0c0d0f;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.65);
+}
+.channel-bank .master-spacer { height: 22px; }
+/* MUTE/SOLO claros retangulares */
+.channel-bank .channel-buttons { gap: 3px; }
+.channel-bank .toggle-btn {
+  min-height: 27px;
+  border-radius: 3px;
+  border: 1px solid #0c0d0f;
+  background: linear-gradient(180deg, #f2f3f4, #c9ccd0 60%, #a9adb2);
+  color: #22252a;
+  font-size: clamp(9px, calc(10.5px * var(--font-scale)), 12px);
+  letter-spacing: 0.02em;
+  box-shadow: inset 0 -3px 0 rgba(0,0,0,0.18), 0 1px 2px rgba(0,0,0,0.5);
+}
+.channel-bank .toggle-mute { box-shadow: inset 0 -3px 0 #c62f36, 0 1px 2px rgba(0,0,0,0.5); }
+.channel-bank .toggle-solo { box-shadow: inset 0 -3px 0 #d9a400, 0 1px 2px rgba(0,0,0,0.5); }
+.channel-bank .toggle-mute.toggle-on {
+  background: linear-gradient(180deg, #ff6b61, #d92c2c 60%, #a81616);
+  border-color: #5c0d0d; color: #fff;
+  box-shadow: inset 0 -3px 0 rgba(0,0,0,0.35), 0 0 9px rgba(217,44,44,0.65);
+}
+.channel-bank .toggle-solo.toggle-on {
+  background: linear-gradient(180deg, #ffe45e, #f5c518 60%, #c79400);
+  border-color: #6b5200; color: #241b00;
+  box-shadow: inset 0 -3px 0 rgba(0,0,0,0.3), 0 0 9px rgba(245,197,24,0.55);
+}
+.channel-bank .toggle-repeat.toggle-on {
+  background: linear-gradient(180deg, var(--accent), var(--accent-2));
+  color: var(--on-accent);
+}
+/* LEDs + escala + slot */
+.channel-fader-row { gap: 3px; }
+.led-meter {
+  width: 8px;
+  gap: 1px;
+  padding: 1px;
+  background: #101215;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px #000;
+}
+.led { border-radius: 0; min-height: 1px; }
+.led-ok { background: rgba(46, 204, 80, 0.16); }
+.led-hot { background: rgba(245, 197, 24, 0.16); }
+.led-peak { background: rgba(229, 72, 77, 0.18); }
+.led-ok.led-on { background: #2ecc50; box-shadow: 0 0 4px rgba(46,204,80,0.8); }
+.led-hot.led-on { background: #f5c518; box-shadow: 0 0 4px rgba(245,197,24,0.8); }
+.led-peak.led-on { background: #e5484d; box-shadow: 0 0 6px rgba(229,72,77,0.95); }
+.fader-scale { width: 19px; }
+.fader-scale-mark {
+  right: 6px;
+  font-size: 8.5px;
+  color: #aeb6bf;
+  font-weight: 600;
+}
+.fader-scale-mark::after { width: 5px; background: #7d858f; }
+/* No banco curto, só 0/-12/-40 legíveis; telas altas mostram todas. */
+.channel-bank .fader-scale-mark:nth-child(2),
+.channel-bank .fader-scale-mark:nth-child(4),
+.channel-bank .fader-scale-mark:nth-child(6) { display: none; }
+.channel-bank .fader {
+  min-width: 44px;
+  border-radius: 3px;
+  background:
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 9px)
+      left calc(50% - 15px) top var(--cap-half) / 9px calc(100% - var(--cap-half) * 2) no-repeat,
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.4) 0 1px, transparent 1px 9px)
+      left calc(50% + 6px) top var(--cap-half) / 9px calc(100% - var(--cap-half) * 2) no-repeat,
+    linear-gradient(180deg, #1d1f24, #23262c);
+}
+.channel-bank .fader::before { width: 5px; top: 2px; bottom: 2px; }
+/* Cap prateado com ranhuras e linha central escura */
+.channel-bank .fader-thumb {
+  width: 34px;
+  height: 36px;
+  clip-path: none;
+  border-radius: 3px;
+  border: 1px solid #3c4148;
+  background:
+    linear-gradient(180deg, transparent 44%, rgba(20,22,26,0.9) 44% 56%, transparent 56%),
+    linear-gradient(90deg, rgba(255,255,255,0.55), rgba(255,255,255,0.05) 22%, rgba(0,0,0,0.18) 60%, rgba(0,0,0,0.5)),
+    linear-gradient(180deg, #f4f6f8 0%, #c7ccd1 18%, #8f979f 42%, #d7dbdf 58%, #7c848d 82%, #565e66 100%);
+  filter: drop-shadow(2px 3px 3px rgba(0,0,0,0.75));
+}
+.channel-bank .fader-thumb::before {
+  inset: 3px 3px;
+  background: repeating-linear-gradient(180deg, rgba(255,255,255,0.75) 0 1px, rgba(30,34,40,0.85) 1px 3px, transparent 3px 5px);
+  -webkit-mask-image: linear-gradient(180deg, #000 0 40%, transparent 40% 60%, #000 60% 100%);
+  mask-image: linear-gradient(180deg, #000 0 40%, transparent 40% 60%, #000 60% 100%);
+}
+.channel-bank .fader-thumb::after {
+  height: 2px;
+  background: #14171b;
+  box-shadow: 0 1px 0 rgba(255,255,255,0.65);
+}
+.channel-bank .fader:active .fader-thumb {
+  filter: brightness(1.12) drop-shadow(2px 3px 3px rgba(0,0,0,0.75));
+}
+/* MASTER: cap vermelho, como o da referência */
+.channel-bank .channel-master .fader-thumb {
+  width: 26px;
+  height: 30px;
+  border-color: #5c0d0d;
+  background:
+    linear-gradient(180deg, transparent 44%, rgba(60,5,5,0.9) 44% 56%, transparent 56%),
+    linear-gradient(90deg, rgba(255,255,255,0.45), rgba(255,255,255,0.04) 22%, rgba(0,0,0,0.25) 62%, rgba(0,0,0,0.55)),
+    linear-gradient(180deg, #ff8a7a 0%, #e5484d 30%, #b81f26 58%, #e5484d 78%, #7d1015 100%);
+}
+/* Nome embaixo: faixa escura, cor da faixa na borda inferior */
+.channel-bank .channel-name-below {
+  margin: 0 -4px;
+  min-height: 34px;
+  border-radius: 0;
+  background: linear-gradient(180deg, #26292f, #1c1e23);
+  border-top: 1px solid rgba(255,255,255,0.08);
+  border-bottom: 4px solid var(--track-color, var(--accent));
+  color: #f2f4f6;
+  padding: 2px 4px;
+}
+.channel-bank .channel-name-below .channel-number { color: #c8cfd6; }
+.channel-bank .channel-name-below .scribble-name {
+  color: #f2f4f6;
+  font-size: clamp(11px, calc(13px * var(--font-scale)), 15px);
+}
+.channel-bank .scribble-master {
+  background: linear-gradient(180deg, #26292f, #1c1e23);
+  border-bottom: 4px solid #e5484d;
+}
+.channel-bank .scribble-master-name { color: #ffd23e; }
+.channel-bank .channel-color-btn { color: #f2f4f6; }
+
+@media (min-width: 641px) {
+  .channel-bank { --channel-width: 114px; --master-width: 94px; }
+}
+@media (min-width: 1181px) {
+  .channel-bank { --channel-width: 124px; --master-width: 102px; }
+}
+/* iPad/desktop deitado: tira mais alta, escala completa */
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .channel-bank { --channel-width: 122px; --master-width: 100px; }
+  .channel-db-display { min-height: 28px; }
+  .channel-bank .pan { height: 26px; }
+  .channel-bank .pan-thumb { height: 21px; }
+  .channel-bank .master-spacer { height: 26px; }
+  .channel-bank .toggle-btn { min-height: 34px; }
+  .channel-bank .fader-thumb { width: 38px; height: 44px; }
+  .channel-bank .channel-master .fader-thumb { width: 30px; height: 38px; }
+  .channel-bank .channel-name-below { min-height: 40px; }
+  .channel-bank .fader-scale-mark:nth-child(2),
+  .channel-bank .fader-scale-mark:nth-child(4),
+  .channel-bank .fader-scale-mark:nth-child(6) { display: block; }
+}
+/* Celular deitado: tudo inteiro na altura curta */
+@media (orientation: landscape) and (max-height: 500px) {
+  .channel-bank { --channel-width: 104px; --master-width: 86px; }
+  .channel-strip { gap: 2px; padding: 3px 3px 0; }
+  .channel-db-display { min-height: 19px; font-size: clamp(10px, calc(11.5px * var(--font-scale)), 13px); }
+  .channel-bank .pan { height: 17px; }
+  .channel-bank .pan-thumb { height: 14px; width: 10px; }
+  .channel-bank .master-spacer { height: 17px; }
+  .channel-bank .toggle-btn { min-height: 22px; height: 22px; }
+  .channel-bank .fader-thumb { width: 30px; height: 30px; }
+  .channel-bank .channel-master .fader-thumb { width: 22px; height: 25px; }
+  .channel-bank .channel-name-below { min-height: 25px; height: 25px; margin: 0 -3px; }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .channel-bank { --channel-width: 100px; --master-width: 82px; }
+  .channel-bank .fader-thumb { width: 28px; height: 28px; }
+  .channel-bank .channel-master .fader-thumb { width: 20px; height: 24px; }
+}
+/* Indicador de clip no mostrador (ganho livre até +15 dB, sem limitador) */
+.clip-badge {
+  margin-left: 4px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: #e5484d;
+  color: #fff;
+  font-family: inherit;
+  font-size: 8.5px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-shadow: none;
+  box-shadow: 0 0 7px rgba(229, 72, 77, 0.9);
+}
+/* Escala com ganho: no banco curto só +15/0/-12/-40; telas altas, tudo. */
+.channel-bank .fader-scale-mark:nth-child(2),
+.channel-bank .fader-scale-mark:nth-child(3),
+.channel-bank .fader-scale-mark:nth-child(5),
+.channel-bank .fader-scale-mark:nth-child(7) { display: none; }
+.channel-bank .fader-scale-mark:nth-child(4),
+.channel-bank .fader-scale-mark:nth-child(6),
+.channel-bank .fader-scale-mark:nth-child(8) { display: block; }
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .channel-bank .fader-scale-mark:nth-child(n) { display: block; }
+}
+.channel-db-display { font-size: clamp(10.5px, calc(12px * var(--font-scale)), 13.5px); }
+.channel-db-master { font-size: clamp(10px, calc(11.5px * var(--font-scale)), 13px); }
+
+/* ---------- Zoom das pistas (tempo e faixas) ---------- */
+.mixer-songline-head { flex-wrap: wrap; row-gap: 4px; }
+.lane-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.lane-zoom-label {
+  font-size: calc(10.5px * var(--font-scale));
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.lane-zoom-btn {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 2px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: calc(16px * var(--font-scale));
+  font-weight: 900;
+  line-height: 1;
+}
+.lane-zoom-btn:disabled { opacity: 0.35; }
+.lane-zoom-reset { font-size: calc(11.5px * var(--font-scale)); }
+.lane-zoom-value {
+  min-width: 30px;
+  text-align: center;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  font-size: calc(12px * var(--font-scale));
+  color: var(--accent);
+}
+.mixer-track-lanes {
+  overflow-x: auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+.mixer-track-row {
+  width: max-content;
+  min-width: 100%;
+  flex: 1 0 var(--lane-row-h, 46px);
+  min-height: var(--lane-row-h, 46px);
+}
+.mixer-track-row-name {
+  position: sticky;
+  left: 0;
+  z-index: 5;
+  box-shadow: 4px 0 8px rgba(0, 0, 0, 0.35);
+}
+.mixer-track-lane { flex: none; }
+.mixer-lane-actions {
+  position: sticky;
+  right: 0;
+  z-index: 5;
+  background: var(--panel-2);
+  border-radius: 8px;
+  box-shadow: -4px 0 8px rgba(0, 0, 0, 0.35);
+  padding: 2px;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .lane-zoom-btn { min-width: 30px; min-height: 30px; }
+  .mixer-track-row { flex-basis: var(--lane-row-h, 34px); min-height: var(--lane-row-h, 34px); }
+}
+/* Zoom vertical pequeno: pistas baixas de verdade (mais faixas na tela) */
+.lanes-zoom-y-small .mixer-track-row {
+  flex: none;
+  height: var(--lane-row-h, 46px);
+  min-height: var(--lane-row-h, 46px);
+}
+/* Tablet: mais canais sem rolar, pistas e faders maiores */
+@media (min-width: 700px) and (max-width: 1365px) {
+  .channel-bank { --channel-width: 116px; --master-width: 96px; }
+  .lane-zoom-btn { min-width: 38px; min-height: 38px; }
+}
+/* Computador: mesa profissional em tela cheia, sem rolagem à toa */
+@media (min-width: 1366px) {
+  .channel-bank { --channel-width: 128px; --master-width: 104px; }
+  .channel-db-display { min-height: 28px; }
+  .channel-bank .pan { height: 26px; }
+  .channel-bank .pan-thumb { height: 21px; }
+  .channel-bank .master-spacer { height: 26px; }
+  .channel-bank .toggle-btn { min-height: 34px; }
+  .channel-bank .fader-thumb { width: 40px; height: 48px; }
+  .channel-bank .channel-master .fader-thumb { width: 32px; height: 40px; }
+  .channel-bank .channel-name-below { min-height: 40px; }
+  .channel-bank .fader-scale-mark:nth-child(n) { display: block; }
+  .lane-zoom-btn { min-width: 38px; min-height: 38px; }
+  .mixer-limit-bar { padding: 8px 12px; }
+}
+
+/* Avisos discretos: faixa fina de projeto pesado e toast no topo,
+   sem cobrir faders/canais nem empurrar as pistas. */
+.memory-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px 3px 10px;
+  border-radius: 999px;
+  font-size: calc(12px * var(--font-scale));
+}
+.memory-warning-chip {
+  flex: none;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 800;
+  padding: 4px 0;
+  cursor: pointer;
+}
+.memory-warning-detail { flex: 1; min-width: 0; }
+.memory-warning-close {
+  flex: none;
+  width: 30px;
+  min-height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--warning);
+  background: transparent;
+  color: inherit;
+  font-weight: 900;
+}
+.status-toast {
+  bottom: auto;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  padding: 8px 10px;
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.35;
+  max-height: 22dvh;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .status-toast { top: calc(50px + env(safe-area-inset-top, 0px)); }
+}
+
+/* Parte manual da música */
+.manual-section-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--panel-2);
+}
+.manual-section-fields {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr;
+  gap: 8px;
+}
+.manual-section-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: calc(12px * var(--font-scale));
+  font-weight: 700;
+  color: var(--muted);
+}
+.marker-manual-edit { display: inline-flex; gap: 4px; }
+.marker-time-input { width: 64px; padding: 6px; text-align: center; }
+@media (max-width: 640px) {
+  .manual-section-fields { grid-template-columns: 1fr 1fr; }
+  .manual-section-fields label:first-child { grid-column: 1 / -1; }
+}
+
+/* ---------- Temas Preto, Cinza e Branco ---------- */
+.app-shell[data-theme="preto"] {
+  --bg: #000000;
+  --panel: #141416;
+  --panel-2: #0b0b0d;
+  --input-bg: #050506;
+  --border: #333338;
+  --text: #f5f5f7;
+  --muted: #a7a7ad;
+  --accent: #e8e8ec;
+  --accent-2: #9a9aa2;
+  --on-accent: #0a0a0c;
+}
+.app-shell[data-theme="cinza"] {
+  --bg: #232629;
+  --panel: #34383d;
+  --panel-2: #2a2e33;
+  --input-bg: #1b1e21;
+  --border: #4c5258;
+  --text: #f2f4f6;
+  --muted: #b9bfc6;
+  --accent: #c3cad2;
+  --accent-2: #8d959e;
+  --on-accent: #171a1d;
+}
+.app-shell[data-theme="branco"] {
+  --bg: #f4f6f8;
+  --panel: #ffffff;
+  --panel-2: #e8edf1;
+  --input-bg: #dde4ea;
+  --border: #b9c4cf;
+  --text: #141a21;
+  --muted: #4d5a66;
+  --accent: #1f6fd6;
+  --accent-2: #155aab;
+  --on-accent: #ffffff;
+  color-scheme: light;
+}
+/* Branco: superfícies claras com texto escuro legível em tudo. */
+.app-shell[data-theme="branco"] .header-page-badge {
+  background: #141a21;
+  color: #ffffff;
+}
+.app-shell[data-theme="branco"] .mixer-track-lanes { background: #eef2f5; }
+.app-shell[data-theme="branco"] .mixer-track-row { background: rgba(20, 26, 33, 0.05); }
+.app-shell[data-theme="branco"] .mixer-lane-actions { background: #ffffff; }
+.app-shell[data-theme="branco"] .lane-zoom-btn { background: #ffffff; }
+.app-shell[data-theme="branco"] .status-success { background: #dff5ec; color: #0c4a38; border-color: #5cb894; }
+.app-shell[data-theme="branco"] .status-error { background: #fde3e3; color: #7a1414; border-color: #d98a8a; }
+.app-shell[data-theme="branco"] .status-info { background: #e1eefc; color: #123f6e; border-color: #7aa8d8; }
+.app-shell[data-theme="branco"] .memory-warning { background: rgba(240, 201, 76, 0.28); color: #4d3a00; }
+.app-shell[data-theme="branco"] .text-input,
+.app-shell[data-theme="branco"] select,
+.app-shell[data-theme="branco"] textarea {
+  background: #ffffff;
+  color: #141a21;
+}
+/* Canais estilo Ui24 continuam grafite nos três temas (mesa digital),
+   com mostrador/LEDs legíveis sobre o escuro. */
+.app-shell[data-theme="branco"] .channel-bank { border-color: #9fb0bf; }

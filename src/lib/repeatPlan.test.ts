@@ -359,11 +359,13 @@ describe("play sem precisar de repetição (regressão)", () => {
     expect(repeatPlanPlayDecision(false, [])).toEqual({
       usePlan: false,
       warning: null,
+      autoDisable: false,
     });
     // Mesmo com erro guardado, desligado não avisa nem bloqueia.
     expect(repeatPlanPlayDecision(false, ["qualquer erro"])).toEqual({
       usePlan: false,
       warning: null,
+      autoDisable: false,
     });
   });
 
@@ -371,6 +373,7 @@ describe("play sem precisar de repetição (regressão)", () => {
     expect(repeatPlanPlayDecision(true, [])).toEqual({
       usePlan: true,
       warning: null,
+      autoDisable: false,
     });
   });
 
@@ -379,9 +382,10 @@ describe("play sem precisar de repetição (regressão)", () => {
       "Bloco 1 (A/B manual): Informe o ponto A (início da repetição) em segundos.",
     ]);
     expect(decision.usePlan).toBe(false);
-    expect(decision.warning).toMatch(/Repetições não aplicadas/);
+    expect(decision.autoDisable).toBe(true);
+    expect(decision.warning).toMatch(/Repetições desativadas/);
     expect(decision.warning).toMatch(/Informe o ponto A/);
-    expect(decision.warning).toMatch(/desative o plano/);
+    expect(decision.warning).toMatch(/engrenagem da mesa/);
   });
 
   it("estado antigo persistido inválido não vira requisito de play", () => {

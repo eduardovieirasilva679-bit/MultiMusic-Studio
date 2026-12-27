@@ -18,6 +18,8 @@ export interface SectionMarker {
   id?: string;
   name: string;
   time: number;
+  /** Fim próprio da parte manual; ausente = até o próximo marcador. */
+  end?: number | null;
 }
 
 export interface SectionRegion {
@@ -77,7 +79,14 @@ export function sectionRegion(
   if (index < 0) return null;
   const marker = sorted[index];
   const next = sorted[index + 1];
-  const end = next ? next.time : duration;
+  // Parte manual tem fim próprio (ex.: refrão 1:30-2:00); sem fim,
+  // vale até o próximo marcador ou o fim da música.
+  const end =
+    marker.end && marker.end > marker.time
+      ? Math.min(marker.end, duration || marker.end)
+      : next
+        ? next.time
+        : duration;
   if (!(end > marker.time)) return null;
   return { name: marker.name, start: marker.time, end };
 }
@@ -475,8 +484,11 @@ export function validateRepeatBlocks(
 export interface RepeatPlayDecision {
   /** true só com plano ligado E válido; senão a música toca normal. */
   usePlan: boolean;
-  /** O que falta corrigir (primeiro erro), ou null sem aviso. */
+  /** Aviso curto, uma única vez, ou null sem aviso. */
   warning: string | null;
+  /** Plano ligado mas incompleto: desativar automaticamente para não
+   *  avisar a cada play (o estado salvo não pode virar nag). */
+  autoDisable: boolean;
 }
 
 /**
@@ -491,13 +503,14 @@ export function repeatPlanPlayDecision(
   enabled: boolean,
   errors: string[]
 ): RepeatPlayDecision {
-  if (!enabled) return { usePlan: false, warning: null };
-  if (errors.length === 0) return { usePlan: true, warning: null };
+  if (!enabled) return { usePlan: false, warning: null, autoDisable: false };
+  if (errors.length === 0) return { usePlan: true, warning: null, autoDisable: false };
   return {
     usePlan: false,
+    autoDisable: true,
     warning:
-      `Repetições não aplicadas: ${errors[0]} ` +
-      "Corrija no Plano de repetições, na aba Linha da música, ou desative o plano.",
+      `Repetições desativadas: plano incompleto (${errors[0]}) ` +
+      "Complete na página Linha da música (engrenagem da mesa) e ligue de novo quando quiser.",
   };
 }
 

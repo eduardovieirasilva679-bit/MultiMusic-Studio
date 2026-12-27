@@ -522,3 +522,35 @@ Limitações honestas: é uma estimativa — música que modula no meio,
 poucas notas, percussão sozinha ou relativa maior/menor muito
 empatada podem errar ou ficar sem tom. Selo: "Versão 2026.12.26 ·
 barra do play com tom detectado".
+
+## Faders estilo mesa digital, +15 dB, zoom, avisos e temas (2026-12-26)
+
+Selo: "Versão 2026.12.26 · faders estilo mesa digital". Banco de
+canais no estilo da referência Ui24 (desenho próprio, sem marca):
+tira grafite estreita, mostrador digital ciano de dB no topo, pan
+mini, MUTE/SOLO claros acendendo vermelho/amarelo, LEDs em coluna
+(verde/amarelo/vermelho) ao lado do slot, cap prateado com ranhuras,
+nome embaixo com a cor da faixa na borda, canal tocado com destaque
+laranja e MASTER fixo à esquerda com cap vermelho. Ganho até
+**+15 dB** por canal e no master, sem limitador (a pedido do
+usuário, mesmo clipando), com indicador **CLIP** no mostrador;
+duplo toque volta a 0 dB. Escala +15/+10/+5/0/-6/-12/-24/-40
+conforme a altura. Responsivo por tamanho: celular compacto,
+tablet com mais canais e faders maiores, computador como mesa
+profissional (canais de 128px, cap 40×48, Ctrl+roda = zoom).
+
+Zoom das pistas em dois eixos (botões Tempo/Faixas +/− e Normal):
+horizontal até 12× rolando para o lado e seguindo o playhead;
+vertical de pistas baixas (mais faixas) a grandes (1–2 faixas).
+Parte manual na página Linha da música (nome com sugestões,
+início/fim em mm:ss ou pela posição atual, validação e
+sobreposição avisada), servindo para voz guia e repetições e
+lembrada no aparelho; detectar de novo oferece manter as manuais.
+Plano de repetições incompleto salvo desativa sozinho uma vez, sem
+aviso a cada play; projeto pesado vira selo fino dispensável e
+lembrado; avisos no topo, sem cobrir canais. Faixa pesada
+(>160 MB decodificada) é guardada com metade da taxa de
+amostragem — metade da memória (8 faixas estéreo de 8 min:
+~1,47 GB → ~0,74 GB), com aviso honesto da perda de brilho acima
+de 12 kHz nessas faixas. Cores do sistema ganharam **Preto, Cinza
+e Branco** (Branco com texto escuro legível em tudo).

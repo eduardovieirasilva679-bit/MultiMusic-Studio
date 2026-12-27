@@ -1469,3 +1469,40 @@ esquerda mantido — tudo certo. Fotos `qa-shots/barra-limite-*.png`.
 tsc, 175/175 testes e build verdes (JS `main.1a2f47fe.js`, CSS
 `main.8d74e048.css`). Nada confirmado ainda no aparelho dele;
 precisão em músicas reais (modulação, relativa empatada) é estimativa.
+
+## Faders Ui24 + volume +15 dB + zoom + avisos + pesado + temas — 26/12/2026
+
+Selo: "Versão 2026.12.26 · faders estilo mesa digital".
+- Estilo Ui24 (desenho próprio): tira grafite, mostrador ciano de
+  dB, pan mini, MUTE/SOLO claros (vermelho/amarelo ativos), LEDs
+  24 segmentos, cap prateado 34×36 retrato / 30×30 paisagem /
+  38×44 iPad deitado / 40×48 computador, MASTER à esquerda cap
+  vermelho menor, canal tocado laranja. Fotos retrato/paisagem/
+  iPad/computador 1366×768 e 1920×1080 (`qa-shots/faders-ui24-*.png`,
+  comparação em `faders-ui24-comparacao.png`), 8 canais tocando,
+  medidores acesos, sem estouro.
+- Ganho +15 dB canal/master sem limitador, CLIP no mostrador,
+  duplo toque = 0 dB. Prova de exportação (`qa-shots/ganho15.mjs`):
+  pico 0,0707 a 0 dB -> 0,3976 a +15 dB, razão 5,625 = 15,0 dB.
+- Zoom das pistas (`qa-shots/zoom-pistas.mjs`, `lib/laneZoom`):
+  normal sem rolagem; 12× pista de 1776px rolável, pistas de
+  156px (1–2 visíveis); arrastar para o lado; cortar no zoom
+  1776->1716px; play segue playhead (scrollLeft 488); zoom
+  mínimo pistas de 25px; Normal restaura.
+- Avisos (`qa-shots/avisos-pesado.mjs`): estado do print (plano
+  A/B sem ponto A) — play toca, aviso curto no topo sem cobrir
+  canais, plano desativado e salvo, segundo play limpo. Projeto
+  pesado vira selo fino dispensável/lembrado por conjunto.
+- Arquivos pesados (`lib/downsample`): faixa >160 MB decodificada
+  guardada com metade da taxa; 8 estéreo de 8 min ~1,47->0,74 GB.
+  Prova: WAV estéreo de 8 min/48 kHz importado em ~1,6 s com
+  aviso honesto, play e BPM em tempo real funcionando. Limite:
+  ainda não é streaming — projeto gigante continua limitado pela
+  RAM; próximo passo seria Int16/streaming em janelas.
+- Parte manual (`qa-shots/parte-manual.mjs`, `lib/manualSection`):
+  Refrão 1:30–2:00 digitado, sobreposição recusada, Ponte pela
+  posição atual, detecção mantendo manuais, excluir, persistência
+  ao reimportar.
+- Temas Preto/Cinza/Branco (`qa-shots/temas-novos.mjs`): contraste
+  medido texto/badge/mostrador > 13:1 nos três, fotos de capa,
+  configurações, mixer e paisagem.

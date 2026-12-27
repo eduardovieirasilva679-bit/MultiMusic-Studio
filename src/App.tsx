@@ -78,11 +78,24 @@ import type { RealtimeSegment } from "./lib/realtimeStretch";
 import {
   dbToFaderPosition,
   faderToVolume,
-  formatDb,
+  formatDbDisplay,
+  MAX_VOLUME,
   formatPan,
   snapPan,
+  volumeToDb,
   volumeToFader,
 } from "./lib/fader";
+import {
+  clampZoomIndex,
+  followPlayheadScrollLeft,
+  laneRowHeight,
+  LANE_ZOOM_X_DEFAULT,
+  LANE_ZOOM_X_LEVELS,
+  LANE_ZOOM_Y_DEFAULT,
+  LANE_ZOOM_Y_LEVELS,
+} from "./lib/laneZoom";
+import { downsampleChannels, shouldDownsample } from "./lib/downsample";
+import { parseTimeInput, validateManualSection } from "./lib/manualSection";
 import type { TrackWindows } from "./lib/sectionDetection";
 import {
   MAX_REPEAT_BLOCKS,
@@ -184,7 +197,7 @@ function clipEndOf(track: Track): number {
   return clipSpan(clipOf(track)).end;
 }
 
-type Marker = { id: string; name: string; time: number };
+type Marker = { id: string; name: string; time: number; end?: number | null; manual?: boolean };
 
 type StatusKind = "success" | "error" | "info";
 type Status = { kind: StatusKind; text: string } | null;
@@ -332,7 +345,7 @@ function readRepeatPlan(): PersistedRepeatPlan {
   }
 }
 
-type ThemeId = "yamaha" | "ui24" | "x32" | "classico" | "roxo" | "vermelho" | "rosa" | "turquesa";
+type ThemeId = "yamaha" | "ui24" | "x32" | "classico" | "roxo" | "vermelho" | "rosa" | "turquesa" | "preto" | "cinza" | "branco";
 type FontSizeId = "pequena" | "normal" | "grande" | "muito-grande";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
 type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa" | "aovivo";
@@ -365,6 +378,9 @@ const THEMES: { id: ThemeId; label: string; swatch: string; swatch2: string }[] 
   { id: "vermelho", label: "Vermelho", swatch: "#ff5a5f", swatch2: "#c62828" },
   { id: "rosa", label: "Rosa", swatch: "#ff7eb6", swatch2: "#d6337a" },
   { id: "turquesa", label: "Turquesa", swatch: "#2dd4bf", swatch2: "#0e9594" },
+  { id: "preto", label: "Preto", swatch: "#26262a", swatch2: "#000000" },
+  { id: "cinza", label: "Cinza", swatch: "#9aa1a9", swatch2: "#5f666e" },
+  { id: "branco", label: "Branco", swatch: "#ffffff", swatch2: "#d7dce2" },
 ];
 
 function readTheme(): ThemeId {
@@ -524,13 +540,13 @@ function MenuIcon({ id }: { id: MenuIconId }) {
 /** Medidor vertical de LEDs do canal (nível real via AnalyserNode). */
 function LedMeter({ value, label }: { value: number; label: string }) {
   const amount = clamp(value, 0, 1);
-  const segments = 18;
+  const segments = 24;
   return (
     <div className="led-meter" role="img" aria-label={`${label}: ${Math.round(amount * 100)}%`}>
       {Array.from({ length: segments }).map((_, i) => {
         const level = i / segments;
         const lit = level < amount;
-        const zone = i >= segments - 2 ? "peak" : i >= segments - 5 ? "hot" : "ok";
+        const zone = i >= segments - 2 ? "peak" : i >= segments - 6 ? "hot" : "ok";
         return <span key={i} className={`led led-${zone}${lit ? " led-on" : ""}`} />;
       })}
     </div>
@@ -617,7 +633,7 @@ function VerticalFader({ value, onChange, label, variant = "channel" }: FaderPro
       style={{ "--cap-half": `${capHalf}px` } as CSSProperties}
     >
       <div className="fader-scale" aria-hidden="true">
-        {[0, -5, -10, -15, -20, -40].map((db) => (
+        {[15, 10, 5, 0, -6, -12, -24, -40].map((db) => (
           <span
             key={db}
             className="fader-scale-mark"
@@ -634,11 +650,11 @@ function VerticalFader({ value, onChange, label, variant = "channel" }: FaderPro
         tabIndex={0}
         aria-label={label}
         aria-orientation="vertical"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(value * 100)}
-        aria-valuetext={`${Math.round(value * 100)}%, ${formatDb(value)}`}
-        title="Arraste para ajustar. Duplo toque/clique volta a 0 dB."
+        aria-valuemin={-60}
+        aria-valuemax={15}
+        aria-valuenow={Math.round(Math.max(-60, volumeToDb(value)))}
+        aria-valuetext={formatDbDisplay(value)}
+        title="Arraste para ajustar (até +15 dB). Duplo toque/clique volta a 0 dB."
         onPointerDown={(e) => {
           dragging.current = true;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -672,7 +688,7 @@ function VerticalFader({ value, onChange, label, variant = "channel" }: FaderPro
             onChange(0);
           } else if (e.key === "End") {
             e.preventDefault();
-            onChange(1);
+            onChange(MAX_VOLUME);
           }
         }}
       >
@@ -1073,6 +1089,22 @@ export default function App() {
   const [keyDetecting, setKeyDetecting] = useState(false);
   const keyCacheRef = useRef<Map<string, KeyDetection | null>>(new Map());
   const [colorPickerTrackId, setColorPickerTrackId] = useState<string | null>(null);
+  // Canal tocado por último ganha destaque laranja, como o canal
+  // selecionado da mesa de referência.
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [heavyDetailOpen, setHeavyDetailOpen] = useState(false);
+  const [heavyDismissedKey, setHeavyDismissedKey] = useState<string>(() => {
+    try { return localStorage.getItem("multimusic-heavy-dismissed") ?? ""; } catch { return ""; }
+  });
+  // Zoom das pistas: horizontal (tempo) e vertical (altura das faixas).
+  const [laneZoomXIndex, setLaneZoomXIndex] = useState(LANE_ZOOM_X_DEFAULT);
+  const [laneZoomYIndex, setLaneZoomYIndex] = useState(LANE_ZOOM_Y_DEFAULT);
+  const laneZoomX = LANE_ZOOM_X_LEVELS[laneZoomXIndex];
+  const laneZoomY = LANE_ZOOM_Y_LEVELS[laneZoomYIndex];
+  const lanesRef = useRef<HTMLDivElement | null>(null);
+  const [laneBaseWidth, setLaneBaseWidth] = useState(320);
+  const laneManualScrollAt = useRef(0);
+  const laneProgrammaticScroll = useRef(false);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
   const [position, setPosition] = useState(0);
@@ -1089,7 +1121,18 @@ export default function App() {
   const [exporting, setExporting] = useState<string | null>(null);
   const [masterMeter, setMasterMeter] = useState(0);
   const [trackMeters, setTrackMeters] = useState<Record<string, number>>({});
+  // Indicador visual de clip (sem limitador: o ganho até +15 dB é
+  // livre, a pedido do usuário; o CLIP só avisa que estourou).
+  const [masterClip, setMasterClip] = useState(false);
+  const [trackClips, setTrackClips] = useState<Record<string, boolean>>({});
+  const clipHoldRef = useRef<Record<string, number>>({});
+  const reducedTracksRef = useRef(0);
+  const suppressRestartRef = useRef(false);
   const [markers, setMarkers] = useState<Marker[]>([]);
+  const [manualName, setManualName] = useState("Refrão");
+  const [manualStart, setManualStart] = useState("");
+  const [manualEnd, setManualEnd] = useState("");
+  const [detectChoiceOpen, setDetectChoiceOpen] = useState(false);
   // Voz guia das partes: começa desligada (sem surpresa sonora) e a
   // escolha fica salva no aparelho.
   const [voiceGuide, setVoiceGuide] = useState<VoiceGuideSettings>(() =>
@@ -2146,7 +2189,9 @@ export default function App() {
     });
     utterance.pitch = natural.utterancePitch;
     utterance.rate = natural.utteranceRate;
-    utterance.volume = settings.volume;
+    // A voz sintetizada do aparelho aceita no máximo 1; o ganho acima
+    // de 0 dB vale para a voz gravada e para as faixas.
+    utterance.volume = Math.min(1, settings.volume);
     // Cancela a fala anterior para nunca enfileirar anúncios atrasados.
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utterance);
@@ -2922,6 +2967,16 @@ export default function App() {
     return clamp(Math.sqrt(sum / meterBuffer.current.length) * 2.5, 0, 1);
   };
 
+  /** Pico absoluto do último bloco lido por rmsLevel (clip >= ~0 dBFS). */
+  const peakLevel = (): number => {
+    let peak = 0;
+    for (let i = 0; i < meterBuffer.current.length; i++) {
+      const a = Math.abs(meterBuffer.current[i]);
+      if (a > peak) peak = a;
+    }
+    return peak;
+  };
+
   // Atualização de posição/meters a ~10fps (não a 60fps).
   const tickRef = useRef<() => void>(() => undefined);
   tickRef.current = () => {
@@ -2982,11 +3037,18 @@ export default function App() {
       }
     }
     const meters: Record<string, number> = {};
+    const clips: Record<string, boolean> = {};
+    const now = performance.now();
     nodes.current.forEach((n, id) => {
       meters[id] = rmsLevel(n.analyser);
+      if (peakLevel() >= 0.999) clipHoldRef.current[id] = now + 1000;
+      clips[id] = (clipHoldRef.current[id] ?? 0) > now;
     });
     setTrackMeters(meters);
+    setTrackClips(clips);
     setMasterMeter(rmsLevel(masterAnalyserRef.current));
+    if (peakLevel() >= 0.999) clipHoldRef.current.master = now + 1000;
+    setMasterClip((clipHoldRef.current.master ?? 0) > now);
   };
 
   useEffect(() => {
@@ -3312,22 +3374,26 @@ export default function App() {
           if (code) throw workerError;
           decoded = await decodeWavOnMainThread(file);
         }
+        // Faixa pesada: metade da taxa, metade da memória (ver lib/downsample).
+        const reduce = shouldDownsample(decoded.frames, decoded.channels.length, decoded.sampleRate);
+        const stored = reduce
+          ? downsampleChannels(decoded.channels)
+          : { channels: decoded.channels, frames: decoded.frames };
+        const storedRate = reduce ? decoded.sampleRate / 2 : decoded.sampleRate;
+        if (reduce) reducedTracksRef.current += 1;
         const buffer = context.createBuffer(
-          decoded.channels.length,
-          decoded.frames,
-          decoded.sampleRate
+          stored.channels.length,
+          stored.frames,
+          storedRate
         );
-        decoded.channels.forEach((channel, ch) => {
+        stored.channels.forEach((channel, ch) => {
           buffer.copyToChannel(channel, ch);
         });
         entry = {
           buffer,
           duration: decoded.duration,
           peaks: decoded.peaks,
-          memoryBytes: decodedMemoryBytes(
-            decoded.frames,
-            decoded.channels.length
-          ),
+          memoryBytes: decodedMemoryBytes(stored.frames, stored.channels.length),
         };
       } catch (error) {
         const wavError = error as WavError;
@@ -3347,12 +3413,29 @@ export default function App() {
         { length: buffer.numberOfChannels },
         (_, ch) => buffer.getChannelData(ch)
       );
-      entry = {
-        buffer,
-        duration: buffer.duration,
-        peaks: computePeaks(channels),
-        memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
-      };
+      if (shouldDownsample(buffer.length, buffer.numberOfChannels, buffer.sampleRate)) {
+        const stored = downsampleChannels(channels);
+        const reduced = context.createBuffer(
+          stored.channels.length,
+          stored.frames,
+          buffer.sampleRate / 2
+        );
+        stored.channels.forEach((channel, ch) => reduced.copyToChannel(channel, ch));
+        reducedTracksRef.current += 1;
+        entry = {
+          buffer: reduced,
+          duration: buffer.duration,
+          peaks: computePeaks(channels),
+          memoryBytes: decodedMemoryBytes(stored.frames, stored.channels.length),
+        };
+      } else {
+        entry = {
+          buffer,
+          duration: buffer.duration,
+          peaks: computePeaks(channels),
+          memoryBytes: decodedMemoryBytes(buffer.length, buffer.numberOfChannels),
+        };
+      }
     }
     decodeCache.current.set(cacheKey, entry);
     // Teto ~512 MB no cache: descarta os mais antigos (os buffers em
@@ -3546,14 +3629,19 @@ export default function App() {
       const totalMemory =
         tracks.reduce((sum, t) => sum + t.memoryBytes, 0) +
         newTracks.reduce((sum, t) => sum + t.memoryBytes, 0);
+      const reducedNote =
+        reducedTracksRef.current > 0
+          ? ` ${reducedTracksRef.current} faixa(s) pesada(s) guardada(s) com metade da taxa para caber na memória (menos brilho acima de 12 kHz nelas).`
+          : "";
+      reducedTracksRef.current = 0;
       const memoryWarning =
         newTracks.length > 0 && totalMemory > MEMORY_WARN_BYTES
-          ? ` Atenção: as faixas usam cerca de ${formatMemory(totalMemory)} de memória; em celular/iPad isso pode travar. Se travar, remova faixas ou use arquivos mais curtos.`
+          ? ` Projeto pesado: cerca de ${formatMemory(totalMemory)} de memória.`
           : "";
       if (newTracks.length > 0 && report.length === 0 && !memoryWarning) {
-        showStatus("success", `${newTracks.length} faixa(s) importada(s) e pronta(s) para tocar.`);
+        showStatus("success", `${newTracks.length} faixa(s) importada(s) e pronta(s) para tocar.${reducedNote}`);
       } else if (newTracks.length > 0 && report.length === 0) {
-        showStatus("info", `${newTracks.length} faixa(s) importada(s).${memoryWarning}`);
+        showStatus("info", `${newTracks.length} faixa(s) importada(s).${reducedNote}${memoryWarning}`);
       } else if (newTracks.length > 0) {
         showStatus(
           "info",
@@ -4421,9 +4509,12 @@ export default function App() {
     }
     // Plano incompleto/inválido não trava o play: toca a música
     // normal e o aviso final diz o que falta corrigir.
-    const repeatWarning = repeatDecision.warning
-      ? `Tocando sem repetições. ${repeatDecision.warning}`
-      : null;
+    if (repeatDecision.autoDisable) {
+      // Desativar não pode reiniciar a reprodução nem sobrescrever o aviso.
+      suppressRestartRef.current = true;
+      setRepeatEnabled(false);
+    }
+    const repeatWarning = repeatDecision.warning;
 
     const longest = duration;
     let startAt = Math.max(0, startOverride ?? position);
@@ -4784,6 +4875,11 @@ export default function App() {
       pb.offsetSeconds = offsetSeconds;
       const context = audioContext.current;
       if (context) startClickScheduler(context, pb);
+      return;
+    }
+    if (suppressRestartRef.current) {
+      suppressRestartRef.current = false;
+      if (playback.current) playback.current.configKey = repeatKeyNow;
       return;
     }
     const timer = setTimeout(() => {
@@ -5507,22 +5603,64 @@ export default function App() {
     setMarkers((old) => old.map((m) => (m.id === id ? { ...m, ...changes } : m)));
   };
 
+  const createManualSection = () => {
+    const start = parseTimeInput(manualStart);
+    const end = parseTimeInput(manualEnd);
+    const error = validateManualSection(manualName, start, end, duration, markers);
+    if (error || start === null || end === null) {
+      showStatus("error", error ?? "Confira os tempos da parte.");
+      return;
+    }
+    const marker: Marker = {
+      id: newId(),
+      name: manualName.trim(),
+      time: start,
+      end,
+      manual: true,
+    };
+    setMarkers((old) => [...old, marker].sort((a, b) => a.time - b.time));
+    showStatus(
+      "success",
+      `Parte manual “${marker.name}” criada de ${formatTime(start)} até ${formatTime(end)}.`
+    );
+  };
+
+  // Partes manuais lembradas no aparelho pelo conjunto de faixas.
+  const manualSectionsKey = tracks.map((t) => t.sourceName).sort().join("|");
+  useEffect(() => {
+    if (!manualSectionsKey) return;
+    try {
+      const raw = localStorage.getItem("multimusic-manual-sections");
+      if (!raw) return;
+      const saved = JSON.parse(raw) as { key: string; markers: Marker[] };
+      if (saved.key !== manualSectionsKey || !Array.isArray(saved.markers)) return;
+      setMarkers((old) =>
+        old.some((m) => m.manual)
+          ? old
+          : [...old, ...saved.markers.filter((m) => m.manual)].sort((a, b) => a.time - b.time)
+      );
+    } catch { /* armazenamento indisponível */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manualSectionsKey]);
+  useEffect(() => {
+    if (!manualSectionsKey) return;
+    try {
+      localStorage.setItem(
+        "multimusic-manual-sections",
+        JSON.stringify({ key: manualSectionsKey, markers: markers.filter((m) => m.manual) })
+      );
+    } catch { /* armazenamento indisponível */ }
+  }, [markers, manualSectionsKey]);
+
   // Deteccao automatica de secoes: heuristica de energia/atividade sobre os
   // buffers ja decodificados. O resultado e sugestao editavel, nao certeza.
-  const detectSectionsAutomatically = async () => {
+  const detectSectionsAutomatically = async (mode: "keep-manual" | "replace-all" = "keep-manual") => {
     if (tracks.length === 0 || detectingSections) return;
     if (tracks.some((t) => t.loading)) {
       showStatus("info", "Aguarde as faixas terminarem de carregar para detectar as seções.");
       return;
     }
-    if (
-      markers.length > 0 &&
-      !window.confirm(
-        "Detectar seções automaticamente substitui os marcadores atuais pelas sugestões do app. Continuar?"
-      )
-    ) {
-      return;
-    }
+    setDetectChoiceOpen(false);
     setDetectingSections(true);
     showStatus("info", "Analisando as faixas para sugerir as seções da música...");
     try {
@@ -5567,12 +5705,15 @@ export default function App() {
         showStatus("error", "Não foi possível analisar as faixas para sugerir seções.");
         return;
       }
-      setMarkers(
-        sections.map((section) => ({
-          id: newId(),
-          name: section.name,
-          time: section.time,
-        }))
+      const detected = sections.map((section) => ({
+        id: newId(),
+        name: section.name,
+        time: section.time,
+      }));
+      setMarkers((old) =>
+        mode === "replace-all"
+          ? detected
+          : [...old.filter((m) => m.manual), ...detected].sort((a, b) => a.time - b.time)
       );
       showStatus(
         sections.length > 1 ? "success" : "info",
@@ -5706,6 +5847,38 @@ export default function App() {
   };
 
   const displayPosition = scrub ?? position;
+  useEffect(() => {
+    const el = lanesRef.current;
+    if (!el) return;
+    const measure = () => {
+      const name = el.querySelector(".mixer-track-row-name")?.getBoundingClientRect().width ?? 104;
+      const actions = el.querySelector(".mixer-lane-actions")?.getBoundingClientRect().width ?? 118;
+      setLaneBaseWidth(Math.max(110, el.clientWidth - name - actions - 34));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+  // Seguir o playhead no zoom horizontal, sem brigar com rolagem manual.
+  useEffect(() => {
+    const el = lanesRef.current;
+    if (!el || !playing || laneZoomX <= 1 || duration <= 0) return;
+    if (performance.now() - laneManualScrollAt.current < 4000) return;
+    const name = el.querySelector(".mixer-track-row-name")?.getBoundingClientRect().width ?? 104;
+    const next = followPlayheadScrollLeft(
+      displayPosition / duration,
+      el.scrollLeft,
+      el.clientWidth,
+      laneBaseWidth * laneZoomX,
+      name
+    );
+    if (next !== null) {
+      laneProgrammaticScroll.current = true;
+      el.scrollLeft = next;
+      requestAnimationFrame(() => { laneProgrammaticScroll.current = false; });
+    }
+  });
   const currentMusical = musicalPosition(
     displayPosition,
     originalBpm,
@@ -5730,6 +5903,12 @@ export default function App() {
   const totalMemory = needsTransform
     ? Math.round(originalMemory + originalMemory / playbackRate)
     : originalMemory;
+  // Identidade do conjunto de faixas para lembrar a dispensa do aviso
+  // de projeto pesado (mesmas faixas = não avisa de novo).
+  const heavyProjectKey = tracks
+    .map((t) => `${t.sourceName}:${t.memoryBytes}`)
+    .sort()
+    .join("|");
   const overallPeaks =
     tracks.length === 0 || duration <= 0
       ? Array.from({ length: 64 }, () => 0)
@@ -5954,7 +6133,7 @@ export default function App() {
 
   const masterStrip = (
       <article className="channel-strip channel-master" aria-label="Canal master">
-        <div className="channel-meta">L / R STEREO</div>
+        <div className="channel-db-display channel-db-master" aria-label={`Volume master ${formatDbDisplay(volumeMaster)}${masterClip ? ", clipando" : ""}`}>{formatDbDisplay(volumeMaster)}{masterClip && <span className="clip-badge">CLIP</span>}</div>
         <div className="master-spacer" aria-hidden="true" />
         <div className="channel-buttons">
           <button
@@ -5973,9 +6152,6 @@ export default function App() {
             label="Volume master"
             variant="master"
           />
-        </div>
-        <div className="channel-value">
-          {Math.round(volumeMaster * 100)}% · {formatDb(volumeMaster)}
         </div>
         <div className="scribble scribble-master channel-name-below">
           <span className="scribble-master-name">MASTER</span>
@@ -7224,7 +7400,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.26 · barra do play com tom detectado
+                Versão 2026.12.26 · faders estilo mesa digital
               </p>
             </div>
           </div>
@@ -7342,18 +7518,62 @@ export default function App() {
             </h1>
             {importingBox}
             {importReportBox}
-            {totalMemory > MEMORY_WARN_BYTES && (
-              <div className="memory-warning" role="alert">
-                Projeto pesado ({formatMemory(totalMemory)} estimados): em celular/iPad
-                pode travar. Remova faixas ou use arquivos mais curtos se travar.
-              </div>
-            )}
+            {totalMemory > MEMORY_WARN_BYTES &&
+              heavyDismissedKey !== heavyProjectKey && (
+                <div className="memory-warning" role="status">
+                  <button
+                    type="button"
+                    className="memory-warning-chip"
+                    aria-expanded={heavyDetailOpen}
+                    onClick={() => setHeavyDetailOpen((v) => !v)}
+                  >
+                    ⚠ Projeto pesado · {formatMemory(totalMemory)}
+                  </button>
+                  {heavyDetailOpen && (
+                    <span className="memory-warning-detail">
+                      Em celular/iPad pode travar. Remova faixas ou use arquivos mais curtos se travar.
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="memory-warning-close"
+                    aria-label="Dispensar aviso de projeto pesado para estas faixas"
+                    onClick={() => {
+                      setHeavyDismissedKey(heavyProjectKey);
+                      try { localStorage.setItem("multimusic-heavy-dismissed", heavyProjectKey); } catch { /* sem armazenamento */ }
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
             <section className="mixer-songline" aria-label="Linha da música">
               <div className="mixer-songline-head">
                 <strong>LINHA DA MÚSICA</strong>
                 <span className="mixer-songline-hint">
                   faixa 1 principal fixa · arraste as outras · bordas cortam
                 </span>
+                {tracks.length > 0 && (
+                  <span className="lane-zoom-controls" role="group" aria-label="Zoom das pistas">
+                    <span className="lane-zoom-label">Tempo</span>
+                    <button type="button" className="lane-zoom-btn" aria-label="Diminuir zoom do tempo" disabled={laneZoomXIndex === 0}
+                      onClick={() => setLaneZoomXIndex((i) => clampZoomIndex(i - 1, LANE_ZOOM_X_LEVELS))}>−</button>
+                    <span className="lane-zoom-value" aria-label={`Zoom do tempo ${laneZoomX} vezes`}>{laneZoomX}×</span>
+                    <button type="button" className="lane-zoom-btn" aria-label="Aumentar zoom do tempo" disabled={laneZoomXIndex === LANE_ZOOM_X_LEVELS.length - 1}
+                      onClick={() => setLaneZoomXIndex((i) => clampZoomIndex(i + 1, LANE_ZOOM_X_LEVELS))}>+</button>
+                    <span className="lane-zoom-label">Faixas</span>
+                    <button type="button" className="lane-zoom-btn" aria-label="Mostrar mais faixas (pistas menores)" disabled={laneZoomYIndex === 0}
+                      onClick={() => setLaneZoomYIndex((i) => clampZoomIndex(i - 1, LANE_ZOOM_Y_LEVELS))}>−</button>
+                    <button type="button" className="lane-zoom-btn" aria-label="Faixas maiores (menos faixas na tela)" disabled={laneZoomYIndex === LANE_ZOOM_Y_LEVELS.length - 1}
+                      onClick={() => setLaneZoomYIndex((i) => clampZoomIndex(i + 1, LANE_ZOOM_Y_LEVELS))}>+</button>
+                    {(laneZoomXIndex !== LANE_ZOOM_X_DEFAULT || laneZoomYIndex !== LANE_ZOOM_Y_DEFAULT) && (
+                      <button type="button" className="lane-zoom-btn lane-zoom-reset" aria-label="Voltar ao zoom normal, música inteira e todas as faixas"
+                        onClick={() => { setLaneZoomXIndex(LANE_ZOOM_X_DEFAULT); setLaneZoomYIndex(LANE_ZOOM_Y_DEFAULT); if (lanesRef.current) lanesRef.current.scrollLeft = 0; }}>
+                        Normal
+                      </button>
+                    )}
+                  </span>
+                )}
                 {editUndoStack.length > 0 && (
                   <button
                     type="button"
@@ -7400,6 +7620,7 @@ export default function App() {
                   aria-valuenow={Math.round(displayPosition)}
                   aria-valuetext={`${formatTime(displayPosition)} de ${formatTime(duration)}`}
                   onPointerDown={(e) => {
+                    if (laneZoomX > 1) return; // com zoom, a área rola para o lado
                     const rect = e.currentTarget.getBoundingClientRect();
                     const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
                     scrubRef.current = ratio * duration;
@@ -7432,14 +7653,30 @@ export default function App() {
                     }
                   }}
                 >
-                  <div className="mixer-track-lanes">
+                  <div
+                    className={`mixer-track-lanes${laneZoomYIndex < LANE_ZOOM_Y_DEFAULT ? " lanes-zoom-y-small" : ""}`}
+                    ref={lanesRef}
+                    style={{ "--lane-row-h": `${laneRowHeight(laneZoomY)}px` } as CSSProperties}
+                    onWheel={(e) => {
+                      // Computador: Ctrl + roda do mouse dá zoom no tempo.
+                      if (e.ctrlKey || e.metaKey) {
+                        e.preventDefault();
+                        setLaneZoomXIndex((i) =>
+                          clampZoomIndex(i + (e.deltaY < 0 ? 1 : -1), LANE_ZOOM_X_LEVELS)
+                        );
+                      }
+                    }}
+                    onScroll={() => {
+                      if (!laneProgrammaticScroll.current) laneManualScrollAt.current = performance.now();
+                    }}
+                  >
                     {tracks.map((track, index) => {
                       const clip = clipOf(track);
                       const span = clipSpan(clip);
                       const principal = index === 0;
                       const left = duration > 0 ? (span.start / duration) * 100 : 0;
                       const width = duration > 0 ? (span.length / duration) * 100 : 0;
-                      const bars = 72;
+                      const bars = Math.min(720, Math.round(72 * laneZoomX));
                       const progress =
                         duration > 0 ? clamp(displayPosition / duration, 0, 1) : 0;
                       const peakStart =
@@ -7472,6 +7709,7 @@ export default function App() {
                           </span>
                           <div
                             className="mixer-track-lane edit-lane"
+                            style={{ width: `${Math.round(laneBaseWidth * laneZoomX)}px` }}
                             aria-label={`Pista da faixa ${track.name}`}
                             onPointerDown={(e) => {
                               if ((e.target as HTMLElement).closest(".clip-block")) return;
@@ -7648,7 +7886,7 @@ export default function App() {
                         >
                           🔊 VOZ GUIA
                         </span>
-                        <div className="mixer-track-lane edit-lane" aria-label="Pista da voz guia">
+                        <div className="mixer-track-lane edit-lane" style={{ width: `${Math.round(laneBaseWidth * laneZoomX)}px` }} aria-label="Pista da voz guia">
                           <span className="mixer-track-row-guide" aria-hidden="true" />
                           <span
                             className="waveform-playhead"
@@ -7660,7 +7898,7 @@ export default function App() {
                       </div>
                     )}
                   </div>
-                  {markers.map((marker) => (
+                  {laneZoomX <= 1 && markers.map((marker) => (
                     <span
                       key={marker.id}
                       className="mixer-songline-marker-label"
@@ -7795,12 +8033,15 @@ export default function App() {
                   return (
                     <article
                       key={track.id}
-                      className={`channel-strip${track.loading ? " channel-loading" : ""}`}
+                      className={`channel-strip${track.loading ? " channel-loading" : ""}${selectedChannelId === track.id ? " channel-selected" : ""}`}
                       aria-busy={track.loading || undefined}
+                      onPointerDownCapture={() => setSelectedChannelId(track.id)}
+                      onFocusCapture={() => setSelectedChannelId(track.id)}
                       style={{ "--track-color": color } as CSSProperties}
                     >
-                      <div className="channel-meta">
-                        {track.loading ? "⏳ carregando…" : formatTime(track.duration)}
+                      <div className="channel-db-display" aria-label={`Volume da faixa ${track.name}: ${formatDbDisplay(track.volume)}`}>
+                        {track.loading ? "⏳" : formatDbDisplay(track.volume)}
+                        {trackClips[track.id] && <span className="clip-badge">CLIP</span>}
                       </div>
                       <PanControl
                         value={track.pan}
@@ -7836,16 +8077,8 @@ export default function App() {
                           label={`Volume da faixa ${track.name}`}
                         />
                       </div>
-                      <div className="channel-value">
-                        {track.loading
-                          ? "⏳ carregando…"
-                          : `${Math.round(track.volume * 100)}% · ${formatDb(track.volume)}`}
-                      </div>
                       <div
                         className="scribble channel-name-below"
-                        style={{
-                          background: `linear-gradient(180deg, ${color}, ${color}dd)`,
-                        }}
                       >
                         <span className="channel-number">{index + 1}</span>
                         <label className="sr-only" htmlFor={`track-name-${track.id}`}>
@@ -7890,7 +8123,7 @@ export default function App() {
                     aria-label="Canal da voz guia"
                     style={{ "--track-color": voiceGuide.color } as CSSProperties}
                   >
-                    <div className="channel-meta">voz do aparelho</div>
+                    <div className="channel-db-display" aria-label={`Volume da voz guia ${formatDbDisplay(voiceGuide.volume)}`}>{formatDbDisplay(voiceGuide.volume)}</div>
                     <div className="master-spacer" aria-hidden="true" />
                     <div className="channel-buttons">
                       <button
@@ -7932,15 +8165,8 @@ export default function App() {
                         label="Volume da voz guia"
                       />
                     </div>
-                    <div className="channel-value">
-                      {Math.round(voiceGuide.volume * 100)}% ·{" "}
-                      {formatDb(voiceGuide.volume)}
-                    </div>
                     <div
                       className="scribble channel-name-below"
-                      style={{
-                        background: `linear-gradient(180deg, ${voiceGuide.color}, ${voiceGuide.color}dd)`,
-                      }}
                     >
                       <span className="channel-number">🔊</span>
                       <span className="scribble-name scribble-static">
@@ -8218,7 +8444,11 @@ export default function App() {
               <button
                 className="btn btn-primary btn-block"
                 disabled={tracks.length === 0 || detectingSections}
-                onClick={() => void detectSectionsAutomatically()}
+                onClick={() =>
+                  markers.length > 0
+                    ? setDetectChoiceOpen((v) => !v)
+                    : void detectSectionsAutomatically()
+                }
                 aria-label="Detectar seções da música automaticamente"
               >
                 {detectingSections
@@ -8229,6 +8459,80 @@ export default function App() {
                 Sugere intro/verso/refrão/ponte/final pela energia das faixas. É uma
                 estimativa editável — confira os marcadores.
               </small>
+              {detectChoiceOpen && (
+                <div className="chip-row" role="group" aria-label="Detectar de novo: o que substituir">
+                  <button type="button" className="btn btn-primary btn-small"
+                    onClick={() => void detectSectionsAutomatically("keep-manual")}>
+                    Substituir só as automáticas (manter manuais)
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-small"
+                    onClick={() => void detectSectionsAutomatically("replace-all")}>
+                    Substituir tudo
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-small"
+                    onClick={() => setDetectChoiceOpen(false)}>
+                    Cancelar
+                  </button>
+                </div>
+              )}
+              <div className="manual-section-form">
+                <strong>Parte manual</strong>
+                <span className="muted">Ex.: Refrão de 1:30 até 2:00</span>
+                <div className="manual-section-fields">
+                  <label>
+                    Nome
+                    <input
+                      className="text-input"
+                      value={manualName}
+                      maxLength={40}
+                      list="manual-section-names"
+                      onChange={(e) => setManualName(e.target.value)}
+                      aria-label="Nome da parte manual"
+                    />
+                    <datalist id="manual-section-names">
+                      {["Intro", "Verso", "Pré-refrão", "Refrão", "Ponte", "Final"].map((n) => (
+                        <option key={n} value={n} />
+                      ))}
+                    </datalist>
+                  </label>
+                  <label>
+                    Início
+                    <input
+                      className="text-input"
+                      value={manualStart}
+                      placeholder="1:30"
+                      inputMode="decimal"
+                      onChange={(e) => setManualStart(e.target.value)}
+                      aria-label="Início da parte manual, minutos e segundos"
+                    />
+                  </label>
+                  <label>
+                    Fim
+                    <input
+                      className="text-input"
+                      value={manualEnd}
+                      placeholder="2:00"
+                      inputMode="decimal"
+                      onChange={(e) => setManualEnd(e.target.value)}
+                      aria-label="Fim da parte manual, minutos e segundos"
+                    />
+                  </label>
+                </div>
+                <div className="chip-row">
+                  <button type="button" className="btn btn-ghost btn-small" disabled={tracks.length === 0}
+                    onClick={() => setManualStart(formatTime(displayPosition))}>
+                    Início = posição atual ({formatTime(displayPosition)})
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-small" disabled={tracks.length === 0}
+                    onClick={() => setManualEnd(formatTime(displayPosition))}>
+                    Fim = posição atual
+                  </button>
+                  <button type="button" className="btn btn-primary btn-small" disabled={tracks.length === 0}
+                    onClick={createManualSection}>
+                    + CRIAR PARTE MANUAL
+                  </button>
+                </div>
+              </div>
               <div className="chip-row" aria-label="Criar marcador na posição atual">
                 {["INTRO", "VERSO", "PRÉ-REFRÃO", "REFRÃO", "PONTE", "FINAL"].map((name) => (
                   <button
@@ -8273,7 +8577,34 @@ export default function App() {
                         aria-label={`Tocar a partir do marcador ${marker.name} em ${formatTime(marker.time)}`}
                       >
                         ▶ {formatTime(marker.time)}
+                        {marker.end ? `–${formatTime(marker.end)}` : ""}
                       </button>
+                      {marker.manual && (
+                        <span className="marker-manual-edit">
+                          <input
+                            className="text-input marker-time-input"
+                            defaultValue={formatTime(marker.time)}
+                            aria-label={`Início da parte ${marker.name}`}
+                            onBlur={(e) => {
+                              const start = parseTimeInput(e.target.value);
+                              const error = validateManualSection(marker.name, start, marker.end ?? null, duration, markers, marker.id);
+                              if (error || start === null) { showStatus("error", error ?? "Tempo inválido."); e.target.value = formatTime(marker.time); return; }
+                              updateMarker(marker.id, { time: start });
+                            }}
+                          />
+                          <input
+                            className="text-input marker-time-input"
+                            defaultValue={marker.end ? formatTime(marker.end) : ""}
+                            aria-label={`Fim da parte ${marker.name}`}
+                            onBlur={(e) => {
+                              const end = parseTimeInput(e.target.value);
+                              const error = validateManualSection(marker.name, marker.time, end, duration, markers, marker.id);
+                              if (error || end === null) { showStatus("error", error ?? "Tempo inválido."); e.target.value = marker.end ? formatTime(marker.end) : ""; return; }
+                              updateMarker(marker.id, { end });
+                            }}
+                          />
+                        </span>
+                      )}
                       <button
                         className="btn btn-ghost btn-small"
                         onClick={() => {
@@ -10044,7 +10375,7 @@ export default function App() {
           · {beatsPerBar}/4{clickEnabled ? " · CLIQUE" : ""}
         </button>
         <div className="transport-master" aria-hidden="true">
-          MASTER {Math.round(volumeMaster * 100)}%
+          MASTER {formatDbDisplay(volumeMaster)}
         </div>
       </footer>
       )}
