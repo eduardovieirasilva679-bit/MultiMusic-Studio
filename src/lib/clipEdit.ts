@@ -1,30 +1,30 @@
 /**
- * Edição de faixas na linha da música: cada faixa é um bloco que pode ser
+ * Edição de faixas nas pistas: cada faixa é um bloco que pode ser
  * movimentado (offset), cortado nas bordas (trim, sem apagar o áudio),
  * esticado/encolhido no tempo (stretch, sem mudar o tom — como o
  * arrastar a borda no CapCut) e duplicado. Lógica pura: converte entre
- * o tempo da linha da música e o tempo dentro do arquivo da faixa.
+ * o tempo das pistas e o tempo dentro do arquivo da faixa.
  */
 
 export type ClipEdit = {
-  /** Onde o bloco começa na linha da música (segundos, >= 0). */
+  /** Onde o bloco começa nas pistas (segundos, >= 0). */
   offset: number;
   /** Corte no início do arquivo (segundos dentro do arquivo). */
   trimStart: number;
   /** Corte no fim do arquivo (segundos dentro do arquivo). */
   trimEnd: number;
   /**
-   * Fator de esticamento: a duração do bloco na linha da música é
+   * Fator de esticamento: a duração do bloco nas pistas é
    * (trimEnd - trimStart) × stretch. 1 = original; 2 = o dobro do
    * tempo (áudio esticado sem mudar o tom); 0,5 = metade.
    */
   stretch: number;
-  /** Fade-in em segundos da linha da música (0 = sem fade). */
+  /** Fade-in em segundos das pistas (0 = sem fade). */
   fadeIn: number;
-  /** Fade-out em segundos da linha da música (0 = sem fade). */
+  /** Fade-out em segundos das pistas (0 = sem fade). */
   fadeOut: number;
   /**
-   * Repetir o padrão do bloco até este instante da linha da música
+   * Repetir o padrão do bloco até este instante das pistas
    * (0 = desligado). É o caso do click curto numa música longa:
    * em vez de esticar além de 400% (o espaçamento ficaria errado),
    * o padrão original se repete até o final, mantendo o andamento.
@@ -97,7 +97,7 @@ export function clipBaseLength(edit: ClipEdit): number {
   return Math.max(0, edit.trimEnd - edit.trimStart) * clampStretch(edit.stretch);
 }
 
-/** Onde o bloco fica na linha da música (esticamento + repetição). */
+/** Onde o bloco fica nas pistas (esticamento + repetição). */
 export function clipSpan(edit: ClipEdit): ClipSpan {
   const base = clipBaseLength(edit);
   const repeatUntil = edit.repeatUntil ?? 0;
@@ -118,7 +118,7 @@ export function moveClip(edit: ClipEdit, deltaSeconds: number): ClipEdit {
 }
 
 /**
- * Cortar/expandir a borda esquerda: a borda anda na linha da música e o
+ * Cortar/expandir a borda esquerda: a borda anda nas pistas e o
  * corte dentro do arquivo acompanha (dividido pelo esticamento); a
  * borda direita fica fixa. Arrastar para a esquerda além do corte
  * expande de volta (o áudio não foi apagado).
@@ -130,14 +130,14 @@ export function trimClipStart(
 ): ClipEdit {
   const stretch = clampStretch(edit.stretch);
   const trimLength = edit.trimEnd - edit.trimStart;
-  // Delta na linha da música -> delta dentro do arquivo.
+  // Delta nas pistas -> delta dentro do arquivo.
   const maxFileDelta = trimLength - MIN_CLIP_SECONDS;
   const minFileDelta = -edit.trimStart; // não expande além do início
   const fileDelta = Math.min(
     Math.max(deltaSeconds / stretch, minFileDelta),
     maxFileDelta
   );
-  // Também não começa antes do zero da linha da música.
+  // Também não começa antes do zero das pistas.
   const boundedFile = Math.max(fileDelta, -edit.offset / stretch);
   return normalizeClipEdit(
     {
@@ -184,7 +184,7 @@ export function stretchClipEnd(
 
 /**
  * Esticar/encolher arrastando a borda esquerda: a borda direita fica
- * fixa na linha da música; o começo anda e o fator acompanha. Não
+ * fixa nas pistas; o começo anda e o fator acompanha. Não
  * começa antes do zero.
  */
 export function stretchClipStart(
@@ -207,7 +207,7 @@ export function stretchClipStart(
   );
 }
 
-/** Estica o bloco para durar targetLength segundos na linha da música. */
+/** Estica o bloco para durar targetLength segundos nas pistas. */
 export function stretchClipToLength(
   edit: ClipEdit,
   targetLength: number,
@@ -263,7 +263,7 @@ export type TimelineSegment = {
 };
 
 /**
- * Converte trechos da linha da música (com ou sem plano de repetições)
+ * Converte trechos das pistas (com ou sem plano de repetições)
  * para trechos dentro do arquivo da faixa, cortando o que cai fora do
  * bloco. O elapsed (quando toca) acompanha o corte. Com esticamento, o
  * trecho dentro do arquivo é mais curto/longo que o trecho na linha da
@@ -316,7 +316,7 @@ export function isClipEdited(edit: ClipEdit, duration: number): boolean {
 }
 
 /**
- * Ganho do fade numa posição da linha da música: 0 no começo do bloco
+ * Ganho do fade numa posição das pistas: 0 no começo do bloco
  * subindo até 1 no fim do fade-in; 1 até começar o fade-out, caindo a
  * 0 no fim do bloco. Fora do bloco, 0. Se os fades se sobrepõem
  * (bloco curto), vale o menor dos dois ganhos.

@@ -1,5 +1,6 @@
 import {
   RealtimeStretchEngine,
+  floatToInt16,
   realtimeWorkletSource,
 } from "./realtimeStretch";
 
@@ -264,7 +265,7 @@ describe("motor em tempo real — mudança ao vivo e trechos", () => {
     expect(rest.seconds).toBeLessThan(4.6);
   });
 
-  it("sem ajuste é cópia fiel (bypass)", () => {
+  it("sem ajuste é cópia fiel na resolução Int16 (bypass)", () => {
     const input = sine(330, 2);
     const engine = new RealtimeStretchEngine([input], SAMPLE_RATE);
     engine.start(wholeTrack(2), 1, 0);
@@ -273,7 +274,7 @@ describe("motor em tempo real — mudança ao vivo e trechos", () => {
     for (let i = 0; i < out.length; i++) {
       maxDiff = Math.max(maxDiff, Math.abs(out[i] - input[i]));
     }
-    expect(maxDiff).toBeLessThan(1e-6);
+    expect(maxDiff).toBeLessThanOrEqual(1 / 32768);
   });
 
   it("trechos repetem: salto de volta ao início da área", () => {
@@ -440,5 +441,27 @@ describe("motor em tempo real — faixa esticada (taxa dividida pelo fator)", ()
     const rendered = renderUntilEnded(tone, 12);
     expect(Math.abs(rendered.seconds - 4)).toBeLessThan(0.05);
     expect(Math.abs(spectralPeak(rendered.samples) - 220) / 220).toBeLessThan(0.04);
+  });
+  it("Int16: erro de quantização inaudível e metade da memória", () => {
+    const original = sine(440, 1, 0.9);
+    const quantized = floatToInt16(original);
+    expect(quantized.byteLength).toBe(original.byteLength / 2);
+    let maxError = 0;
+    let errorEnergy = 0;
+    let signalEnergy = 0;
+    for (let i = 0; i < original.length; i++) {
+      const error = Math.abs(original[i] - quantized[i] / 32768);
+      maxError = Math.max(maxError, error);
+      errorEnergy += error * error;
+      signalEnergy += original[i] * original[i];
+    }
+    // Máximo teórico 1/65536; SNR acima de 90 dB = inaudível.
+    expect(maxError).toBeLessThanOrEqual(1 / 32768);
+    expect(10 * Math.log10(signalEnergy / errorEnergy)).toBeGreaterThan(90);
+    // Motor aceita Int16 direto e o bypass devolve o tom fiel.
+    const engine = new RealtimeStretchEngine([quantized], SAMPLE_RATE);
+    engine.start(wholeTrack(1), 1, 0);
+    const rendered = renderUntilEnded(engine, 2);
+    expect(Math.abs(spectralPeak(rendered.samples) - 440) / 440).toBeLessThan(0.02);
   });
 });

@@ -9,7 +9,30 @@
 
 import type { KeyMode } from "./keyDetection";
 
+/** Tipos de pad (timbres sintetizados, desenho próprio). */
+export type PadType = "ambiente" | "igreja" | "cordas" | "brilho" | "escuro";
+
+export const PAD_TYPE_OPTIONS: { id: PadType; label: string; hint: string }[] = [
+  { id: "ambiente", label: "Ambiente suave", hint: "O atual, fundo macio" },
+  { id: "igreja", label: "Igreja / órgão", hint: "Harmônicos de órgão, firme" },
+  { id: "cordas", label: "Cordas", hint: "Cordas sintetizadas, abertas" },
+  { id: "brilho", label: "Brilho", hint: "Brilho agudo por cima" },
+  { id: "escuro", label: "Escuro", hint: "Grave e fechado, sem brilho" },
+];
+
+export function isPadType(value: unknown): value is PadType {
+  return PAD_TYPE_OPTIONS.some((o) => o.id === value);
+}
+
 export type PadSettings = {
+  /** Timbre do pad. */
+  padType: PadType;
+  /**
+   * Pad solto: true = tom livre escolhido pela pessoa, independente
+   * da música (música em Dm, pad em F). false = acompanha o tom da
+   * música (padrão), deslizando junto com o quadrado de tom.
+   */
+  freeKey: boolean;
   enabled: boolean;
   /** Ganho linear do canal (mesma escala dos faders). */
   volume: number;
@@ -21,6 +44,8 @@ export type PadSettings = {
 };
 
 export const DEFAULT_PAD: PadSettings = {
+  padType: "ambiente",
+  freeKey: false,
   enabled: false,
   volume: 0.5,
   pan: 0,
@@ -40,6 +65,11 @@ export function sanitizePadSettings(raw: unknown): PadSettings {
       ? Math.round(value.manualRoot)
       : null;
   return {
+    padType: isPadType(value.padType) ? value.padType : DEFAULT_PAD.padType,
+    // Versões antigas: tom manual escolhido vira tom livre (solto),
+    // preservando o tom que a pessoa já tinha escolhido.
+    freeKey:
+      typeof value.freeKey === "boolean" ? value.freeKey : root !== null,
     enabled: value.enabled === true,
     volume:
       typeof value.volume === "number" && Number.isFinite(value.volume)
@@ -75,16 +105,78 @@ export type PadVoice = {
   detuneCents: number;
 };
 
-/** Vozes do acorde: fundamental manda, resto é cor. */
-export function padVoices(mode: KeyMode): PadVoice[] {
-  return [
-    { semitones: 0, gain: 0.5, type: "sine", detuneCents: 0 },
-    { semitones: 0, gain: 0.16, type: "triangle", detuneCents: 5 },
-    { semitones: 7, gain: 0.22, type: "sine", detuneCents: -3 },
-    { semitones: 12, gain: 0.16, type: "sine", detuneCents: 3 },
-    { semitones: mode === "maior" ? 4 : 3, gain: 0.13, type: "sine", detuneCents: 0 },
-    { semitones: 19, gain: 0.06, type: "sine", detuneCents: -5 },
-  ];
+/** Vozes do acorde por tipo: fundamental manda, resto é o timbre. */
+export function padVoices(mode: KeyMode, padType: PadType = "ambiente"): PadVoice[] {
+  const third = mode === "maior" ? 4 : 3;
+  switch (padType) {
+    case "igreja":
+      // Órgão: harmônicos inteiros, firmes, sem desafinar.
+      return [
+        { semitones: 0, gain: 0.42, type: "sine", detuneCents: 0 },
+        { semitones: 12, gain: 0.3, type: "sine", detuneCents: 0 },
+        { semitones: 19, gain: 0.18, type: "sine", detuneCents: 0 },
+        { semitones: 24, gain: 0.12, type: "sine", detuneCents: 0 },
+        { semitones: 7, gain: 0.16, type: "triangle", detuneCents: 0 },
+        { semitones: third + 12, gain: 0.1, type: "sine", detuneCents: 0 },
+      ];
+    case "cordas":
+      // Cordas: serras desafinadas em pares, abertas pelo filtro.
+      return [
+        { semitones: 0, gain: 0.2, type: "sawtooth", detuneCents: -7 },
+        { semitones: 0, gain: 0.2, type: "sawtooth", detuneCents: 7 },
+        { semitones: 7, gain: 0.13, type: "sawtooth", detuneCents: -5 },
+        { semitones: 12, gain: 0.13, type: "sawtooth", detuneCents: 5 },
+        { semitones: third, gain: 0.09, type: "sawtooth", detuneCents: 0 },
+        { semitones: 0, gain: 0.3, type: "sine", detuneCents: 0 },
+      ];
+    case "brilho":
+      // Brilho/shimmer: fundamental macia + harmônicos agudos.
+      return [
+        { semitones: 0, gain: 0.4, type: "sine", detuneCents: 0 },
+        { semitones: 12, gain: 0.18, type: "sine", detuneCents: 4 },
+        { semitones: 19, gain: 0.14, type: "sine", detuneCents: -4 },
+        { semitones: 24, gain: 0.12, type: "sine", detuneCents: 6 },
+        { semitones: 31, gain: 0.07, type: "sine", detuneCents: -6 },
+        { semitones: third + 12, gain: 0.08, type: "sine", detuneCents: 0 },
+      ];
+    case "escuro":
+      // Escuro: sub e quinta graves, filtro bem fechado.
+      return [
+        { semitones: 0, gain: 0.55, type: "sine", detuneCents: 0 },
+        { semitones: -12, gain: 0.22, type: "sine", detuneCents: 0 },
+        { semitones: 7, gain: 0.16, type: "sine", detuneCents: -2 },
+        { semitones: third, gain: 0.08, type: "triangle", detuneCents: 0 },
+      ];
+    default:
+      return [
+        { semitones: 0, gain: 0.5, type: "sine", detuneCents: 0 },
+        { semitones: 0, gain: 0.16, type: "triangle", detuneCents: 5 },
+        { semitones: 7, gain: 0.22, type: "sine", detuneCents: -3 },
+        { semitones: 12, gain: 0.16, type: "sine", detuneCents: 3 },
+        { semitones: third, gain: 0.13, type: "sine", detuneCents: 0 },
+        { semitones: 19, gain: 0.06, type: "sine", detuneCents: -5 },
+      ];
+  }
+}
+
+/** Filtro de cada tipo: abertura e respiro (LFO) próprios. */
+export function padFilter(padType: PadType): {
+  frequency: number;
+  lfoRate: number;
+  lfoDepth: number;
+} {
+  switch (padType) {
+    case "igreja":
+      return { frequency: 1900, lfoRate: 0.03, lfoDepth: 60 };
+    case "cordas":
+      return { frequency: 1250, lfoRate: 0.05, lfoDepth: 320 };
+    case "brilho":
+      return { frequency: 4200, lfoRate: 0.09, lfoDepth: 700 };
+    case "escuro":
+      return { frequency: 340, lfoRate: 0.04, lfoDepth: 50 };
+    default:
+      return { frequency: 850, lfoRate: 0.07, lfoDepth: 170 };
+  }
 }
 
 export function padVoiceFrequency(rootPc: number, semitones: number): number {

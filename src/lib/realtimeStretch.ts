@@ -52,10 +52,27 @@ function clampSemitonesValue(semitones: number): number {
   return Math.min(12, Math.max(-12, Math.round(semitones)));
 }
 
+/**
+ * Converte amostras Float32 (-1..1) para Int16: metade da memória,
+ * erro de quantização máximo de 1/65536 (~-96 dB, inaudível e igual
+ * à resolução do WAV de 16 bits que o usuário importa).
+ */
+export function floatToInt16(data: Float32Array): Int16Array {
+  const out = new Int16Array(data.length);
+  for (let i = 0; i < data.length; i++) {
+    const v = Number.isFinite(data[i]) ? data[i] : 0;
+    out[i] = Math.max(-32768, Math.min(32767, Math.round(v * 32768)));
+  }
+  return out;
+}
+
 export class RealtimeStretchEngine {
-  private channels: Float32Array[];
-  private mono: Float32Array;
-  private monoEnergy: Float64Array;
+  // Amostras guardadas em Int16 (metade da memória do Float32);
+  // convertidas na leitura. O mono idem, e a energia prefixada em
+  // Float32 (antes Float64): a cópia do motor cai pela metade.
+  private channels: Int16Array[];
+  private mono: Int16Array;
+  private monoEnergy: Float32Array;
   private sampleRate: number;
   /** Amostras da faixa por amostra de saída (taxa da faixa / taxa do
    *  contexto). 1 quando as taxas são iguais; permite importar WAV na
@@ -80,11 +97,22 @@ export class RealtimeStretchEngine {
   ended = false;
 
   constructor(
-    channels: Float32Array[],
+    channels: (Float32Array | Int16Array)[],
     sampleRate: number,
     outputSampleRate?: number
   ) {
-    this.channels = channels.length ? channels : [new Float32Array(0)];
+    const toInt16 = (data: Float32Array | Int16Array): Int16Array => {
+      if (data instanceof Int16Array) return data;
+      const out = new Int16Array(data.length);
+      for (let i = 0; i < data.length; i++) {
+        const v = Number.isFinite(data[i]) ? data[i] : 0;
+        out[i] = Math.max(-32768, Math.min(32767, Math.round(v * 32768)));
+      }
+      return out;
+    };
+    this.channels = channels.length
+      ? channels.map(toInt16)
+      : [new Int16Array(0)];
     this.sampleRate = sampleRate > 0 ? sampleRate : 44100;
     const outRate =
       outputSampleRate && outputSampleRate > 0
@@ -92,19 +120,16 @@ export class RealtimeStretchEngine {
         : this.sampleRate;
     this.rateRatio = this.sampleRate / outRate;
     const length = this.channels[0].length;
-    this.mono = new Float32Array(length);
-    for (const ch of this.channels) {
-      for (let i = 0; i < length; i++) {
-        const v = ch[i];
-        this.mono[i] += Number.isFinite(v) ? v : 0;
-      }
-    }
-    if (this.channels.length > 1) {
-      for (let i = 0; i < length; i++) this.mono[i] /= this.channels.length;
-    }
-    this.monoEnergy = new Float64Array(length + 1);
+    this.mono = new Int16Array(length);
     for (let i = 0; i < length; i++) {
-      this.monoEnergy[i + 1] = this.monoEnergy[i] + this.mono[i] * this.mono[i];
+      let sum = 0;
+      for (const ch of this.channels) sum += ch[i] || 0;
+      this.mono[i] = Math.round(sum / this.channels.length);
+    }
+    this.monoEnergy = new Float32Array(length + 1);
+    for (let i = 0; i < length; i++) {
+      const v = this.mono[i] / 32768;
+      this.monoEnergy[i + 1] = this.monoEnergy[i] + v * v;
     }
     this.window = new Float32Array(2048);
     for (let i = 0; i < 2048; i++) {
@@ -210,7 +235,7 @@ export class RealtimeStretchEngine {
 
   /** Lê uma amostra respeitando os limites do trecho (salto/loop). */
   private readSample(
-    data: Float32Array,
+    data: Int16Array,
     pos: number,
     segStart: number,
     segEnd: number,
@@ -228,7 +253,8 @@ export class RealtimeStretchEngine {
     const frac = p - base;
     const last = data.length - 1;
     if (last < 0) return 0;
-    if (frac === 0) return data[base < 0 ? 0 : base > last ? last : base] || 0;
+    if (frac === 0)
+      return (data[base < 0 ? 0 : base > last ? last : base] || 0) / 32768;
     // Sinc janelado (Blackman, 32 coeficientes): a antiga interpolação
     // cúbica apagava os agudos ao reamostrar (16 kHz perdia ~37% de
     // 44,1k para 48k; faixa reduzida a 24k perdia quase tudo e gerava
@@ -241,7 +267,7 @@ export class RealtimeStretchEngine {
         (data[idx < 0 ? 0 : idx > last ? last : idx] || 0) *
         this.sincTable[phase + i + 15];
     }
-    return acc;
+    return acc / 32768;
   }
 
   /** Sintetiza o próximo quadro de 512 amostras na fila. */
@@ -339,8 +365,8 @@ export class RealtimeStretchEngine {
               }
               const base = Math.floor(pos);
               const frac = pos - base;
-              const a = this.mono[base] || 0;
-              const b = this.mono[base + 1] || 0;
+              const a = (this.mono[base] || 0) / 32768;
+              const b = (this.mono[base + 1] || 0) / 32768;
               dot += (a + (b - a) * frac) * ref[i];
             }
             // Energia do candidato pela soma prefixada do trecho
@@ -369,13 +395,13 @@ export class RealtimeStretchEngine {
     }
 
     const grainStart = nominal + offset;
-    const addGrain = (data: Float32Array, ola: Float32Array) => {
+    const addGrain = (data: Int16Array, ola: Float32Array) => {
       if (pitchFactor === 1 && !seg.infinite) {
         // Sem mudança de tom: cópia direta das amostras do grão.
         const from = Math.max(0, Math.ceil(segStart - grainStart));
         const to = Math.min(2048, Math.floor(segEnd - grainStart));
         for (let i = from; i < to; i++) {
-          ola[i] += (data[grainStart + i] || 0) * this.window[i];
+          ola[i] += ((data[grainStart + i] || 0) / 32768) * this.window[i];
         }
         return;
       }
@@ -489,7 +515,7 @@ class MultimusicRealtimeStretch extends AudioWorkletProcessor {
       try {
         if (data.type === "data") {
           const channels = (data.channels || []).map(
-            (b) => new Float32Array(b)
+            (b) => new Int16Array(b)
           );
           this.engine = new RealtimeStretchEngine(
             channels,

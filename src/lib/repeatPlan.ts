@@ -510,7 +510,7 @@ export function repeatPlanPlayDecision(
     autoDisable: true,
     warning:
       `Repetições desativadas: plano incompleto (${errors[0]}) ` +
-      "Complete na página Linha da música (engrenagem da mesa) e ligue de novo quando quiser.",
+      "Complete na página Edições do projeto (engrenagem da mesa) e ligue de novo quando quiser.",
   };
 }
 

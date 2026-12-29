@@ -32,7 +32,7 @@ export type VoiceKind = "feminina" | "masculina" | "minha";
 
 /**
  * Começa DESLIGADO: voz que fala sozinha sem a pessoa pedir é surpresa
- * sonora. O botão fica bem visível na aba Linha da música e, ao ligar,
+ * sonora. O botão fica bem visível na página Edições do projeto e, ao ligar,
  * fala um exemplo na hora para a pessoa confirmar que funciona.
  */
 export const DEFAULT_VOICE_GUIDE: VoiceGuideSettings = {

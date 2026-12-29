@@ -1,5 +1,5 @@
 /**
- * Zoom das pistas da linha da música: matemática pura da janela
+ * Zoom das pistas das pistas: matemática pura da janela
  * visível. Zoom horizontal (tempo) amplia a largura da pista e a área
  * rola para o lado; zoom vertical muda a altura das pistas (menos
  * zoom = mais faixas na tela, mais zoom = uma ou duas faixas grandes).
@@ -149,7 +149,7 @@ export function anchoredScrollTop(params: {
 }
 
 /**
- * Linha da música estilo CapCut, começando no canto esquerdo (escolha
+ * Edições do projeto estilo CapCut, começando no canto esquerdo (escolha
  * do usuário em 2026-12-27: sem metade da tela vazia no início).
  * A rolagem é limitada entre 0 e (largura da pista − tela), sem
  * respiro de meia tela: no início as faixas começam no canto e a

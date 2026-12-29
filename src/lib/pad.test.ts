@@ -1,4 +1,6 @@
 import {
+  PAD_TYPE_OPTIONS,
+  padFilter,
   padRootFrequency,
   padVoiceFrequency,
   padVoices,
@@ -34,5 +36,36 @@ describe("pad que acompanha o tom", () => {
     expect(pad.pan).toBe(-1);
     expect(pad.manualRoot).toBe(7);
     expect(sanitizePadSettings({ manualRoot: 42 }).manualRoot).toBeNull();
+  });
+
+  it("tipos de pad têm timbres diferentes e fundamental presente", () => {
+    const signatures = PAD_TYPE_OPTIONS.map((o) =>
+      padVoices("menor", o.id)
+        .map((v) => `${v.semitones}:${v.type}:${v.gain}`)
+        .join("|")
+    );
+    expect(new Set(signatures).size).toBe(PAD_TYPE_OPTIONS.length);
+    for (const option of PAD_TYPE_OPTIONS) {
+      const voices = padVoices("menor", option.id);
+      expect(voices.some((v) => v.semitones === 0)).toBe(true);
+      expect(padFilter(option.id).frequency).toBeGreaterThan(0);
+    }
+    // Escuro bem mais fechado que brilho.
+    expect(padFilter("escuro").frequency).toBeLessThan(
+      padFilter("brilho").frequency
+    );
+  });
+
+  it("pad solto: padrão acompanha; tom manual antigo vira livre", () => {
+    expect(sanitizePadSettings(null).freeKey).toBe(false);
+    expect(sanitizePadSettings(null).padType).toBe("ambiente");
+    expect(
+      sanitizePadSettings({ manualRoot: 5, manualMode: "maior" }).freeKey
+    ).toBe(true);
+    expect(
+      sanitizePadSettings({ freeKey: false, manualRoot: 5 }).freeKey
+    ).toBe(false);
+    expect(sanitizePadSettings({ padType: "cordas" }).padType).toBe("cordas");
+    expect(sanitizePadSettings({ padType: "lixo" }).padType).toBe("ambiente");
   });
 });

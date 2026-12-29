@@ -29,19 +29,52 @@ function normalizeName(name: string): string {
     .trim();
 }
 
+/** Tipos de parte com cor escolhível nas Configurações. */
+export type SectionKindId =
+  | "intro"
+  | "verso"
+  | "pre-refrao"
+  | "refrao"
+  | "ponte"
+  | "final";
+
+export const SECTION_KINDS: { id: SectionKindId; label: string; sigla: string }[] = [
+  { id: "intro", label: "Intro", sigla: "I" },
+  { id: "verso", label: "Verso", sigla: "V" },
+  { id: "pre-refrao", label: "Pré-refrão", sigla: "PR" },
+  { id: "refrao", label: "Refrão", sigla: "R" },
+  { id: "ponte", label: "Ponte", sigla: "P" },
+  { id: "final", label: "Final", sigla: "F" },
+];
+
+const KIND_MATCH: { id: SectionKindId; match: RegExp }[] = [
+  { id: "intro", match: /intro|introducao|abertura/ },
+  { id: "pre-refrao", match: /pre[-\s]?refrao|pre[-\s]?chorus/ },
+  { id: "refrao", match: /refrao|chorus/ },
+  { id: "verso", match: /verso|verse|estrofe/ },
+  { id: "ponte", match: /ponte|bridge/ },
+  { id: "final", match: /final|outro|fim|encerramento/ },
+];
+
+/** Tipo da parte pelo nome, ou null para nomes livres. */
+export function sectionKind(name: string): SectionKindId | null {
+  const normalized = normalizeName(name);
+  return KIND_MATCH.find((k) => k.match.test(normalized))?.id ?? null;
+}
+
 const KINDS: { match: RegExp; sigla: string; color: string }[] = [
   { match: /contagem|count/, sigla: "C", color: "#8b939c" },
-  { match: /intro|introducao|abertura/, sigla: "I", color: "#e5488c" },
-  { match: /pre[-\s]?refrao|pre[-\s]?chorus/, sigla: "PR", color: "#2f7fd0" },
-  { match: /refrao|chorus/, sigla: "R", color: "#17a398" },
-  { match: /verso|verse|estrofe/, sigla: "V", color: "#8b5cf6" },
-  { match: /ponte|bridge/, sigla: "P", color: "#e8871e" },
-  { match: /final|outro|fim|encerramento/, sigla: "F", color: "#5f8f3e" },
+  { match: /intro|introducao|abertura/, sigla: "I", color: "#7bc950" },
+  { match: /pre[-\s]?refrao|pre[-\s]?chorus/, sigla: "PR", color: "#f3722c" },
+  { match: /refrao|chorus/, sigla: "R", color: "#3fa7d6" },
+  { match: /verso|verse|estrofe/, sigla: "V", color: "#e8b93c" },
+  { match: /ponte|bridge/, sigla: "P", color: "#b388eb" },
+  { match: /final|outro|fim|encerramento/, sigla: "F", color: "#43aa8b" },
   { match: /solo|instrumental/, sigla: "S", color: "#c9a227" },
   { match: /interludio|interlude|transicao/, sigla: "IN", color: "#4f7fa8" },
 ];
 
-/** Cor e sigla de uma parte pelo nome (Intro -> I rosa, Refrão -> R verde-azul...). */
+/** Cor e sigla de uma parte pelo nome (exemplo do usuário: intro verde, verso amarelo, pré-refrão laranja, refrão azul, ponte roxa). */
 export function sectionVisual(name: string): SectionVisual {
   const normalized = normalizeName(name);
   for (const kind of KINDS) {
