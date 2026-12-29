@@ -147,6 +147,18 @@ import {
 } from "./lib/inputPanel";
 import type { InputPanelSettings } from "./lib/inputPanel";
 import {
+  MAX_RECORD_SECONDS,
+  PEAK_BUCKET_MS,
+  appendPeak,
+  blockPeak,
+  formatCountdown,
+  isClipping,
+  recordLimitReached,
+  recordNearLimit,
+  recordRemainingSeconds,
+  visiblePeaks,
+} from "./lib/recordingLine";
+import {
   deleteRecording,
   deleteTake,
   loadAllRecordings,
@@ -329,6 +341,8 @@ type Track = {
   fadeIn?: number;
   fadeOut?: number;
   repeatUntil?: number;
+  /** true = faixa gravada no programa (limite de 5 por projeto). */
+  recorded?: boolean;
 };
 
 /** Edição normalizada do bloco de uma faixa. */
@@ -820,6 +834,9 @@ interface TempoSettings {
 }
 
 const MAX_TRACKS = 18;
+const MAX_RECORDED_TRACKS = 5;
+const isRecordedTrack = (t: Track) =>
+  t.recorded === true || /^grava[çc][ãa]o\b/i.test(t.sourceName);
 // Aviso de projeto pesado só com risco real no aparelho. O uso normal
 // (música de ~7 min, várias faixas WAV estéreo decodificadas em
 // Float32 ≈ 160 MB por faixa) passa de 1 GB com facilidade e NÃO é
@@ -1719,6 +1736,115 @@ function OverallWaveform({
   );
 }
 
+/* Linha de gravação ao vivo: picos do som desenhados em tempo real
+   estilo CapCut (barrinhas rolando), linha do instante atual, nível
+   e CLIP. Desenha em canvas a partir de refs para não redesenhar a
+   mesa inteira a cada pico. */
+function RecordLine({
+  peaksRef,
+  levelRef,
+  clipRef,
+  seconds,
+  stateLabel,
+}: {
+  peaksRef: { current: number[] };
+  levelRef: { current: number };
+  clipRef: { current: boolean };
+  seconds: number;
+  stateLabel: string;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const levelBarRef = useRef<HTMLSpanElement | null>(null);
+  const clipBadgeRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    let raf = 0;
+    const draw = () => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const width = canvas.clientWidth;
+        const height = canvas.clientHeight;
+        if (width > 0 && height > 0) {
+          if (canvas.width !== Math.round(width * dpr)) {
+            canvas.width = Math.round(width * dpr);
+            canvas.height = Math.round(height * dpr);
+          }
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, width, height);
+            const accent =
+              getComputedStyle(canvas).getPropertyValue("--accent").trim() ||
+              "#2f7bff";
+            // Linha do meio
+            ctx.fillStyle = "rgba(255,255,255,0.18)";
+            ctx.fillRect(0, height / 2 - 0.5, width, 1);
+            const barW = 3;
+            const gap = 1.5;
+            const maxBars = Math.max(10, Math.floor(width / (barW + gap)));
+            const peaks = visiblePeaks(peaksRef.current, maxBars);
+            peaks.forEach((peak, i) => {
+              const x = i * (barW + gap);
+              const h = Math.max(2, Math.min(1, peak) * (height - 6));
+              ctx.fillStyle = isClipping(peak) ? "#ff3b30" : accent;
+              ctx.beginPath();
+              ctx.roundRect(x, (height - h) / 2, barW, h, 1.5);
+              ctx.fill();
+            });
+            // Linha do instante atual, logo depois do último pico
+            const headX = Math.min(width - 1, peaks.length * (barW + gap) + 1);
+            ctx.fillStyle = "#ff3b30";
+            ctx.fillRect(headX, 2, 2, height - 4);
+          }
+        }
+      }
+      if (levelBarRef.current) {
+        const level = Math.min(1, levelRef.current);
+        levelBarRef.current.style.width = `${Math.round(level * 100)}%`;
+        levelBarRef.current.style.background =
+          level >= 0.99 ? "#ff3b30" : level >= 0.8 ? "#ffb300" : "#37d67a";
+      }
+      if (clipBadgeRef.current) {
+        clipBadgeRef.current.style.opacity = clipRef.current ? "1" : "0.25";
+      }
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [peaksRef, levelRef, clipRef]);
+  const remaining = recordRemainingSeconds(seconds);
+  const near = recordNearLimit(seconds);
+  return (
+    <div
+      className={`record-line${near ? " record-line-near" : ""}`}
+      role="status"
+      aria-label={`${stateLabel}. Gravados ${formatTime(seconds)} de no máximo 7 minutos; restam ${formatCountdown(remaining)}.`}
+    >
+      <div className="record-line-head">
+        <span className="record-line-dot" aria-hidden="true" />
+        <strong>{stateLabel}</strong>
+        <span className="record-line-time">
+          {formatTime(seconds)} / {formatCountdown(MAX_RECORD_SECONDS)}
+        </span>
+        <span
+          className={`record-line-countdown${near ? " record-line-countdown-warn" : ""}`}
+        >
+          {near
+            ? `⚠ Último minuto: restam ${formatCountdown(remaining)}`
+            : `restam ${formatCountdown(remaining)}`}
+        </span>
+        <span className="record-line-level" aria-hidden="true">
+          <span ref={levelBarRef} className="record-line-level-fill" />
+        </span>
+        <span ref={clipBadgeRef} className="record-line-clip" aria-hidden="true">
+          CLIP
+        </span>
+      </div>
+      <canvas ref={canvasRef} className="record-line-canvas" aria-hidden="true" />
+    </div>
+  );
+}
+
 
 function newId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -2117,6 +2243,21 @@ export default function App() {
   const takeTimerRef = useRef<number | null>(null);
   const takeLevelRafRef = useRef<number | null>(null);
   const replaceTakeIdRef = useRef<string | null>(null);
+  /* Linha de gravação ao vivo: picos/nível/clip em refs (canvas
+     desenha sem redesenhar a mesa) e origem da gravação. */
+  const recordPeaksRef = useRef<number[]>([]);
+  const recordLevelRef = useRef(0);
+  const recordClipRef = useRef(false);
+  const recordBucketAtRef = useRef(0);
+  const recordBucketPeakRef = useRef(0);
+  const recordWarnedRef = useRef(false);
+  const recordLimitHitRef = useRef(false);
+  const deskRecordRef = useRef<{ startPosition: number; startedPlayback: boolean } | null>(null);
+  const [deskRecording, setDeskRecording] = useState(false);
+  const [deskRecordHear, setDeskRecordHear] = useState<boolean>(() => {
+    try { return localStorage.getItem("multimusic-desk-record-hear") !== "nao"; }
+    catch { return true; }
+  });
   // Complemento ouvido ao gravar (PAD/clique): monitoração separada,
   // nunca misturada no arquivo — só o microfone é gravado.
   const takeMonitorRef = useRef<StoredTake["monitor"]>(null);
@@ -3948,13 +4089,33 @@ export default function App() {
       }
       const buf = new Float32Array(1024);
       const tick = () => {
+        let peakNow = 0;
         const levels = analysers.map((analyser) => {
           analyser.getFloatTimeDomainData(buf);
           let sum = 0;
           for (const v of buf) sum += v * v;
+          peakNow = Math.max(peakNow, blockPeak(buf));
           return Math.min(1, Math.sqrt(sum / buf.length) * 3);
         });
         setTakeLevels(levels);
+        // Linha de gravação: pico de cada ~80 ms vira uma barrinha.
+        recordLevelRef.current = peakNow;
+        if (isClipping(peakNow)) recordClipRef.current = true;
+        if (takeRecorderRef.current?.state === "recording") {
+          recordBucketPeakRef.current = Math.max(
+            recordBucketPeakRef.current,
+            peakNow
+          );
+          const now = performance.now();
+          if (now - recordBucketAtRef.current >= PEAK_BUCKET_MS) {
+            recordBucketAtRef.current = now;
+            recordPeaksRef.current = appendPeak(
+              recordPeaksRef.current,
+              recordBucketPeakRef.current
+            );
+            recordBucketPeakRef.current = 0;
+          }
+        }
         takeLevelRafRef.current = requestAnimationFrame(tick);
       };
       tick();
@@ -4113,22 +4274,50 @@ export default function App() {
       return [item, ...old];
     });
     setTakeName("");
+    const limitNote = recordLimitHitRef.current
+      ? " Parou sozinha no limite de 7 minutos, salvando tudo o que gravou."
+      : "";
     showStatus(
       saved ? "success" : "info",
       saved
-        ? `“${name}” gravada limpa (${channelSelectionLabel(process.channel)}${process.compensationMs ? `, compensação de ${process.compensationMs} ms` : ""}, ${formatTime(duration)}), e guardada neste aparelho. PAD e clique ficam como complemento, fora do arquivo.`
-        : `“${name}” gravada nesta sessão; este aparelho não deixou guardar, baixe ou use no projeto agora.`
+        ? `“${name}” gravada limpa (${channelSelectionLabel(process.channel)}${process.compensationMs ? `, compensação de ${process.compensationMs} ms` : ""}, ${formatTime(duration)}), e guardada neste aparelho. PAD e clique ficam como complemento, fora do arquivo.${limitNote}`
+        : `“${name}” gravada nesta sessão; este aparelho não deixou guardar, baixe ou use no projeto agora.${limitNote}`
     );
+    // Gravou a partir da mesa: a faixa nova entra no projeto ao
+    // parar, alinhada à posição onde a gravação começou.
+    const desk = deskRecordRef.current;
+    if (desk) {
+      deskRecordRef.current = null;
+      setDeskRecording(false);
+      if (desk.startedPlayback) pauseAudio();
+      const item = { ...take, url: URL.createObjectURL(finalBlob), saved };
+      await addTakeToProject(item);
+      setTracks((old) =>
+        old.map((t) =>
+          t.name === name
+            ? {
+                ...t,
+                recorded: true,
+                offset: desk.startPosition > 0.05 ? desk.startPosition : t.offset,
+              }
+            : t
+        )
+      );
+      showStatus(
+        "success",
+        `“${name}” entrou no projeto como faixa nova${desk.startPosition > 0.05 ? ` a partir de ${formatTime(desk.startPosition)}` : ""}, gravada limpa.${limitNote}`
+      );
+    }
   };
 
-  const startTakeRecording = async (replaceId: string | null = null) => {
-    if (takeState !== "parado") return;
+  const startTakeRecording = async (replaceId: string | null = null, onBegin?: () => void): Promise<boolean> => {
+    if (takeState !== "parado") return false;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       showStatus(
         "error",
         "Este aparelho/navegador não permite gravar áudio aqui. Tente o Chrome/Android ou Safari/iPhone atualizado, ou importe um arquivo em Novo projeto."
       );
-      return;
+      return false;
     }
     // PAD/clique são monitoração: tocam no fone/alto-falante, mas o
     // gravador recebe SÓ o stream do microfone. Com monitoração
@@ -4153,7 +4342,7 @@ export default function App() {
         "error",
         "Microfone não liberado. Permita o microfone (interno, fone ou interface USB) e tente de novo."
       );
-      return;
+      return false;
     }
     void refreshInputDevices();
     replaceTakeIdRef.current = replaceId;
@@ -4211,14 +4400,34 @@ export default function App() {
       takeAccumulatedRef.current = 0;
       takeStartedAtRef.current = performance.now();
       setTakeSeconds(0);
+      recordPeaksRef.current = [];
+      recordLevelRef.current = 0;
+      recordClipRef.current = false;
+      recordBucketPeakRef.current = 0;
+      recordBucketAtRef.current = performance.now();
+      recordWarnedRef.current = false;
+      recordLimitHitRef.current = false;
       recorder.start(250);
       setTakeState("gravando");
       takeTimerRef.current = window.setInterval(() => {
         if (!takeStartedAtRef.current) return;
-        setTakeSeconds(
+        const elapsed =
           takeAccumulatedRef.current +
-            (performance.now() - takeStartedAtRef.current) / 1000
-        );
+          (performance.now() - takeStartedAtRef.current) / 1000;
+        setTakeSeconds(Math.min(elapsed, MAX_RECORD_SECONDS));
+        // Aviso no último minuto, uma vez.
+        if (recordNearLimit(elapsed) && !recordWarnedRef.current) {
+          recordWarnedRef.current = true;
+          showStatus(
+            "info",
+            "Último minuto de gravação: o limite é 7 minutos e ela para sozinha salvando o que gravou."
+          );
+        }
+        // Limite de 7 minutos: para sozinho e salva o que gravou.
+        if (recordLimitReached(elapsed)) {
+          recordLimitHitRef.current = true;
+          stopTakeRecording();
+        }
       }, 200);
       showStatus(
         "info",
@@ -4227,14 +4436,29 @@ export default function App() {
           : "Gravando… toque em PAUSAR ou PARAR quando terminar."
       );
     };
-    if (inputPanel.countIn) {
+    const countBeats = inputPanel.countInBeats;
+    if (countBeats > 0) {
       setTakeState("contagem");
-      const beatMs = 60000 / Math.max(30, originalBpm);
+      // Sincronizada com o clique/BPM valendo e o compasso: cada
+      // número falado cai num tempo; a gravação só começa depois,
+      // no tempo certo, e a contagem não entra no arquivo limpo
+      // (o gravador ainda nem ligou).
+      const beatMs = 60000 / Math.max(30, currentEffectiveBpm);
       const ctx = getAudioContext();
       void ctx.resume().catch(() => undefined);
-      for (let beat = 1; beat <= beatsPerBar; beat++) {
+      const countWords = ["um", "dois", "três", "quatro", "cinco"];
+      for (let beat = 1; beat <= countBeats; beat++) {
         window.setTimeout(() => {
           setTakeCountBeat(beat);
+          speakGuide(countWords[beat - 1], true, {
+            announcement: {
+              id: `contagem-${beat}`,
+              text: String(beat),
+              time: 0,
+              markerId: null,
+              deleted: false,
+            },
+          });
           try {
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
@@ -4255,11 +4479,14 @@ export default function App() {
       }
       window.setTimeout(() => {
         setTakeCountBeat(0);
+        onBegin?.();
         begin();
-      }, beatsPerBar * beatMs);
+      }, countBeats * beatMs);
     } else {
+      onBegin?.();
       begin();
     }
+    return true;
   };
 
   const pauseTakeRecording = () => {
@@ -4282,6 +4509,50 @@ export default function App() {
   const stopTakeRecording = () => {
     const recorder = takeRecorderRef.current;
     if (recorder && recorder.state !== "inactive") recorder.stop();
+  };
+
+  /* Gravar sem sair da mesa: ouve as faixas tocando (e PAD/clique
+     se ligados), arquivo limpo só do microfone/placa, e ao parar a
+     faixa nova entra no projeto alinhada à posição de início. */
+  const startDeskRecording = async () => {
+    if (takeState !== "parado") return;
+    if (tracks.length >= MAX_TRACKS) {
+      showStatus(
+        "error",
+        `Limite de ${MAX_TRACKS} faixas atingido. Remova uma faixa para gravar outra.`
+      );
+      return;
+    }
+    const recordedCount = tracks.filter(isRecordedTrack).length;
+    if (recordedCount >= MAX_RECORDED_TRACKS) {
+      showStatus(
+        "error",
+        `Você já tem ${MAX_RECORDED_TRACKS} faixas gravadas neste projeto (gravações ${recordedCount} de ${MAX_RECORDED_TRACKS}). Apague uma gravação para gravar outra — nada foi apagado.`
+      );
+      return;
+    }
+    if (!deskRecordHear && playingRef.current) pauseAudio();
+    const startPosition = displayPositionRef.current;
+    const startedPlayback =
+      deskRecordHear && tracks.length > 0 && !playingRef.current;
+    deskRecordRef.current = {
+      startPosition: startedPlayback && startPosition >= duration ? 0 : startPosition,
+      startedPlayback,
+    };
+    setDeskRecording(true);
+    const started = await startTakeRecording(null, () => {
+      // As faixas só entram junto com a gravação, depois da
+      // contagem falada, para cair alinhadas.
+      if (startedPlayback) {
+        void playAudio(startPosition >= duration ? 0 : undefined);
+      }
+    });
+    // Não conseguiu abrir o microfone: desfaz o estado da mesa.
+    if (!started) {
+      deskRecordRef.current = null;
+      setDeskRecording(false);
+      if (startedPlayback) pauseAudio();
+    }
   };
 
   const renameTake = (take: TakeItem, name: string) => {
@@ -4336,6 +4607,15 @@ export default function App() {
   };
 
   const addTakeToProject = async (take: TakeItem) => {
+    const recordedCount =
+      tracksRefEarly.current.filter(isRecordedTrack).length;
+    if (recordedCount >= MAX_RECORDED_TRACKS && !deskRecordRef.current) {
+      showStatus(
+        "error",
+        `Você já tem ${MAX_RECORDED_TRACKS} faixas gravadas neste projeto (gravações ${recordedCount} de ${MAX_RECORDED_TRACKS}). Apague uma gravação da mesa para colocar outra — a gravação continua guardada em Criar faixa.`
+      );
+      return;
+    }
     const ext = take.mimeType.includes("wav")
       ? "wav"
       : take.mimeType.includes("mp4")
@@ -4349,6 +4629,13 @@ export default function App() {
     setActiveTab("mixer");
     setScreen("mesa");
     await importFiles([file]);
+    setTracks((old) =>
+      old.map((t) =>
+        t.name === (take.name.trim() || "Gravação")
+          ? { ...t, recorded: true }
+          : t
+      )
+    );
     // Complemento: PAD e clique voltam como canais próprios do
     // projeto (não misturados na faixa gravada), no tom/BPM da
     // gravação e alinhados desde o início.
@@ -5432,6 +5719,17 @@ export default function App() {
   };
 
   const duplicateTrack = (track: Track) => {
+    if (
+      isRecordedTrack(track) &&
+      tracksRefEarly.current.filter(isRecordedTrack).length >=
+        MAX_RECORDED_TRACKS
+    ) {
+      showStatus(
+        "error",
+        `Você já tem ${MAX_RECORDED_TRACKS} faixas gravadas neste projeto (gravações ${MAX_RECORDED_TRACKS} de ${MAX_RECORDED_TRACKS}). Apague uma gravação para duplicar outra — nada foi apagado.`
+      );
+      return;
+    }
     if (tracksRefEarly.current.length >= MAX_TRACKS) {
       showStatus(
         "error",
@@ -11433,17 +11731,30 @@ export default function App() {
                 placeholder="Ex.: Voz principal, Violão, Teclado…"
                 onChange={(e) => setTakeName(e.target.value)}
               />
-              <label className="check-label" htmlFor="take-count-in">
-                <input
-                  id="take-count-in"
-                  type="checkbox"
-                  checked={inputPanel.countIn}
-                  onChange={(e) =>
-                    setInputPanel((old) => ({ ...old, countIn: e.target.checked }))
-                  }
-                />
-                Contagem de um compasso antes ({beatsPerBar}/4 em {originalBpm} BPM)
-              </label>
+              <label htmlFor="take-count-in">Contagem falada antes de gravar</label>
+              <select
+                id="take-count-in"
+                className="text-input"
+                value={inputPanel.countInBeats}
+                onChange={(e) =>
+                  setInputPanel((old) => ({
+                    ...old,
+                    countInBeats: Number(e.target.value) as 0 | 3 | 4 | 5,
+                  }))
+                }
+                aria-label="Quantos tempos de contagem falada antes de gravar"
+              >
+                <option value={0}>Desligada</option>
+                <option value={3}>1, 2, 3</option>
+                <option value={4}>1, 2, 3, 4</option>
+                <option value={5}>1, 2, 3, 4, 5</option>
+              </select>
+              <small className="muted">
+                A voz conta no andamento valendo ({formatBpm(currentEffectiveBpm)} BPM,
+                compasso {beatsPerBar}/4) e a gravação só começa depois, no
+                tempo certo — a contagem não entra no arquivo limpo. Usa a
+                voz escolhida na voz guia (feminina, masculina ou a sua).
+              </small>
               <label className="check-label" htmlFor="take-clean-audio">
                 <input
                   id="take-clean-audio"
@@ -11460,14 +11771,29 @@ export default function App() {
               </label>
               <p className="record-status" aria-live="polite">
                 {takeState === "contagem" &&
-                  `Contagem… ${takeCountBeat || 1} de ${beatsPerBar}`}
+                  `Contagem… ${takeCountBeat || 1} de ${inputPanel.countInBeats}`}
                 {takeState === "gravando" &&
-                  `● Gravando ${formatTime(takeSeconds)}`}
+                  `● Gravando ${formatTime(takeSeconds)} · restam ${formatCountdown(recordRemainingSeconds(takeSeconds))} de 7:00${recordNearLimit(takeSeconds) ? " · ⚠ último minuto, para sozinha salvando" : ""}`}
                 {takeState === "pausado" &&
-                  `Pausado em ${formatTime(takeSeconds)}`}
+                  `Pausado em ${formatTime(takeSeconds)} · restam ${formatCountdown(recordRemainingSeconds(takeSeconds))}`}
                 {takeState === "parado" &&
-                  "Pronto para gravar. Teste a entrada para ver o nível de cada canal ao vivo."}
+                  "Pronto para gravar (máximo 7 minutos por gravação). Teste a entrada para ver o nível de cada canal ao vivo."}
               </p>
+              {takeState !== "parado" && (
+                <RecordLine
+                  peaksRef={recordPeaksRef}
+                  levelRef={recordLevelRef}
+                  clipRef={recordClipRef}
+                  seconds={takeSeconds}
+                  stateLabel={
+                    takeState === "contagem"
+                      ? `Contagem ${takeCountBeat || 1} de ${inputPanel.countInBeats}`
+                      : takeState === "pausado"
+                        ? "Gravação pausada"
+                        : "Gravando"
+                  }
+                />
+              )}
               <div className="record-actions">
                 {takeState === "parado" ? (
                   <button
@@ -11914,7 +12240,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · página EQ na engrenagem
+                Versão 2026.12.29 · linha de gravação e contagem falada
               </p>
             </div>
           </div>
@@ -12466,12 +12792,98 @@ export default function App() {
                 >
                   Acordes
                 </button>
+                {takeState === "parado" ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-small desk-record-btn"
+                      aria-label={`Gravar uma faixa nova sem sair da mesa. Gravações ${tracks.filter(isRecordedTrack).length} de ${MAX_RECORDED_TRACKS}, limite de 7 minutos por gravação`}
+                      title="Gravar faixa nova (máximo 7 minutos)"
+                      onClick={() => void startDeskRecording()}
+                    >
+                      ● Gravar
+                    </button>
+                    <span className="desk-record-count" aria-hidden="true">
+                      gravações {tracks.filter(isRecordedTrack).length} de{" "}
+                      {MAX_RECORDED_TRACKS}
+                    </span>
+                    <button
+                      type="button"
+                      className={`btn btn-ghost btn-small desk-record-hear${deskRecordHear ? " pad-key-on" : ""}`}
+                      aria-pressed={deskRecordHear}
+                      aria-label={
+                        deskRecordHear
+                          ? "Gravando ouvindo as faixas existentes. Toque para gravar individual, sem ouvir as faixas"
+                          : "Gravando individual, sem ouvir as faixas (só clique/PAD se ligados). Toque para ouvir as faixas ao gravar"
+                      }
+                      title={
+                        deskRecordHear
+                          ? "Ouvindo as faixas ao gravar"
+                          : "Individual: sem ouvir as faixas"
+                      }
+                      onClick={() => {
+                        const next = !deskRecordHear;
+                        setDeskRecordHear(next);
+                        try {
+                          localStorage.setItem(
+                            "multimusic-desk-record-hear",
+                            next ? "sim" : "nao"
+                          );
+                        } catch { /* sem armazenamento */ }
+                      }}
+                    >
+                      {deskRecordHear ? "🎧 Ouvindo faixas" : "🎧 Individual"}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-small desk-record-btn"
+                      onClick={pauseTakeRecording}
+                      disabled={takeState === "contagem"}
+                      aria-label={
+                        takeState === "pausado"
+                          ? "Continuar a gravação"
+                          : "Pausar a gravação"
+                      }
+                    >
+                      {takeState === "pausado" ? "▶ Continuar" : "⏸ Pausar"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-small desk-record-btn"
+                      onClick={stopTakeRecording}
+                      disabled={takeState === "contagem"}
+                      aria-label="Parar a gravação e colocar a faixa nova no projeto"
+                    >
+                      ■ Parar
+                    </button>
+                  </>
+                )}
                 <span className="mixer-songline-time" aria-hidden="true">
                   {formatTime(displayPosition)} / {formatTime(duration)}
                   {repeatRegions.length > 0 ? ` · ${repeatAreasLabel}` : ""}
                   {currentPassLabel ? ` · ${currentPassLabel}` : ""}
                 </span>
               </div>
+              {takeState !== "parado" && (
+                <RecordLine
+                  peaksRef={recordPeaksRef}
+                  levelRef={recordLevelRef}
+                  clipRef={recordClipRef}
+                  seconds={takeSeconds}
+                  stateLabel={
+                    takeState === "contagem"
+                      ? `Contagem ${takeCountBeat || 1} de ${inputPanel.countInBeats}`
+                      : takeState === "pausado"
+                        ? "Gravação pausada"
+                        : deskRecording
+                          ? "Gravando faixa nova"
+                          : "Gravando"
+                  }
+                />
+              )}
               {visual.showChords && tracks.length > 0 && (() => {
                 const corrected = chordSegments.map((segment) => {
                   const correction =

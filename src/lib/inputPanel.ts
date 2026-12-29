@@ -21,7 +21,8 @@ export type InputPanelSettings = {
   autoLatency: boolean;
   manualLatencyMs: number; // ajuste fino, pode ser negativo
   cleanAudio: boolean;
-  countIn: boolean;
+  /* Contagem falada antes de gravar: 0 = desligada, 3/4/5 tempos. */
+  countInBeats: 0 | 3 | 4 | 5;
 };
 
 export const DEFAULT_INPUT_PANEL: InputPanelSettings = {
@@ -32,7 +33,7 @@ export const DEFAULT_INPUT_PANEL: InputPanelSettings = {
   autoLatency: true,
   manualLatencyMs: 0,
   cleanAudio: false,
-  countIn: true,
+  countInBeats: 4,
 };
 
 export const MAX_INPUT_CHANNELS = 8;
@@ -72,7 +73,12 @@ export function sanitizeInputPanel(raw: unknown): InputPanelSettings {
       )
     ),
     cleanAudio: r.cleanAudio === true,
-    countIn: r.countIn !== false,
+    countInBeats:
+      r.countInBeats === 0 || r.countInBeats === 3 || r.countInBeats === 4 || r.countInBeats === 5
+        ? r.countInBeats
+        : r.countIn === false
+          ? 0
+          : d.countInBeats,
   };
 }
 

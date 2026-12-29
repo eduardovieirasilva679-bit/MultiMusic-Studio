@@ -8217,3 +8217,45 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .fx-panel-embedded .fx-rail { padding: 8px 2px; gap: 2px; }
   .fx-panel-embedded .fx-vfader strong { min-width: 34px; }
 }
+
+/* Linha de gravação ao vivo no meio da mesa (picos estilo CapCut) */
+.desk-record-btn { color: #ff5a5f; font-weight: 800; white-space: nowrap; }
+.record-line {
+  margin: 6px 8px 2px; padding: 6px 8px 8px;
+  background: #101216; border: 1px solid rgba(255, 90, 95, 0.55);
+  border-radius: 12px; color: #f2f4f8;
+}
+.record-line-near { border-color: #ffb300; }
+.record-line-head {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: calc(12px * var(--font-scale)); margin-bottom: 4px;
+}
+.record-line-dot {
+  width: 10px; height: 10px; border-radius: 50%; background: #ff3b30;
+  animation: record-blink 1.1s ease-in-out infinite; flex: none;
+}
+@keyframes record-blink { 50% { opacity: 0.25; } }
+.record-line-time { font-variant-numeric: tabular-nums; opacity: 0.85; }
+.record-line-countdown { font-variant-numeric: tabular-nums; opacity: 0.85; }
+.record-line-countdown-warn { color: #ffb300; font-weight: 800; opacity: 1; }
+.record-line-level {
+  flex: 1 1 60px; min-width: 48px; height: 8px; border-radius: 4px;
+  background: rgba(255, 255, 255, 0.14); overflow: hidden;
+}
+.record-line-level-fill { display: block; height: 100%; width: 0; background: #37d67a; }
+.record-line-clip {
+  font-size: 10px; font-weight: 900; letter-spacing: 0.06em;
+  color: #fff; background: #ff3b30; border-radius: 4px; padding: 1px 5px;
+  opacity: 0.25;
+}
+.record-line-canvas { display: block; width: 100%; height: 64px; }
+@media (max-height: 500px) {
+  .record-line-canvas { height: 44px; }
+  .record-line { margin: 4px 6px 0; padding: 4px 6px 6px; }
+}
+.desk-record-count { font-size: calc(11px * var(--font-scale)); opacity: 0.75; white-space: nowrap; }
+.desk-record-hear { white-space: nowrap; }
+@media (max-width: 560px) {
+  .mixer-songline-head { flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
+  .mixer-songline-time { margin-left: auto; }
+}

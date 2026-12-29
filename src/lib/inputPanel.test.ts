@@ -20,7 +20,7 @@ describe("painel de entrada da placa de áudio", () => {
       autoLatency: false,
       manualLatencyMs: 9999,
       cleanAudio: true,
-      countIn: false,
+      countInBeats: 0,
     });
     expect(s).toEqual({
       deviceId: "placa-1",
@@ -30,7 +30,7 @@ describe("painel de entrada da placa de áudio", () => {
       autoLatency: false,
       manualLatencyMs: 500,
       cleanAudio: true,
-      countIn: false,
+      countInBeats: 0,
     });
     expect(sanitizeInputPanel({ channel: "9+3" }).channel).toBe("1+2");
     expect(sanitizeInputPanel({ channel: "3+5" }).channel).toBe("1+2");
