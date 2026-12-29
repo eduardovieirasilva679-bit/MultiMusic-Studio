@@ -1891,3 +1891,7 @@ de teste e capa. Fotos `qa-shots/salvamento-cartao-*.png`,
 - Foto do EQ no aparelho: "coloca ele mais estreito e mais largo". Gráfico da página EQ menos alto e largura toda (retrato 340×476 → **340×256**, paisagem **867×173**), faders FREQ/Q/GAIN embaixo encurtados para 92 px e **inteiros na tela** (base em 909 de 915 px, sem cortar no transporte).
 - `qa-shots/pad-novo-projeto-eq-largo.mjs` — TUDO OK: seletor abriu na mesa com tipos/tom/volume, escolheu shimmer + tom livre F + ligou (estado guardado), fechou, paisagem sem estouro; EQ retrato/paisagem medido acima. Fotos `pad-novo-projeto-retrato.png`, `pad-novo-projeto-ligado.png`, `pad-novo-projeto-paisagem.png`, `eq-largo-retrato.png`, `eq-largo-paisagem.png`.
 - Selo: "Versão 2026.12.29 · PAD no Novo projeto e EQ mais largo". Nada confirmado ainda no aparelho do usuário.
+
+- Foto do EQ no aparelho: gráfico só no meio com margens pretas ("estica para a direita e esquerda"). Causa: viewBox retrato 440×620 numa caixa 340×256 com preserveAspectRatio padrão (letterbox). Correção: viewBox acompanhando a caixa (retrato 680×512, paisagem 960×220) + `preserveAspectRatio="none"` nos gráficos EQ e COMP — curva de ponta a ponta.
+- `qa-shots/eq-ponta-a-ponta.mjs` — TUDO OK: retrato gráfico 340×256, curva a 1 px de cada borda, faders inteiros (base 909/915); paisagem 867×173, curva a 1 px das bordas, sem estouro. Fotos `eq-ponta-retrato.png`, `eq-ponta-paisagem.png`.
+- Selo: "Versão 2026.12.29 · EQ de ponta a ponta". Nada confirmado ainda no aparelho do usuário.

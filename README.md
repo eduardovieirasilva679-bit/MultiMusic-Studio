@@ -837,3 +837,6 @@ próximo/voltar/pular, "toque em:" em cada passo) e, no fim,
 **Testar agora** abre a mesa livre sem travas; **↺ Exemplo original**
 volta ao exemplo com um toque. Selo: "Versão 2026.12.29 · exemplo,
 tutorial e EQ maior".
+
+Gráfico do EQ/COMP de ponta a ponta, sem margens mortas dos lados.
+Selo: "Versão 2026.12.29 · EQ de ponta a ponta".

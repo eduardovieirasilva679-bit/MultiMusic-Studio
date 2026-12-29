@@ -9736,8 +9736,8 @@ export default function App() {
     // acompanha retrato/paisagem para não sobrar faixa vazia.
     const portrait =
       typeof window !== "undefined" && window.innerHeight >= window.innerWidth;
-    const W = embedded ? (portrait ? 440 : 960) : 640;
-    const H = embedded ? (portrait ? 620 : 320) : 440;
+    const W = embedded ? (portrait ? 680 : 960) : 640;
+    const H = embedded ? (portrait ? 512 : 220) : 440;
     const freqToX = (freq: number) =>
       (Math.log2(freq / 20) / Math.log2(16000 / 20)) * W;
     const gainToY = (gain: number) => H / 2 - (gain / 15) * (H / 2 - 18);
@@ -9924,6 +9924,7 @@ export default function App() {
                 <svg
                   className="fx-graph"
                   viewBox={`0 0 ${W} ${H}`}
+                  preserveAspectRatio="none"
                   role="img"
                   aria-label="Curva do equalizador. Arraste os pontos numerados para ajustar cada banda."
                   onPointerDown={(e) => {
@@ -10048,6 +10049,7 @@ export default function App() {
                 <svg
                   className="fx-graph"
                   viewBox={`0 0 ${W} ${H}`}
+                  preserveAspectRatio="none"
                   role="img"
                   aria-label="Gráfico do compressor. Arraste o ponto T para ajustar o threshold."
                   onPointerDown={(e) => {
@@ -12358,7 +12360,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · PAD no Novo projeto e EQ mais largo
+                Versão 2026.12.29 · EQ de ponta a ponta
               </p>
             </div>
           </div>
