@@ -91,6 +91,19 @@ export type StoredTake = {
   duration: number;
   mimeType: string;
   createdAt: number;
+  /**
+   * Complemento de monitoração usado ao gravar (PAD e clique que a
+   * pessoa ouvia). NÃO está misturado no áudio gravado — o arquivo é
+   * só o microfone, limpo. Ao usar no projeto, pad e clique voltam
+   * como canais próprios, alinhados no tempo da gravação.
+   */
+  monitor?: {
+    pad: unknown | null;
+    click: boolean;
+    bpm: number;
+    beatsPerBar: number;
+    subdivision: number;
+  } | null;
 };
 
 const TAKES_DB_NAME = "multimusic-gravacoes";

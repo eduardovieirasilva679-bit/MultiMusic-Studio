@@ -1784,3 +1784,52 @@ Pedido com foto: nome do projeto visível onde estava o selo Mixer, nome ao cria
 Implementação: folha Novo projeto (nome com sugestão editável, capa gerada por `src/lib/projectCover.ts` — iniciais, cor do nome, equalizador —, galeria redimensionada, busca pelo nome, “Só tocar” sem travar); cabeçalho com capa+nome e página/faixas/Salvo discretos abaixo, toque renomeia/troca capa; repertório, salvos (capa guardada por nome), exportação e “Levar ao Modo ao vivo” com mesma identidade (capa manual, sem busca por cima; renomear reflete nos dois sentidos). Salvamento: automático padrão com respiro de 1,2 s a cada edição (estado completo em `multimusic-project-state`, áudios no IndexedDB até ~200 MB com nota honesta acima disso), manual com aviso de não salvo e botão Salvar Projeto; reabrir restaura nome/capa/partes e oferece restaurar áudios guardados pelo menu.
 
 Prova `qa-shots/projeto-nome-capa-salvamento.mjs` — TUDO OK: folha pede nome com capa gerada; “Culto Domingo” no cabeçalho com capa e Mixer discreto abaixo, retrato/paisagem sem estouro; automático salvou sozinho com “Salvo ✓” e estado com 2 faixas; levar ao ao vivo guardou mesmo nome e capa (data URL) na setlist; manual escolhido nas Configurações, edição mostrou “alterações não salvas”, Salvar Projeto gravou e indicador voltou; reabrir restaurou nome e ofereceu restaurar áudios. Fotos `qa-shots/projeto-novo-nome-capa.png`, `projeto-cabecalho-retrato.png`, `projeto-cabecalho-paisagem.png`, `salvamento-opcoes.png`, `projeto-restaurar-menu.png`.
+
+## Linha na direção certa + projeto salvo com áudios (2026-12-29)
+
+Defeitos relatados com foto/vídeo: arrasto da linha invertido e
+projeto sem salvar os áudios (lista vazia, aviso "só o nome").
+Causas: `t = startTime - dx/px` nas pistas (conteúdo seguia o dedo,
+música andava ao contrário) e salvamento antigo só de nome/estado,
+com áudios limitados a ~200 MB fora da lista de projetos.
+Correções: `dragSeekTime` (direita = frente) com teste unitário;
+`src/lib/projectStore.ts` (IndexedDB: metadados + áudios originais
+por projeto, assinatura para não regravar áudios a cada edição,
+exclusão apaga os áudios, estimativa de espaço); lista com
+capa/nome/data/faixas/tamanho; abrir restaura mixagem/edições e toca
+sem reimportar; automático e manual conforme Configurações; aviso
+antigo removido de todas as telas.
+
+Prova `qa-shots/linha-direcao-projeto-salvo.mjs` (3 faixas de 240 s,
+retrato 412×915 e paisagem 915×412) — TUDO OK: autosave guardou
+"Teste Salvo" com áudios (31.752.132 bytes, 3 faixas) no IndexedDB;
+arrastar a régua 120 px para a direita levou 0→81 s e 60 px para a
+esquerda voltou 81→40 s; recarregar a página e abrir em Projetos
+salvos (lista com capa, 29/12, 3 faixas, áudios guardados 30 MB,
+espaço livre estimado) restaurou as 3 faixas e o play andou
+(00:02/04:00) sem reimportar; paisagem sem estouro. Fotos
+`qa-shots/linha-direcao-retrato.png`, `projetos-salvos-lista.png`,
+`projeto-restaurado-mesa.png`, `projeto-restaurado-paisagem.png`.
+Limite honesto: o espaço do IndexedDB depende do aparelho/navegador;
+projeto cujos áudios não couberem salva o estado e avisa (testado o
+caminho de sucesso; quota real só no aparelho dele). Nada confirmado
+ainda no celular do usuário.
+
+Gravação limpa + shimmer + cartão Salvamento (2026-12-29): prova
+`qa-shots/gravacao-limpa-pad-clique.mjs` (microfone simulado 440 Hz,
+PAD em Lá + metrônomo ligados) — arquivo gravado com 440 Hz forte
+(0,242) e sem o tom do pad (110 Hz ≈ 0,0000) nem cliques
+(1046/1568 Hz ≈ 0,0000); complemento guardado (pad+clique, 120 BPM)
+e projeto com faixa limpa + canal PAD separado. Prova
+`qa-shots/pad-shimmer-louvor.mjs` (tom livre G maior): fundamental
+98 Hz forte (0,052), oitava brilhando 392 Hz = 0,0080 contra 0,0001
+do ambiente (~64×), seletor com "Shimmer louvor" em foto
+`qa-shots/pad-shimmer-seletor.png`. Comparação honesta: é timbre
+parecido sintetizado (camadas + oitava + reverb gerado), não a
+gravação do vídeo. Prova `qa-shots/salvamento-cartao.mjs`: opções
+Automático/Manual empilhadas (73 px, título/descrição/estado
+separados) em retrato, paisagem e fonte muito grande, sem estouro;
+indicador "Salvo ✓ 11:33 … Áudios guardados (20 MB) … espaço livre
+estimado: 1,0 GB" só após gravar no IndexedDB; lista com o projeto
+de teste e capa. Fotos `qa-shots/salvamento-cartao-*.png`,
+`salvamento-lista-teste.png`, `gravacao-limpa-*.png`.

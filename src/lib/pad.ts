@@ -10,7 +10,7 @@
 import type { KeyMode } from "./keyDetection";
 
 /** Tipos de pad (timbres sintetizados, desenho próprio). */
-export type PadType = "ambiente" | "igreja" | "cordas" | "brilho" | "escuro";
+export type PadType = "ambiente" | "igreja" | "cordas" | "brilho" | "escuro" | "shimmer";
 
 export const PAD_TYPE_OPTIONS: { id: PadType; label: string; hint: string }[] = [
   { id: "ambiente", label: "Ambiente suave", hint: "O atual, fundo macio" },
@@ -18,6 +18,7 @@ export const PAD_TYPE_OPTIONS: { id: PadType; label: string; hint: string }[] = 
   { id: "cordas", label: "Cordas", hint: "Cordas sintetizadas, abertas" },
   { id: "brilho", label: "Brilho", hint: "Brilho agudo por cima" },
   { id: "escuro", label: "Escuro", hint: "Grave e fechado, sem brilho" },
+  { id: "shimmer", label: "Shimmer louvor", hint: "Camadas suaves, oitava brilhando e cauda ambiente" },
 ];
 
 export function isPadType(value: unknown): value is PadType {
@@ -139,6 +140,26 @@ export function padVoices(mode: KeyMode, padType: PadType = "ambiente"): PadVoic
         { semitones: 31, gain: 0.07, type: "sine", detuneCents: -6 },
         { semitones: third + 12, gain: 0.08, type: "sine", detuneCents: 0 },
       ];
+    case "shimmer":
+      // Shimmer de louvor (timbre parecido recriado, sem copiar
+      // gravação): fundamental forte, camadas desafinadas suaves,
+      // oitava acima brilhando (+12/+24) e terça/quinta macias.
+      // A cauda ambiente (reverb sintetizado) entra no grafo.
+      return [
+        { semitones: 0, gain: 0.5, type: "sine", detuneCents: 0 },
+        { semitones: 0, gain: 0.14, type: "triangle", detuneCents: -6 },
+        { semitones: 0, gain: 0.14, type: "triangle", detuneCents: 6 },
+        { semitones: 7, gain: 0.16, type: "sine", detuneCents: -4 },
+        { semitones: third, gain: 0.11, type: "sine", detuneCents: 3 },
+        { semitones: 12, gain: 0.2, type: "sine", detuneCents: -5 },
+        { semitones: 12, gain: 0.2, type: "sine", detuneCents: 5 },
+        { semitones: 19, gain: 0.09, type: "sine", detuneCents: 0 },
+        { semitones: 24, gain: 0.13, type: "sine", detuneCents: -7 },
+        { semitones: 24, gain: 0.13, type: "sine", detuneCents: 7 },
+        { semitones: third + 24, gain: 0.05, type: "sine", detuneCents: 0 },
+        { semitones: 36, gain: 0.045, type: "sine", detuneCents: -4 },
+        { semitones: 36, gain: 0.045, type: "sine", detuneCents: 4 },
+      ];
     case "escuro":
       // Escuro: sub e quinta graves, filtro bem fechado.
       return [
@@ -172,6 +193,8 @@ export function padFilter(padType: PadType): {
       return { frequency: 1250, lfoRate: 0.05, lfoDepth: 320 };
     case "brilho":
       return { frequency: 4200, lfoRate: 0.09, lfoDepth: 700 };
+    case "shimmer":
+      return { frequency: 5200, lfoRate: 0.05, lfoDepth: 900 };
     case "escuro":
       return { frequency: 340, lfoRate: 0.04, lfoDepth: 50 };
     default:
@@ -181,4 +204,34 @@ export function padFilter(padType: PadType): {
 
 export function padVoiceFrequency(rootPc: number, semitones: number): number {
   return padRootFrequency(rootPc) * Math.pow(2, semitones / 12);
+}
+
+/**
+ * Impulso do reverb sintetizado do shimmer: ruído com cauda longa e
+ * suave (determinístico, sem arquivo). A cauda ambiente é o que dá
+ * a sensação de "igreja" do pad de louvor.
+ */
+export function shimmerImpulse(
+  sampleRate: number,
+  seconds = 3.5,
+  decay = 2.6
+): [Float32Array, Float32Array] {
+  const length = Math.max(1, Math.floor(sampleRate * seconds));
+  const make = (seed: number) => {
+    const data = new Float32Array(length);
+    let state = seed >>> 0;
+    for (let i = 0; i < length; i++) {
+      // LCG determinístico: mesma cauda em todo aparelho.
+      state = (state * 1664525 + 1013904223) >>> 0;
+      const noise = state / 4294967296 - 0.5;
+      data[i] = noise * Math.pow(1 - i / length, decay);
+    }
+    return data;
+  };
+  return [make(123456789), make(987654321)];
+}
+
+/** Ataque do pad: shimmer entra devagar, como pad de louvor. */
+export function padAttackTau(padType: PadType): number {
+  return padType === "shimmer" ? 1.1 : 0.4;
 }

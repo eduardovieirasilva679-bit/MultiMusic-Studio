@@ -7,6 +7,7 @@ import {
   rulerStepSeconds,
   LANE_ZOOM_X_LEVELS,
   visibleTimeWindow,
+  dragSeekTime,
 } from "./laneZoom";
 
 describe("zoom das pistas", () => {
@@ -159,5 +160,14 @@ describe("linha estilo CapCut começando no canto esquerdo", () => {
     expect(rulerStepSeconds(600)).toBe(0.5);
     expect(rulerStepSeconds(2)).toBe(60); // música longa sem zoom
     expect(rulerStepSeconds(0)).toBe(10);
+  });
+  it("arrastar a linha: direita vai para frente, esquerda volta", () => {
+    // Música longa (433s) em zoom 1x: 380px -> ~0,88px/s.
+    const px = 380 / 433;
+    expect(dragSeekTime(100, 88, px, 433)).toBeCloseTo(200.2, 0);
+    expect(dragSeekTime(100, -44, px, 433)).toBeCloseTo(49.9, 0);
+    expect(dragSeekTime(10, -1000, px, 433)).toBe(0);
+    expect(dragSeekTime(400, 1000, px, 433)).toBe(433);
+    expect(dragSeekTime(50, 0, px, 433)).toBe(50);
   });
 });

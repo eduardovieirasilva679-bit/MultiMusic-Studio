@@ -5,6 +5,8 @@ import {
   padVoiceFrequency,
   padVoices,
   sanitizePadSettings,
+  shimmerImpulse,
+  padAttackTau,
 } from "./pad";
 
 describe("pad que acompanha o tom", () => {
@@ -67,5 +69,21 @@ describe("pad que acompanha o tom", () => {
     ).toBe(false);
     expect(sanitizePadSettings({ padType: "cordas" }).padType).toBe("cordas");
     expect(sanitizePadSettings({ padType: "lixo" }).padType).toBe("ambiente");
+  });
+  it("shimmer louvor: fundamental forte, oitava brilhando, cauda longa", () => {
+    const voices = padVoices("maior", "shimmer");
+    expect(Math.max(...voices.map((v) => v.gain))).toBe(voices[0].gain);
+    expect(voices.filter((v) => v.semitones === 12).length).toBe(2);
+    expect(voices.filter((v) => v.semitones === 24).length).toBe(2);
+    expect(padVoices("menor", "shimmer").some((v) => v.semitones === 3)).toBe(true);
+    expect(padFilter("shimmer").frequency).toBeGreaterThan(padFilter("brilho").frequency);
+    expect(padAttackTau("shimmer")).toBeGreaterThan(padAttackTau("ambiente"));
+    const [l, r] = shimmerImpulse(44100, 3.5);
+    expect(l.length).toBe(Math.floor(44100 * 3.5));
+    const head = Math.max(...Array.from(l.slice(0, 4410)).map(Math.abs));
+    const tail = Math.max(...Array.from(l.slice(-4410)).map(Math.abs));
+    expect(head).toBeGreaterThan(tail * 5);
+    expect(l[100]).not.toBe(r[100]);
+    expect(sanitizePadSettings({ padType: "shimmer" }).padType).toBe("shimmer");
   });
 });

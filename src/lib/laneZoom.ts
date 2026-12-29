@@ -199,3 +199,20 @@ export function rulerStepSeconds(pxPerSecond: number): number {
   }
   return steps[steps.length - 1];
 }
+
+/**
+ * Arrastar a linha do tempo (régua/fundo das pistas): a linha do play
+ * segue o dedo — arrastar para a DIREITA leva a música para FRENTE e
+ * para a esquerda volta, igual à onda da música e ao toque na régua.
+ * (Antes era invertido: o conteúdo seguia o dedo e a música andava
+ * para o lado contrário do que a pessoa queria — relato de 2026-12-29.)
+ */
+export function dragSeekTime(
+  startTime: number,
+  dxPx: number,
+  pxPerSecond: number,
+  duration: number
+): number {
+  if (!(pxPerSecond > 0) || duration <= 0) return Math.max(0, startTime);
+  return Math.max(0, Math.min(duration, startTime + dxPx / pxPerSecond));
+}

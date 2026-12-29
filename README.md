@@ -751,3 +751,41 @@ Pan sem sumir (2026-12-27): usuário, de fone, relatou "quando mudo o pan pro la
 Pan funcionando ao vivo (2026-12-27): usuário, de fone, relatou que mesmo na versão "pan sem sumir" continuava sem som ao mudar o pan. Reprodução do gesto exato com captura da saída real (tap no destino, L/R separados, play tocando, arrasto de toque no canal): faixa só-esquerdo, mono e motor tempo real (tom +2) já passavam ao vivo no Chrome local (centro L=0,283/R=0 → R100 L=0/R=0,283 → L100 L=0,283/R=0, durante o play e mudando pausado). O defeito reproduzido foi conteúdo invertido entre os canais (R = −L): nos extremos a matriz soma L+R de um lado só e a soma cancela — centro RMS 0,283/0,283 → R100 e L100 RMS 0/0, silêncio total no fone, igual ao relato. Correções: atraso de 0,5 ms só nos caminhos cruzados da matriz (o conteúdo cruzado não cancela o direto; no centro os ganhos cruzados são 0 e o estéreo fica intacto), analysers de medição fora da série do som (master e faixa vão direto, medidor escuta de lado com ganho 0), sem forçar `channelCount` do destino, e `cancelScheduledValues` nos updates de pan durante o arrasto para não acumular automação. Prova `qa-shots/pan-ao-vivo.mjs` e `qa-shots/pan-antifase.mjs` (bass/drums/guitar/piano/click de 40 s, retrato 412×915, solo no bass, captura no destino): só-esquerdo R100 L=0/R=0,283 e L100 L=0,283/R=0 durante o play, pausado e com tom +2 no tempo real; antifase R100 L=0/R=0,192 e L100 L=0,192/R=0 (antes 0/0), com tom +2 R=0,061. Foto `qa-shots/pan-ao-vivo-r100.png`. Selo: "Versão 2026.12.27 · pan funcionando ao vivo". Limitação honesta: nada confirmado ainda no fone do usuário — o teste que decide é abrir esta versão (selo novo), dar play e arrastar o pan de uma faixa até R100/L100 ouvindo só do lado escolhido, sem sumir.
 
 Visual novo da mesa, saídas, PAD e tom pelos nomes (2026-12-29): a partir do print do Automate Live que o usuário aprovou ("Gostei do visual das faixas" → "O visual inteiro parecido"), a mesa ganhou repertório com capas e transporte grande no topo (voltar/play/parar, tempo grande, BPM/compasso e botão PAD), UMA onda principal da música com as partes coloridas por cima (sigla I/V/PR/R e nome embaixo, cor por tipo de parte, tocar numa parte pula para ela, arrastar busca) e o mixer de canais finos embaixo com o Master fixo à esquerda como ele definiu. Desenho próprio inspirado, sem marca/assets de terceiros. A vista "Faixas" mantém as pistas editáveis estilo CapCut (mover/cortar/esticar/dividir/fade, pinça, começar no canto, pan, RPT embaixo); edição aberta força a vista Faixas. Configuração de saídas na engrenagem (SAÍDAS): cada faixa, voz guia gravada e PAD podem ir para Principal L/R, só esquerda, só direita ou canal extra quando a interface oferece mais canais (detectado do destino, sem fingir); atalhos click/guia só na direita/esquerda e tudo no principal; vale ao vivo nos dois motores, lembrado por nome do arquivo, exportação continua mixagem completa. PAD ambiente sintetizado no aparelho (sem arquivo), no tom da música, acompanhando o quadrado de tom em tempo real com deslize sem clique, canal próprio (volume/mute/pan/saída), fade suave, funciona parado e tocando, tom manual nas Saídas e entra na exportação se ligado (avisado). Mudança de tom pelos nomes na página Tempo/Tom: seletor com maiores e menores completos (C...B e Cm...Bm), "Lá menor (Am) → Sol menor (Gm)", semitons calculados pelo caminho mais curto, base detectada ou manual (correção de modo incluída), −1/+1 continuam funcionando e a barra do play mostra atual → alvo por nome. Selo: "Versão 2026.12.29 · visual novo, saídas e PAD".
+
+## Linha na direção certa + projeto salvo com áudios (2026-12-29)
+
+Relatos do usuário: "estou com um probleminha pra movimentar a linha,
+eu movo pra um lado quando quero ir pro outro" e "o projeto não está
+salvando os arquivos de áudio" (Projetos salvos vazio, aviso antigo
+"só o nome"). Correções: arrastar a linha do tempo (régua/fundo das
+pistas) agora leva a linha do play com o dedo — direita vai para
+frente, esquerda volta, igual à onda e ao toque na régua
+(`dragSeekTime` em `src/lib/laneZoom.ts`, testado). Salvar guarda o
+projeto de verdade no aparelho (`src/lib/projectStore.ts`, IndexedDB
+`multimusic-projetos`): nome, capa, mixagem, edições, partes,
+repetições, saídas, PAD, tom/BPM e os arquivos de áudio originais das
+faixas, no automático (a cada edição) e no manual (botão Salvar),
+sem o teto antigo de ~200 MB. Projetos salvos lista capa, nome, data,
+número de faixas e tamanho guardado, com espaço livre estimado;
+abrir restaura as faixas tocando sem reimportar; excluir apaga os
+áudios guardados. Se os áudios não couberem no espaço do aparelho,
+salva o estado e avisa claro, sem perder o projeto em uso. Nomes da
+versão antiga migram para a lista marcados sem áudio. Selo: "Versão
+2026.12.29 · linha na direção certa e projeto salvo com áudios".
+
+Gravação limpa com complemento (2026-12-29): ao gravar em Criar faixa
+ouvindo PAD e clique/metrônomo, o arquivo contém só o microfone —
+monitoração separada da gravação, cancelamento de eco ligado durante
+a monitoração e recomendação de fone na tela (sem bloquear). PAD e
+clique usados ficam guardados como complemento da gravação e, ao usar
+no projeto, voltam como canais próprios (PAD no canal dele, clique
+sincronizado no BPM/compasso da gravação), alinhados desde o início,
+sem nada misturado na faixa gravada. Novo tipo de pad "Shimmer
+louvor" (timbre parecido com pad worship em G maior recriado e
+sintetizado no aparelho, sem copiar gravação): camadas desafinadas
+suaves, oitava acima brilhando, ataque lento e cauda ambiente com
+reverb sintetizado (impulso gerado), fundamental forte, em todos os
+tons maiores/menores, solto ou acompanhando. Cartão Salvamento nas
+Configurações com opções empilhadas limpas e indicador "Salvo" só
+quando gravou de verdade, com tamanho guardado visível. Selo final:
+"Versão 2026.12.29 · projeto salvo com áudios e gravação limpa".

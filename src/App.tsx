@@ -38,7 +38,9 @@ import {
 import type { OutputRoute } from "./lib/outputRouting";
 import {
   PAD_TYPE_OPTIONS,
+  padAttackTau,
   padFilter,
+  shimmerImpulse,
   padVoiceFrequency,
   padVoices,
   sanitizePadSettings,
@@ -123,12 +125,21 @@ import {
   deleteRecording,
   deleteTake,
   loadAllRecordings,
-  loadProjectAudios,
   loadTakes,
-  saveProjectAudios,
   saveRecording,
   saveTake,
 } from "./lib/recordingStore";
+import {
+  deleteStoredProject,
+  estimateStorage,
+  listStoredProjects,
+  loadStoredProjectAudios,
+  projectAudioSignature,
+  saveStoredProjectAudios,
+  saveStoredProjectMeta,
+  totalAudioBytes,
+} from "./lib/projectStore";
+import type { StoredProjectMeta } from "./lib/projectStore";
 import type { StoredTake } from "./lib/recordingStore";
 import {
   MAX_FADE_SECONDS,
@@ -174,6 +185,7 @@ import {
 } from "./lib/fader";
 import {
   anchoredScrollLeft,
+  dragSeekTime,
   anchoredScrollTop,
   followScrollLeft,
   playheadScreenX,
@@ -574,6 +586,25 @@ function buildPadGraph(
   filter.Q.value = 0.4;
   filter.connect(envelope);
   envelope.connect(destination);
+  if (padType === "shimmer") {
+    // Cauda ambiente: reverb sintetizado no aparelho (impulso
+    // gerado, sem arquivo), em paralelo com o som direto.
+    try {
+      const convolver = context.createConvolver();
+      const [left, right] = shimmerImpulse(context.sampleRate);
+      const impulse = context.createBuffer(2, left.length, context.sampleRate);
+      impulse.copyToChannel(left, 0);
+      impulse.copyToChannel(right, 1);
+      convolver.buffer = impulse;
+      const wet = context.createGain();
+      wet.gain.value = 0.5;
+      filter.connect(convolver);
+      convolver.connect(wet);
+      wet.connect(envelope);
+    } catch {
+      /* sem convolver: shimmer toca direto, ainda com brilho */
+    }
+  }
   // Filtro respirando devagar: pad vivo, sem ficar parado nem chamar atenção.
   const lfo = context.createOscillator();
   lfo.frequency.value = filterSpec.lfoRate;
@@ -983,7 +1014,7 @@ function VisualPreview({
    Ao importar, cada faixa ganha uma cor automática variada; a pessoa
    pode trocar no seletor do canal. A escolha fica salva neste aparelho
    pelo nome do arquivo da faixa e é reaplicada ao reimportar uma faixa
-   com o mesmo nome (o projeto ainda salva só o nome do projeto). */
+   com o mesmo nome (e no projeto salvo). */
 const TRACK_PALETTE: { name: string; value: string }[] = [
   { name: "Amarelo", value: "#e8b93c" },
   { name: "Azul", value: "#3fa7d6" },
@@ -1559,15 +1590,6 @@ function readSavedProjects(): { names: string[]; error: boolean } {
   }
 }
 
-function writeSavedProjects(names: string[]): boolean {
-  try {
-    localStorage.setItem(PROJECTS_KEY, JSON.stringify(names));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 const DEFAULT_TEMPO: TempoSettings = {
   originalBpm: 120,
   targetBpm: 120,
@@ -1862,6 +1884,9 @@ export default function App() {
   const takeTimerRef = useRef<number | null>(null);
   const takeLevelRafRef = useRef<number | null>(null);
   const replaceTakeIdRef = useRef<string | null>(null);
+  // Complemento ouvido ao gravar (PAD/clique): monitoração separada,
+  // nunca misturada no arquivo — só o microfone é gravado.
+  const takeMonitorRef = useRef<StoredTake["monitor"]>(null);
   useEffect(() => {
     let alive = true;
     loadTakes()
@@ -1947,7 +1972,12 @@ export default function App() {
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [projectDirty, setProjectDirty] = useState(false);
   const [savedAudioNote, setSavedAudioNote] = useState<string | null>(null);
-  const [projects, setProjects] = useState<string[]>([]);
+  const [projects, setProjects] = useState<StoredProjectMeta[]>([]);
+  // Projeto em uso: o salvamento (automático/manual) grava neste id,
+  // com os áudios no IndexedDB. Novo projeto zera o id.
+  const currentProjectId = useRef<string | null>(null);
+  const savedAudioSignature = useRef<string>("");
+  const [storageNote, setStorageNote] = useState<string | null>(null);
   const [position, setPosition] = useState(0);
   const [scrub, setScrub] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -2177,11 +2207,15 @@ export default function App() {
   const [subdivision, setSubdivision] = useState(initialTempo.subdivision);
   const [clickEnabled, setClickEnabled] = useState(initialTempo.clickEnabled);
   const [clickVolume, setClickVolume] = useState(initialTempo.clickVolume);
-  /* Salvamento do projeto no aparelho: nome, capa, mixagem, edições,
-     partes, repetições e tom/BPM preparados. Áudios vão ao IndexedDB
-     quando cabem (até ~200 MB); acima disso, reimportar ao abrir. */
+  /* Salvamento do projeto DE VERDADE no aparelho: nome, capa,
+     mixagem, edições, partes, repetições, tom/BPM preparados E os
+     arquivos de áudio originais das faixas no IndexedDB, para abrir
+     em Projetos salvos e tocar sem reimportar. Se os áudios não
+     couberem no espaço do aparelho, salva o estado e avisa claro,
+     sem perder o projeto em uso. */
   const projectSnapshot = () => ({
-    version: 1,
+    version: 2,
+    id: currentProjectId.current,
     savedAt: Date.now(),
     name: projectName,
     coverUrl: projectCover,
@@ -2191,6 +2225,8 @@ export default function App() {
     repeatEnabled,
     repeatFinish,
     repeatBlocks: repeatBlocks.map(({ linkedId, ...rest }) => rest),
+    outputRoutes,
+    pad,
     tempo: {
       originalBpm: Number(originalBpmInput) || initialTempo.originalBpm,
       targetBpm,
@@ -2217,35 +2253,98 @@ export default function App() {
         stretch: t.stretch ?? 1,
         fadeIn: t.fadeIn ?? 0,
         fadeOut: t.fadeOut ?? 0,
+        repeatUntil: t.repeatUntil ?? 0,
       },
     })),
   });
-  const saveProjectNow = async (announce = false) => {
-    const snapshot = projectSnapshot();
+  const refreshStoredProjects = async () => {
     try {
-      localStorage.setItem(
-        "multimusic-project-state",
-        JSON.stringify(snapshot)
-      );
+      let list = await listStoredProjects();
+      // Migração: nomes salvos pela versão antiga (só o nome) viram
+      // projetos na lista, marcados sem áudio guardado.
+      if (list.length === 0) {
+        const { names } = readSavedProjects();
+        for (const name of names) {
+          await saveStoredProjectMeta({
+            id: `legado-${name.toLowerCase()}`,
+            name,
+            coverUrl: null,
+            coverManual: false,
+            savedAt: Date.now(),
+            audioBytes: 0,
+            audioSaved: false,
+            trackCount: 0,
+            snapshot: null,
+          });
+        }
+        if (names.length > 0) list = await listStoredProjects();
+      }
+      setProjects(list);
+      const est = await estimateStorage();
+      if (est) {
+        const used = list.reduce((sum, pr) => sum + pr.audioBytes, 0);
+        setStorageNote(
+          `Projetos guardados neste aparelho: ${formatMemory(used)} de áudios · espaço livre estimado: ${formatMemory(Math.max(0, est.quota - est.usage))}.`
+        );
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  };
+  const saveProjectNow = async (announce = false, nameOverride?: string) => {
+    if (tracks.length === 0 && !announce) return;
+    if (!currentProjectId.current) currentProjectId.current = newId();
+    const id = currentProjectId.current;
+    const snapshot = { ...projectSnapshot(), name: nameOverride ?? projectName };
+    const files = tracks.map((t) => t.file);
+    const audioBytes = totalAudioBytes(files);
+    const signature = projectAudioSignature(files);
+    let audioSaved = tracks.length > 0 && signature === savedAudioSignature.current;
+    if (tracks.length > 0 && !audioSaved) {
+      try {
+        await saveStoredProjectAudios(
+          id,
+          tracks.map((t) => ({ name: t.file.name, blob: t.file }))
+        );
+        savedAudioSignature.current = signature;
+        audioSaved = true;
+      } catch {
+        audioSaved = false;
+      }
+    }
+    const meta: StoredProjectMeta = {
+      id,
+      name: (nameOverride ?? projectName).trim() || "Meu projeto",
+      coverUrl: projectCover ?? generateProjectCover(projectName),
+      coverManual: projectCoverManual,
+      savedAt: Date.now(),
+      audioBytes: audioSaved ? audioBytes : 0,
+      audioSaved,
+      trackCount: tracks.length,
+      snapshot,
+    };
+    try {
+      await saveStoredProjectMeta(meta);
     } catch {
       if (announce) {
-        showStatus("error", "Não consegui salvar neste aparelho (armazenamento cheio/indisponível).");
+        showStatus("error", "Não consegui salvar neste aparelho (armazenamento cheio/indisponível). O projeto em uso continua na mesa.");
       }
       return;
     }
-    const totalFileBytes = tracks.reduce((sum, t) => sum + t.file.size, 0);
-    if (tracks.length > 0 && totalFileBytes <= 200 * 1024 * 1024) {
-      try {
-        await saveProjectAudios(
-          tracks.map((t) => ({ name: t.file.name, blob: t.file }))
-        );
-        setSavedAudioNote("Áudios guardados no aparelho: reabrir restaura sem reimportar.");
-      } catch {
-        setSavedAudioNote("Estado salvo; áudios não couberam — reimporte ao abrir.");
-      }
-    } else if (tracks.length > 0) {
+    try {
+      localStorage.setItem(
+        "multimusic-project-state",
+        JSON.stringify({ ...snapshot, id })
+      );
+    } catch {
+      /* estado rápido opcional: o projeto está no IndexedDB */
+    }
+    if (tracks.length > 0) {
       setSavedAudioNote(
-        `Estado salvo; áudios (${formatMemory(totalFileBytes)}) grandes demais para guardar — reimporte ao abrir.`
+        audioSaved
+          ? `Áudios guardados no aparelho (${formatMemory(audioBytes)}): abrir em Projetos salvos toca sem reimportar.`
+          : `Estado salvo, mas os áudios (${formatMemory(audioBytes)}) não couberam no espaço deste aparelho — ao abrir, reimporte as faixas. O projeto em uso não foi perdido.`
       );
     }
     const time = new Date().toLocaleTimeString("pt-BR", {
@@ -2254,7 +2353,15 @@ export default function App() {
     });
     setSavedAt(time);
     setProjectDirty(false);
-    if (announce) showStatus("success", `Projeto salvo ✓ ${time}.`);
+    void refreshStoredProjects();
+    if (announce) {
+      showStatus(
+        audioSaved || tracks.length === 0 ? "success" : "info",
+        audioSaved || tracks.length === 0
+          ? `Projeto “${meta.name}” salvo com os áudios ✓ ${time}.`
+          : `Projeto “${meta.name}” salvo, mas os áudios não couberam neste aparelho.`
+      );
+    }
   };
   const saveProjectNowRef = useRef(saveProjectNow);
   saveProjectNowRef.current = saveProjectNow;
@@ -2267,11 +2374,13 @@ export default function App() {
     markers,
     repeatEnabled,
     repeatFinish,
-    blocks: repeatBlocks.length,
-    tempo: [originalBpmInput, targetBpm, semitones, beatsPerBar],
+    blocks: repeatBlocks,
+    routes: outputRoutes,
+    pad,
+    tempo: [originalBpmInput, targetBpm, semitones, beatsPerBar, subdivision, clickEnabled, clickVolume],
     tracks: tracks.map((t) => [
-      t.sourceName, t.volume, t.pan, t.mute, t.solo, t.repeat, t.color,
-      [t.offset, t.trimStart, t.trimEnd, t.stretch, t.fadeIn, t.fadeOut].join(","),
+      t.file.name, t.file.size, t.name, t.volume, t.pan, t.mute, t.solo, t.repeat, t.color,
+      [t.offset, t.trimStart, t.trimEnd, t.stretch, t.fadeIn, t.fadeOut, t.repeatUntil].join(","),
     ]),
   });
   const firstProjectStateKey = useRef<string | null>(null);
@@ -2292,19 +2401,21 @@ export default function App() {
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectStateKey, saveMode]);
-  // Reabrir restaura nome/capa/partes (mixagem volta ao reimportar
-  // faixas com o mesmo nome; áudios guardados restauram pelo menu).
+  // Reabrir o app restaura nome/capa/partes do último projeto; os
+  // áudios voltam ao abrir em Projetos salvos (ou Restaurar no menu).
   useEffect(() => {
     try {
       const raw = localStorage.getItem("multimusic-project-state");
       if (!raw) return;
       const saved = JSON.parse(raw) as {
+        id?: string;
         name?: string;
         coverUrl?: string | null;
         coverManual?: boolean;
         markers?: Marker[];
         savedAt?: number;
       };
+      if (saved.id) currentProjectId.current = saved.id;
       if (saved.name) setProjectName(saved.name);
       if (saved.coverUrl) {
         setProjectCover(saved.coverUrl);
@@ -2313,34 +2424,131 @@ export default function App() {
       if (Array.isArray(saved.markers) && saved.markers.length > 0) {
         setMarkers(saved.markers);
       }
-      if (saved.savedAt) {
-        setSavedAt(
-          new Date(saved.savedAt).toLocaleTimeString("pt-BR", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })
-        );
-      }
+      void refreshStoredProjects().then((list) => {
+        const mine = list.find((pr) => pr.id === currentProjectId.current);
+        if (mine) {
+          setSavedAt(
+            new Date(mine.savedAt).toLocaleTimeString("pt-BR", {
+              hour: "2-digit",
+              minute: "2-digit",
+            })
+          );
+          setSavedAudioNote(
+            mine.audioSaved
+              ? `Áudios guardados no aparelho (${formatMemory(mine.audioBytes)}): abrir em Projetos salvos toca sem reimportar.`
+              : "Os áudios deste projeto não estão guardados (não couberam ou é um nome antigo)."
+          );
+        }
+      });
     } catch {
       /* estado salvo ilegível: começa limpo */
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const restoreSavedAudios = async () => {
+  /** Aplica o snapshot salvo (nome, capa, partes, repetições, tom/BPM). */
+  const applyProjectSnapshot = (raw: unknown) => {
+    const snap = raw as ReturnType<typeof projectSnapshot> | null;
+    if (!snap || typeof snap !== "object") return;
+    if (snap.name) setProjectName(snap.name);
+    setProjectCover(snap.coverUrl ?? null);
+    setProjectCoverManual(!!snap.coverManual);
+    if (typeof snap.masterVolume === "number") setVolumeMaster(snap.masterVolume);
+    if (Array.isArray(snap.markers)) setMarkers(snap.markers);
+    if (typeof snap.repeatEnabled === "boolean") setRepeatEnabled(snap.repeatEnabled);
+    if (snap.repeatFinish) setRepeatFinish(snap.repeatFinish);
+    if (Array.isArray(snap.repeatBlocks)) {
+      setRepeatBlocks(snap.repeatBlocks.map((b) => ({ ...b, linkedId: null })));
+    }
+    if (snap.outputRoutes) setOutputRoutes(snap.outputRoutes);
+    if (snap.pad) setPad(snap.pad);
+    if (snap.tempo) {
+      setOriginalBpmInput(String(snap.tempo.originalBpm));
+      setTargetBpm(snap.tempo.targetBpm);
+      setSemitones(snap.tempo.semitones);
+      setBeatsPerBar(snap.tempo.beatsPerBar);
+      setSubdivision(snap.tempo.subdivision);
+      setClickEnabled(snap.tempo.clickEnabled);
+      setClickVolume(snap.tempo.clickVolume);
+    }
+  };
+  /** Abre um projeto salvo restaurando os áudios guardados, sem reimportar. */
+  const openStoredProject = async (meta: StoredProjectMeta) => {
+    if (
+      tracks.length > 0 &&
+      currentProjectId.current !== meta.id &&
+      !window.confirm(
+        `Abrir “${meta.name}” substitui as faixas da mesa atual (o projeto atual continua salvo). Continuar?`
+      )
+    ) {
+      return;
+    }
+    currentProjectId.current = meta.id;
+    applyProjectSnapshot(meta.snapshot);
+    if (!meta.audioSaved) {
+      goToDesk("mixer");
+      showStatus(
+        "info",
+        `Projeto “${meta.name}” aberto sem áudios guardados (não couberam ou é um nome antigo). Importe as faixas na mesa.`
+      );
+      return;
+    }
     try {
-      const files = await loadProjectAudios();
+      const files = await loadStoredProjectAudios(meta.id);
       if (files.length === 0) {
-        showStatus(
-          "info",
-          "Nenhum áudio guardado neste aparelho. Importe as faixas do projeto."
-        );
+        showStatus("error", `Os áudios de “${meta.name}” não foram encontrados neste aparelho.`);
         return;
       }
+      savedAudioSignature.current = projectAudioSignature(files);
       goToDesk("mixer");
-      await importFiles(files);
+      await importFiles(files, true);
+      // Mixagem e edições salvas voltam por cima das faixas restauradas.
+      const snap = meta.snapshot as ReturnType<typeof projectSnapshot> | null;
+      if (snap?.tracks?.length) {
+        setTracks((old) =>
+          old.map((t, i) => {
+            const saved = snap.tracks[i];
+            if (!saved) return t;
+            return {
+              ...t,
+              name: saved.name || t.name,
+              volume: saved.volume,
+              pan: saved.pan,
+              mute: saved.mute,
+              solo: saved.solo,
+              repeat: saved.repeat,
+              color: saved.color || t.color,
+              offset: saved.clip?.offset ?? t.offset,
+              trimStart: saved.clip?.trimStart ?? t.trimStart,
+              trimEnd: saved.clip?.trimEnd ?? t.trimEnd,
+              stretch: saved.clip?.stretch ?? t.stretch,
+              fadeIn: saved.clip?.fadeIn ?? t.fadeIn,
+              fadeOut: saved.clip?.fadeOut ?? t.fadeOut,
+              repeatUntil: saved.clip?.repeatUntil ?? t.repeatUntil,
+            };
+          })
+        );
+      }
+      setSavedAt(
+        new Date(meta.savedAt).toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      );
+      showStatus("success", `Projeto “${meta.name}” aberto com os áudios guardados — é só dar play.`);
     } catch {
-      showStatus("error", "Não consegui restaurar os áudios guardados.");
+      showStatus("error", `Não consegui abrir os áudios de “${meta.name}”.`);
     }
+  };
+  const restoreSavedAudios = async () => {
+    const list = await refreshStoredProjects();
+    const target =
+      list.find((pr) => pr.id === currentProjectId.current && pr.audioSaved) ??
+      list.find((pr) => pr.audioSaved);
+    if (!target) {
+      showStatus("info", "Nenhum projeto com áudios guardados neste aparelho ainda.");
+      return;
+    }
+    await openStoredProject(target);
   };
 
   const [offsetInput, setOffsetInput] = useState(String(initialTempo.offsetSeconds));
@@ -3435,6 +3643,7 @@ export default function App() {
       duration,
       mimeType,
       createdAt: Date.now(),
+      monitor: takeMonitorRef.current,
     };
     let saved = true;
     try {
@@ -3455,7 +3664,7 @@ export default function App() {
     showStatus(
       saved ? "success" : "info",
       saved
-        ? `“${name}” gravada (${formatTime(duration)}) e guardada neste aparelho.`
+        ? `“${name}” gravada limpa, só o microfone (${formatTime(duration)}), e guardada neste aparelho. PAD e clique ficam como complemento, fora do arquivo.`
         : `“${name}” gravada nesta sessão; este aparelho não deixou guardar, baixe ou use no projeto agora.`
     );
   };
@@ -3469,12 +3678,24 @@ export default function App() {
       );
       return;
     }
+    // PAD/clique são monitoração: tocam no fone/alto-falante, mas o
+    // gravador recebe SÓ o stream do microfone. Com monitoração
+    // ligada, o cancelamento de eco do aparelho ajuda a não captar
+    // o alto-falante de volta (fone continua o ideal).
+    const monitoring = pad.enabled || metronomePlaying;
+    takeMonitorRef.current = {
+      pad: pad.enabled ? { ...pad } : null,
+      click: metronomePlaying || clickEnabled,
+      bpm: originalBpm,
+      beatsPerBar,
+      subdivision,
+    };
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           ...(inputDeviceId ? { deviceId: { exact: inputDeviceId } } : {}),
-          echoCancellation: takeCleanAudio,
+          echoCancellation: takeCleanAudio || monitoring,
           noiseSuppression: takeCleanAudio,
           autoGainControl: takeCleanAudio,
           channelCount: { ideal: 2 },
@@ -3563,7 +3784,12 @@ export default function App() {
             (performance.now() - takeStartedAtRef.current) / 1000
         );
       }, 200);
-      showStatus("info", "Gravando… toque em PAUSAR ou PARAR quando terminar.");
+      showStatus(
+        "info",
+        monitoring
+          ? "Gravando só o microfone, limpo — PAD e clique são monitoração e não entram no arquivo. Toque em PAUSAR ou PARAR."
+          : "Gravando… toque em PAUSAR ou PARAR quando terminar."
+      );
     };
     if (takeCountIn) {
       setTakeState("contagem");
@@ -3632,6 +3858,7 @@ export default function App() {
         duration: take.duration,
         mimeType: take.mimeType,
         createdAt: take.createdAt,
+        monitor: take.monitor ?? null,
       }).catch(() => undefined);
     }
   };
@@ -3683,6 +3910,25 @@ export default function App() {
     setActiveTab("mixer");
     setScreen("mesa");
     await importFiles([file]);
+    // Complemento: PAD e clique voltam como canais próprios do
+    // projeto (não misturados na faixa gravada), no tom/BPM da
+    // gravação e alinhados desde o início.
+    const monitor = take.monitor;
+    if (monitor?.pad) {
+      setPad({ ...sanitizePadSettings(monitor.pad), enabled: true, mute: false });
+    }
+    if (monitor?.click) {
+      setClickEnabled(true);
+      setOriginalBpmInput(String(monitor.bpm));
+      setBeatsPerBar(monitor.beatsPerBar);
+      setSubdivision(monitor.subdivision);
+    }
+    if (monitor?.pad || monitor?.click) {
+      showStatus(
+        "success",
+        "Faixa limpa no projeto, com PAD e clique como complemento em canais separados — nada deles está misturado na gravação."
+      );
+    }
   };
 
   const toggleVoiceGuide = (enabled: boolean) => {
@@ -3915,14 +4161,8 @@ export default function App() {
   };
 
   useEffect(() => {
-    const { names, error } = readSavedProjects();
-    setProjects(names);
-    if (error) {
-      showStatus(
-        "error",
-        "Os nomes de projetos salvos neste dispositivo estavam corrompidos e foram ignorados."
-      );
-    }
+    void refreshStoredProjects();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -4094,7 +4334,7 @@ export default function App() {
       osc.frequency.setTargetAtTime(target, now, 0.25);
     });
     nodes.graph.envelope.gain.cancelScheduledValues(now);
-    nodes.graph.envelope.gain.setTargetAtTime(0.55, now, 0.4);
+    nodes.graph.envelope.gain.setTargetAtTime(0.55, now, padAttackTau(pad.padType));
     nodes.channelGain.gain.setTargetAtTime(
       pad.mute ? 0 : pad.volume,
       now,
@@ -5135,13 +5375,13 @@ export default function App() {
     return entry;
   };
 
-  const importFiles = async (files: FileList | File[] | null) => {
+  const importFiles = async (files: FileList | File[] | null, replace = false) => {
     try {
       if (!files || files.length === 0) return;
       if (importing) return;
 
       const all = Array.from(files);
-      const available = MAX_TRACKS - tracks.length;
+      const available = replace ? MAX_TRACKS : MAX_TRACKS - tracks.length;
       const report: string[] = [];
       if (available <= 0) {
         showStatus("error", `Limite de ${MAX_TRACKS} faixas atingido. Remova uma faixa para importar outra.`);
@@ -5168,10 +5408,10 @@ export default function App() {
       // continua, e as faixas novas entram quando ficarem prontas.
       const context = getAudioContext();
       const savedColors = readTrackColors();
-      const baseTrackCount = tracks.length;
+      const baseTrackCount = replace ? 0 : tracks.length;
       // Nomes únicos definidos na ordem de seleção, mesmo decodificando
       // em paralelo e terminando fora de ordem.
-      const usedNames = new Set(tracks.map((t) => t.name.toLowerCase()));
+      const usedNames = new Set(replace ? [] : tracks.map((t) => t.name.toLowerCase()));
       const plannedNames = toImport.map((file) => {
         const baseName = trackBaseName(file.name);
         let name = baseName;
@@ -5205,7 +5445,18 @@ export default function App() {
         loading: true,
       }));
       const placeholderIds = new Set(placeholders.map((t) => t.id));
-      setTracks((old) => [...old, ...placeholders].slice(0, MAX_TRACKS));
+      if (replace) {
+        // Abrir projeto salvo: a mesa troca inteira pelas faixas dele.
+        stopSources();
+        buffers.current.clear();
+        stretchedBuffers.current.clear();
+        setPlaying(false);
+        setPaused(false);
+        setPosition(0);
+        setTracks(placeholders.slice(0, MAX_TRACKS));
+      } else {
+        setTracks((old) => [...old, ...placeholders].slice(0, MAX_TRACKS));
+      }
       importCancelRef.current = false;
       const newTracks: Track[] = [];
       let doneCount = 0;
@@ -5315,7 +5566,7 @@ export default function App() {
 
       setImportReport(report);
       const totalMemory =
-        tracks.reduce((sum, t) => sum + t.memoryBytes, 0) +
+        (replace ? 0 : tracks.reduce((sum, t) => sum + t.memoryBytes, 0)) +
         newTracks.reduce((sum, t) => sum + t.memoryBytes, 0);
       const reducedNote =
         reducedTracksRef.current > 0
@@ -7616,11 +7867,14 @@ export default function App() {
         laneManualScrollAt.current = performance.now();
         laneProgrammaticScroll.current = true;
         if (Math.abs(dx) >= Math.abs(dy) && duration > 0) {
-          // Arrastar a linha do tempo: o tempo anda na proporção do
-          // dedo (vale também no início/fim, onde a rolagem está no
-          // limite e quem anda é a linha do play); ao soltar, busca.
+          // Arrastar a linha do tempo: a linha do play segue o dedo —
+          // para a direita a música vai para FRENTE, para a esquerda
+          // volta (igual à onda e ao toque na régua; antes era
+          // invertido). Vale também no início/fim, onde a rolagem
+          // está no limite e quem anda é a linha do play; ao soltar,
+          // busca a posição.
           const pxPerSecond = (laneBaseWidth * laneZoomX) / duration;
-          const t = clamp(pan.startTime - dx / pxPerSecond, 0, duration);
+          const t = dragSeekTime(pan.startTime, dx, pxPerSecond, duration);
           el.scrollLeft = followScrollLeft(t, duration, laneBaseWidth * laneZoomX, el.clientWidth);
           scrubRef.current = t;
           setScrub(t);
@@ -8010,41 +8264,28 @@ export default function App() {
   };
 
   const saveProjectName = () => {
-    const name = projectName.trim();
-    if (!name) {
-      showStatus("error", "Dê um nome ao projeto antes de salvar.");
-      return;
-    }
-    const { names, error } = readSavedProjects();
-    if (error) {
-      showStatus("error", "Os nomes salvos estavam corrompidos; salvando a partir de uma lista nova.");
-    }
-    const updated = Array.from(new Set([...names, name]));
-    if (!writeSavedProjects(updated)) {
-      showStatus("error", "Não foi possível salvar neste dispositivo (armazenamento indisponível).");
-      return;
-    }
-    setProjects(updated);
-    applyProjectIdentity(
-      name,
-      projectCover ?? generateProjectCover(name),
-      projectCoverManual
-    );
-    showStatus(
-      "success",
-      `Nome “${name}” salvo neste dispositivo. Atenção: só o nome é salvo — os arquivos de áudio não são guardados e precisam ser importados de novo ao abrir.`
-    );
+    // SALVAR guarda o projeto inteiro (áudios inclusive), não só o nome.
+    void saveProjectNow(true);
   };
 
-  const deleteProjectName = (name: string) => {
-    if (!window.confirm(`Excluir o nome de projeto “${name}” deste dispositivo?`)) return;
-    const updated = projects.filter((n) => n !== name);
-    if (!writeSavedProjects(updated)) {
-      showStatus("error", "Não foi possível excluir (armazenamento indisponível).");
+  const deleteStoredProjectByMeta = async (meta: StoredProjectMeta) => {
+    if (
+      !window.confirm(
+        `Excluir o projeto “${meta.name}” e os áudios guardados dele neste aparelho?`
+      )
+    )
       return;
+    try {
+      await deleteStoredProject(meta.id);
+      if (currentProjectId.current === meta.id) {
+        currentProjectId.current = null;
+        savedAudioSignature.current = "";
+      }
+      await refreshStoredProjects();
+      showStatus("info", `Projeto “${meta.name}” excluído, com os áudios guardados.`);
+    } catch {
+      showStatus("error", "Não foi possível excluir (armazenamento indisponível).");
     }
-    setProjects(updated);
-    showStatus("info", `Nome de projeto “${name}” excluído.`);
   };
 
   const newProject = (): boolean => {
@@ -8052,7 +8293,7 @@ export default function App() {
     if (
       hasWork &&
       !window.confirm(
-        "Criar um novo projeto apaga as faixas e marcadores da sessão atual (os nomes salvos continuam). Continuar?"
+        "Criar um novo projeto limpa a mesa atual (os projetos salvos, com os áudios, continuam em Projetos salvos). Continuar?"
       )
     ) {
       return false;
@@ -8082,6 +8323,11 @@ export default function App() {
     loadedSongId.current = null;
     setVolumeMaster(1);
     setImportReport([]);
+    currentProjectId.current = null;
+    savedAudioSignature.current = "";
+    setSavedAt(null);
+    setProjectDirty(false);
+    setSavedAudioNote(null);
     setProjectName("Meu projeto");
     setProjectCover(null);
     setProjectCoverManual(false);
@@ -8092,24 +8338,17 @@ export default function App() {
 
   const duplicateProject = () => {
     const base = projectName.trim() || "Meu projeto";
-    const existing = new Set(projects.map((n) => n.toLowerCase()));
+    const existing = new Set(projects.map((pr) => pr.name.toLowerCase()));
     let candidate = `${base} - cópia`;
     let suffix = 2;
     while (existing.has(candidate.toLowerCase())) {
       candidate = `${base} - cópia ${suffix}`;
       suffix += 1;
     }
-    const updated = [...projects, candidate];
-    if (!writeSavedProjects(updated)) {
-      showStatus("error", "Não foi possível duplicar (armazenamento indisponível).");
-      return;
-    }
-    setProjects(updated);
+    currentProjectId.current = newId();
+    savedAudioSignature.current = "";
     setProjectName(candidate);
-    showStatus(
-      "success",
-      `Projeto duplicado como “${candidate}” (nome salvo neste dispositivo; as faixas atuais continuam carregadas nesta sessão).`
-    );
+    void saveProjectNowRef.current(true, candidate);
   };
 
   const shareProject = async () => {
@@ -8355,11 +8594,7 @@ export default function App() {
     // Trocar de página NÃO para a reprodução: o estado vive no App e
     // só a página visível muda. O transporte continua visível embaixo.
     if (tab === "projeto") {
-      const { names, error } = readSavedProjects();
-      setProjects(names);
-      if (error) {
-        showStatus("error", "Os nomes de projetos salvos estavam corrompidos e foram ignorados.");
-      }
+      void refreshStoredProjects();
     }
     if (tab === "saidas") {
       // Detecta quantos canais de saída o aparelho/interface aceita.
@@ -8381,11 +8616,7 @@ export default function App() {
   };
 
   const refreshProjects = () => {
-    const { names, error } = readSavedProjects();
-    setProjects(names);
-    if (error) {
-      showStatus("error", "Os nomes de projetos salvos estavam corrompidos e foram ignorados.");
-    }
+    void refreshStoredProjects();
   };
 
   const goToDesk = (tab: TabId = "mixer") => {
@@ -8407,27 +8638,8 @@ export default function App() {
     setScreen("menu");
   };
 
-  const openSavedProject = (name: string) => {
-    let savedCover: string | null = null;
-    try {
-      const raw = localStorage.getItem("multimusic-project-covers");
-      const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
-      savedCover = map[name.toLowerCase()] ?? null;
-    } catch {
-      savedCover = null;
-    }
-    applyProjectIdentity(
-      name,
-      savedCover ?? generateProjectCover(name),
-      !!savedCover
-    );
-    goToDesk("mixer");
-    showStatus(
-      "info",
-      tracks.length > 0
-        ? `Nome “${name}” carregado. As faixas do mixer foram mantidas.`
-        : `Nome “${name}” carregado. Importe os arquivos de áudio do projeto.`
-    );
+  const openSavedProject = (meta: StoredProjectMeta) => {
+    void openStoredProject(meta);
   };
 
   const startNewProjectFromMenu = () => {
@@ -9136,7 +9348,7 @@ export default function App() {
             <p className="screen-subtitle">
               {tracks.length > 0
                 ? `${projectName.trim() || "Meu projeto"} · ${tracks.length} faixa(s) carregada(s) nesta sessão.`
-                : "Comece um projeto, abra um nome salvo ou crie suas faixas."}
+                : "Comece um projeto, abra um projeto salvo ou crie suas faixas."}
             </p>
             {tracks.length > 0 && (
               <button
@@ -9191,8 +9403,8 @@ export default function App() {
                   <strong>Projetos salvos</strong>
                   <small>
                     {projects.length === 0
-                      ? "Nenhum nome salvo ainda"
-                      : `${projects.length} nome(s) neste aparelho`}
+                      ? "Nenhum projeto salvo ainda"
+                      : `${projects.length} projeto(s) com áudios neste aparelho`}
                   </small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
@@ -9247,21 +9459,21 @@ export default function App() {
 
       {screen === "salvos" && (
         <section className="screen" aria-label="Projetos salvos">
-          {screenHeader("Projetos salvos", "Nomes guardados neste aparelho.")}
+          {screenHeader("Projetos salvos", "Projetos com áudios guardados neste aparelho.")}
           <div className="screen-content">
             <div className="card screen-card">
-              <div className="alert-box alert-warning screen-note" role="note">
-                Por enquanto, salvar guarda <strong>só o nome do projeto</strong> neste
-                aparelho — os arquivos de áudio não são guardados. Ao abrir, importe as
-                faixas de novo na mesa.
+              <div className="alert-box screen-note" role="note">
+                Salvar guarda o projeto <strong>com os arquivos de áudio</strong> neste
+                aparelho: abrir restaura as faixas e é só dar play, sem reimportar.
+                {storageNote ? ` ${storageNote}` : ""}
               </div>
               {projects.length === 0 ? (
                 <div className="screen-empty">
                   <MenuIcon id="salvos" />
                   <h2>Nenhum projeto salvo ainda</h2>
                   <p>
-                    Crie um projeto na mesa e use SALVAR NOME na página PROJETO (engrenagem da mesa) para ele
-                    aparecer aqui.
+                    Importe as faixas na mesa: com o salvamento automático, o projeto
+                    aparece aqui sozinho, com os áudios guardados.
                   </p>
                   <button className="btn btn-primary btn-large" onClick={startNewProjectFromMenu}>
                     CRIAR NOVO PROJETO
@@ -9269,21 +9481,35 @@ export default function App() {
                 </div>
               ) : (
                 <div className="saved-list" aria-label={`${projects.length} projetos salvos`}>
-                  {projects.map((name) => (
-                    <div key={name} className="saved-row saved-row-large">
-                      <strong title={name}>{name}</strong>
+                  {projects.map((meta) => (
+                    <div key={meta.id} className="saved-row saved-row-large">
+                      <img
+                        className="saved-cover"
+                        src={meta.coverUrl ?? generateProjectCover(meta.name)}
+                        alt=""
+                      />
+                      <span className="saved-meta">
+                        <strong title={meta.name}>{meta.name}</strong>
+                        <small>
+                          {new Date(meta.savedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                          {" · "}{meta.trackCount} faixa(s)
+                          {meta.audioSaved
+                            ? ` · áudios guardados (${formatMemory(meta.audioBytes)})`
+                            : " · sem áudios guardados"}
+                        </small>
+                      </span>
                       <span className="saved-actions">
                         <button
                           className="btn btn-primary"
-                          onClick={() => openSavedProject(name)}
-                          aria-label={`Abrir projeto ${name} na mesa`}
+                          onClick={() => openSavedProject(meta)}
+                          aria-label={`Abrir projeto ${meta.name} na mesa`}
                         >
                           ABRIR
                         </button>
                         <button
                           className="btn btn-danger"
-                          onClick={() => deleteProjectName(name)}
-                          aria-label={`Excluir nome de projeto ${name}`}
+                          onClick={() => void deleteStoredProjectByMeta(meta)}
+                          aria-label={`Excluir projeto ${meta.name} e os áudios guardados`}
                         >
                           EXCLUIR
                         </button>
@@ -9962,8 +10188,12 @@ export default function App() {
               <p className="muted">
                 Grave pelo microfone do celular, fone com microfone ou
                 interface USB — a fonte é a que o aparelho liberar. A
-                permissão do microfone só é pedida ao gravar. Sem
-                processamento por padrão, para não estragar o som.
+                permissão do microfone só é pedida ao gravar. A faixa
+                gravada é <strong>só o microfone, limpa</strong>: PAD e
+                clique/metronomo são monitoração para você ouvir e não
+                entram no arquivo — ao usar no projeto, eles voltam como
+                complemento em canais separados. Use fone ao gravar com
+                PAD/clique para o alto-falante não vazar no microfone.
               </p>
               <label htmlFor="take-input-device">Fonte de gravação</label>
               <div className="record-source-row">
@@ -10087,6 +10317,9 @@ export default function App() {
                       <span className="muted take-meta">
                         {formatTime(take.duration)} ·{" "}
                         {take.saved ? "guardada no aparelho" : "só nesta sessão"}
+                        {take.monitor?.pad || take.monitor?.click
+                          ? " · com complemento PAD/clique fora do arquivo"
+                          : ""}
                       </span>
                       <audio
                         className="take-player"
@@ -10428,12 +10661,13 @@ export default function App() {
               <div className="card screen-card">
                 <h2>Salvamento do projeto</h2>
                 <p className="muted">
-                  Automático salva sozinho a cada edição (nome, capa,
-                  mixagem, edições, partes, repetições e tom/BPM
-                  preparados). Áudios são guardados no aparelho quando
-                  cabem; projeto muito pesado pede reimportar ao abrir.
+                  Automático salva sozinho a cada edição: nome, capa,
+                  mixagem, edições, partes, repetições, tom/BPM e os
+                  arquivos de áudio, guardados neste aparelho para abrir
+                  e tocar sem reimportar. Se os áudios não couberem no
+                  espaço do aparelho, o app avisa sem perder o projeto.
                 </p>
-                <div className="visual-options" role="radiogroup" aria-label="Salvamento do projeto">
+                <div className="save-options" role="radiogroup" aria-label="Salvamento do projeto">
                   {([
                     { id: "auto", label: "Automático", hint: "Salva sozinho a cada edição" },
                     { id: "manual", label: "Manual", hint: "Só salva ao tocar em Salvar" },
@@ -10444,7 +10678,7 @@ export default function App() {
                       role="radio"
                       aria-checked={saveMode === option.id}
                       aria-label={`Salvamento ${option.label}. ${option.hint}`}
-                      className={`visual-option${saveMode === option.id ? " visual-option-on" : ""}`}
+                      className={`save-option${saveMode === option.id ? " save-option-on" : ""}`}
                       onClick={() => {
                         setSaveMode(option.id);
                         try {
@@ -10455,20 +10689,27 @@ export default function App() {
                         }
                       }}
                     >
-                      <strong>{option.label}</strong>
-                      <small>{option.hint}</small>
-                      <span>{saveMode === option.id ? "Selecionado" : "Usar este"}</span>
+                      <span className="save-option-text">
+                        <strong>{option.label}</strong>
+                        <small>{option.hint}</small>
+                      </span>
+                      <span className="save-option-state" aria-hidden="true">
+                        {saveMode === option.id ? "✓ Selecionado" : "Usar este"}
+                      </span>
                     </button>
                   ))}
                 </div>
-                <p className="muted" aria-live="polite">
-                  {savedAt ? `Salvo ✓ ${savedAt}` : "Ainda não salvo nesta sessão."}
+                <p className="save-status" aria-live="polite">
+                  {savedAt
+                    ? `Salvo ✓ ${savedAt} neste aparelho — o projeto está em Projetos salvos, com os áudios.`
+                    : "Ainda não salvo: importe as faixas e o salvamento grava o projeto com os áudios neste aparelho."}
                   {projectDirty ? " Alterações não salvas." : ""}
                   {savedAudioNote ? ` ${savedAudioNote}` : ""}
+                  {storageNote ? ` ${storageNote}` : ""}
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · visuais, gravação, pads e Edições do projeto
+                Versão 2026.12.29 · projeto salvo com áudios e gravação limpa
               </p>
             </div>
           </div>
@@ -15076,7 +15317,7 @@ export default function App() {
                 />
                 <div className="chip-row">
                   <button className="btn btn-primary btn-small" onClick={() => void saveProjectNow(true)}>SALVAR PROJETO</button>
-                  <button className="btn btn-ghost btn-small" onClick={saveProjectName}>SALVAR NOME</button>
+                  <button className="btn btn-ghost btn-small" onClick={saveProjectName}>SALVAR COM ÁUDIOS</button>
                   <button className="btn btn-ghost btn-small" onClick={addProjectToLive}>LEVAR AO MODO AO VIVO</button>
                   <button className="btn btn-ghost btn-small" onClick={openEditProjectSheet}>NOME E CAPA</button>
                   <button className="btn btn-ghost btn-small" onClick={duplicateProject}>DUPLICAR</button>
@@ -15087,31 +15328,45 @@ export default function App() {
                   Salvamento {saveMode === "auto" ? "automático" : "manual"}
                   {savedAt ? ` · Salvo ✓ ${savedAt}` : ""}
                   {projectDirty ? " · alterações não salvas" : ""}. Nome,
-                  capa, mixagem, edições, partes, repetições e tom/BPM
-                  ficam neste aparelho; áudios são guardados quando cabem
-                  (até ~200 MB), senão reimporte ao abrir.
+                  capa, mixagem, edições, partes, repetições, tom/BPM e
+                  os arquivos de áudio ficam guardados neste aparelho:
+                  abrir em Projetos salvos toca sem reimportar. Se os
+                  áudios não couberem no espaço do aparelho, o app avisa
+                  e o projeto em uso continua na mesa.
                   {savedAudioNote ? ` ${savedAudioNote}` : ""}
                 </p>
                 <h3>Projetos salvos ({projects.length})</h3>
                 {projects.length === 0 ? (
-                  <p className="muted">Nenhum nome salvo ainda.</p>
+                  <p className="muted">Nenhum projeto salvo ainda.</p>
                 ) : (
                   <div className="saved-list">
-                    {projects.map((name) => (
-                      <div key={name} className="saved-row">
-                        <strong title={name}>{name}</strong>
+                    {projects.map((meta) => (
+                      <div key={meta.id} className="saved-row">
+                        <img
+                          className="saved-cover"
+                          src={meta.coverUrl ?? generateProjectCover(meta.name)}
+                          alt=""
+                        />
+                        <span className="saved-meta">
+                          <strong title={meta.name}>{meta.name}</strong>
+                          <small>
+                            {new Date(meta.savedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                            {" · "}{meta.trackCount} faixa(s)
+                            {meta.audioSaved ? ` · ${formatMemory(meta.audioBytes)}` : " · sem áudios"}
+                          </small>
+                        </span>
                         <span className="saved-actions">
                           <button
                             className="btn btn-primary btn-small"
-                            onClick={() => openSavedProject(name)}
-                            aria-label={`Abrir projeto ${name}`}
+                            onClick={() => openSavedProject(meta)}
+                            aria-label={`Abrir projeto ${meta.name}`}
                           >
                             ABRIR
                           </button>
                           <button
                             className="btn btn-danger btn-small"
-                            onClick={() => deleteProjectName(name)}
-                            aria-label={`Excluir nome de projeto ${name}`}
+                            onClick={() => void deleteStoredProjectByMeta(meta)}
+                            aria-label={`Excluir projeto ${meta.name} e os áudios guardados`}
                           >
                             EXCLUIR
                           </button>
@@ -15247,7 +15502,7 @@ export default function App() {
                   <summary>Limites e ajuda rápida</summary>
                   <ul>
                     <li>Até {MAX_TRACKS} faixas por projeto: WAV, MP3, M4A/AAC, OGG, FLAC e áudio de MP4/MOV, quando o navegador do aparelho decodifica; o que não decodifica é recusado com o motivo.</li>
-                    <li>Salvar guarda só o nome do projeto neste dispositivo — nenhum áudio sai do aparelho.</li>
+                    <li>Salvar guarda o projeto com os arquivos de áudio neste aparelho (nada sai do aparelho); abrir em Projetos salvos restaura as faixas sem reimportar. Excluir o projeto apaga os áudios guardados.</li>
                     <li>Alteração de BPM e de tom só valem com os quadrados marcados na página TEMPO/TOM (engrenagem da mesa); o BPM preserva o tom e o tom preserva o andamento. Mudanças extremas podem gerar artefatos leves.</li>
                     <li>Seções automáticas são sugestões pela energia: confira os marcadores.</li>
                     <li>Plano de repetições: até 6 blocos programados na mesma música (ex.: verso e depois refrão), cada um com área por seção ou A/B manual, 1x a 10x (infinito só no último bloco), faixas por passagem e fim em continuar a música ou parar depois do último bloco.</li>
@@ -15261,20 +15516,27 @@ export default function App() {
                   onClick={() => {
                     if (
                       !window.confirm(
-                        `Apagar todos os ${projects.length} nomes de projetos salvos neste dispositivo?`
+                        `Apagar todos os ${projects.length} projetos salvos e os áudios guardados deles neste aparelho?`
                       )
                     ) {
                       return;
                     }
-                    if (writeSavedProjects([])) {
-                      setProjects([]);
-                      showStatus("success", "Todos os nomes de projetos salvos foram apagados.");
-                    } else {
-                      showStatus("error", "Não foi possível apagar (armazenamento indisponível).");
-                    }
+                    void (async () => {
+                      try {
+                        for (const meta of projects) {
+                          await deleteStoredProject(meta.id);
+                        }
+                        currentProjectId.current = null;
+                        savedAudioSignature.current = "";
+                        await refreshStoredProjects();
+                        showStatus("success", "Todos os projetos salvos foram apagados, com os áudios guardados.");
+                      } catch {
+                        showStatus("error", "Não foi possível apagar (armazenamento indisponível).");
+                      }
+                    })();
                   }}
                 >
-                  APAGAR NOMES SALVOS
+                  APAGAR PROJETOS SALVOS
                 </button>
               </div>
 

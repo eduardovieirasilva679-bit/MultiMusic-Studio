@@ -7847,3 +7847,74 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .header-project-cover { width: 32px; height: 32px; }
   .project-sheet-cover { width: 76px; height: 76px; }
 }
+
+.saved-cover {
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex: none;
+}
+.saved-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.saved-meta small {
+  opacity: 0.75;
+  font-size: calc(12px * var(--font-scale));
+}
+
+/* Cartão Salvamento: opções empilhadas, título/descrição/estado
+   separados, sem texto colado em nenhuma fonte/orientação. */
+.save-options {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0;
+}
+.save-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 2px solid var(--border);
+  background: var(--input-bg);
+  color: var(--text);
+  cursor: pointer;
+}
+.save-option-on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.save-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.save-option-text strong {
+  font-size: calc(17px * var(--font-scale));
+  line-height: 1.2;
+}
+.save-option-text small {
+  font-size: calc(13px * var(--font-scale));
+  line-height: 1.35;
+  color: var(--muted);
+}
+.save-option-state {
+  flex: none;
+  font-size: calc(13px * var(--font-scale));
+  font-weight: 800;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.save-status {
+  line-height: 1.5;
+  font-size: calc(14px * var(--font-scale));
+}
