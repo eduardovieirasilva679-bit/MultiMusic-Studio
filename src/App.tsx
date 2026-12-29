@@ -902,7 +902,7 @@ function readRepeatPlan(): PersistedRepeatPlan {
 
 type ThemeId = "yamaha" | "ui24" | "x32" | "classico" | "roxo" | "vermelho" | "rosa" | "turquesa" | "preto" | "cinza" | "branco";
 type FontSizeId = "pequena" | "normal" | "grande" | "muito-grande";
-type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto" | "saidas";
+type TabId = "mixer" | "linha-do-tempo" | "tempo" | "eq" | "projeto" | "saidas";
 type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa" | "aovivo";
 
 /** Música da setlist: conjunto de faixas de áudio, como um projeto. */
@@ -9030,6 +9030,17 @@ export default function App() {
     }
   }, [visual]);
 
+  // Canal escolhido na página EQ (mesmo estado do painel; sem
+  // duplicar ajuste). Sem escolha válida, primeira faixa ou Master.
+  const eqSelection: { kind: "track"; trackId: string } | { kind: "master" } =
+    fxPanel &&
+    (fxPanel.kind === "master" ||
+      tracks.some((t) => t.id === (fxPanel as { trackId: string }).trackId))
+      ? fxPanel
+      : tracks[0]
+        ? { kind: "track", trackId: tracks[0].id }
+        : { kind: "master" };
+
   // Páginas da mesa abertas pela engrenagem, cada uma em tela própria.
   // O MIXER é a tela principal, sem faixa de abas ocupando altura.
   const deskPages: { id: TabId; label: string; description: string }[] = [
@@ -9042,6 +9053,11 @@ export default function App() {
       id: "tempo",
       label: "TEMPO/TOM",
       description: "BPM e tom em tempo real, cada um com seu quadrado",
+    },
+    {
+      id: "eq",
+      label: "EQ",
+      description: "Equalizador e compressor de cada canal e do Master",
     },
     {
       id: "saidas",
@@ -9066,6 +9082,11 @@ export default function App() {
     // só a página visível muda. O transporte continua visível embaixo.
     if (tab === "projeto") {
       void refreshStoredProjects();
+    }
+    if (tab === "eq" && !fxPanel) {
+      setFxPanel(
+        tracks[0] ? { kind: "track", trackId: tracks[0].id } : { kind: "master" }
+      );
     }
     if (tab === "saidas") {
       // Detecta quantos canais de saída o aparelho/interface aceita.
@@ -9180,7 +9201,7 @@ export default function App() {
     ? `Importando ${importing.done}/${importing.total}…`
     : tracks.length >= MAX_TRACKS
     ? `Limite ${MAX_TRACKS} faixas`
-    : "Importar faixas";
+    : "Importar arquivos";
 
   const importReportBox = importReport.length > 0 && (
     <div className="report-box" role="alert">
@@ -9350,13 +9371,14 @@ export default function App() {
      FREQ/Q/GAIN à direita; compressor com gráfico de transferência
      azul, ponto de threshold arrastável, faders RATIO/ATTACK/
      RELEASE/GAIN e medidores IN/OUT/COMP. */
-  const fxPanelRender = () => {
-    if (!fxPanel) return null;
+  type FxSelection = { kind: "track"; trackId: string } | { kind: "master" };
+  const fxPanelRender = (selection: FxSelection | null, embedded = false) => {
+    if (!selection) return null;
     const track =
-      fxPanel.kind === "track"
-        ? tracks.find((t) => t.id === fxPanel.trackId)
+      selection.kind === "track"
+        ? tracks.find((t) => t.id === selection.trackId)
         : undefined;
-    if (fxPanel.kind === "track" && !track) return null;
+    if (selection.kind === "track" && !track) return null;
     const fx = track ? fxForTrack(track) : masterFx;
     const title = track ? track.name : "MASTER";
     const band = fx.bands[fxBand];
@@ -9495,28 +9517,29 @@ export default function App() {
         <span>{label}</span>
       </div>
     );
-    return (
-      <div className="color-picker-backdrop" onClick={() => setFxPanel(null)}>
+    const panel = (
         <div
-          className="fx-panel"
-          role="dialog"
+          className={`fx-panel${embedded ? " fx-panel-embedded" : ""}`}
+          role={embedded ? "region" : "dialog"}
           aria-label={`Equalizador e compressor de ${title}`}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => {
-            if (e.key === "Escape") setFxPanel(null);
+            if (e.key === "Escape" && !embedded) setFxPanel(null);
           }}
         >
           <div className="color-picker-head">
             <strong>EQ + Compressor</strong>
             <span className="muted">{title}</span>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              onClick={() => setFxPanel(null)}
-              aria-label="Fechar o painel de EQ e compressor"
-            >
-              ✕
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => setFxPanel(null)}
+                aria-label="Fechar o painel de EQ e compressor"
+              >
+                ✕
+              </button>
+            )}
           </div>
           <div className="fx-tabs" role="tablist" aria-label="Equalizador ou compressor">
             <button
@@ -9840,6 +9863,12 @@ export default function App() {
             continua limpa no arquivo — o efeito é só do projeto.
           </small>
         </div>
+    );
+    return embedded ? (
+      panel
+    ) : (
+      <div className="color-picker-backdrop" onClick={() => setFxPanel(null)}>
+        {panel}
       </div>
     );
   };
@@ -9848,22 +9877,13 @@ export default function App() {
       <article className="channel-strip channel-master" aria-label="Canal master">
         {dbDisplay("master", volumeMaster, setVolumeMaster, "Volume master", masterClip, "channel-db-master")}
         <div className="master-spacer" aria-hidden="true" />
-        <div className="channel-buttons channel-buttons-master">
+        <div className="channel-buttons channel-buttons-master channel-buttons-single">
           <button
             className="toggle-btn toggle-repeat"
             onClick={() => setVolumeMaster(1)}
             aria-label="Master em 100 por cento"
           >
             100%
-          </button>
-          <button
-            className={`toggle-btn toggle-fx${isFxActive(masterFx) ? " toggle-on" : ""}`}
-            aria-pressed={isFxActive(masterFx)}
-            aria-label="Equalizador e compressor do Master"
-            title="EQ e compressor do Master"
-            onClick={() => setFxPanel({ kind: "master" })}
-          >
-            FX
           </button>
         </div>
         <div className="channel-fader-row">
@@ -11894,7 +11914,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · placa, EQ e compressor
+                Versão 2026.12.29 · página EQ na engrenagem
               </p>
             </div>
           </div>
@@ -12104,8 +12124,8 @@ export default function App() {
           aria-haspopup="menu"
           aria-expanded={deskMenuOpen}
           aria-controls="desk-menu"
-          aria-label="Abrir menu da mesa: Edições do projeto, Tempo/Tom, Saídas e Projeto"
-          title="Edições do projeto, Tempo/Tom, Saídas e Projeto"
+          aria-label="Abrir menu da mesa: Edições do projeto, Tempo/Tom, EQ, Saídas e Projeto"
+          title="Edições do projeto, Tempo/Tom, EQ, Saídas e Projeto"
         >
           <MenuIcon id="configuracoes" />
         </button>
@@ -13880,7 +13900,7 @@ export default function App() {
                         onChange={(pan) => updateTrack(track.id, { pan })}
                         label={`Pan da faixa ${track.name}`}
                       />
-                      <div className="channel-buttons channel-buttons-fx">
+                      <div className="channel-buttons">
                         <button
                           className={`toggle-btn toggle-mute${track.mute ? " toggle-on" : ""}`}
                           aria-pressed={track.mute}
@@ -13905,15 +13925,6 @@ export default function App() {
                           onClick={() => updateTrack(track.id, { repeat: !track.repeat })}
                         >
                           RPT
-                        </button>
-                        <button
-                          className={`toggle-btn toggle-fx${isFxActive(fxForTrack(track)) ? " toggle-on" : ""}`}
-                          aria-pressed={isFxActive(fxForTrack(track))}
-                          aria-label={`Equalizador e compressor da faixa ${track.name}`}
-                          title="EQ e compressor"
-                          onClick={() => setFxPanel({ kind: "track", trackId: track.id })}
-                        >
-                          FX
                         </button>
                       </div>
                       <div className="channel-fader-row">
@@ -14119,7 +14130,6 @@ export default function App() {
 
               </div>
             )}
-            {fxPanel && fxPanelRender()}
             {colorPickerTrackId &&
               (() => {
                 const pickerTrack = tracks.find(
@@ -15963,6 +15973,80 @@ export default function App() {
                 posição atual. No Modo ao vivo, a próxima música só entra
                 depois da programação inteira.
               </small>
+            </div>
+          </section>
+        )}
+
+        {activeTab === "eq" && (
+          <section
+            id="panel-eq"
+            aria-label="Equalizador e compressor por canal"
+            className="panel panel-scroll"
+          >
+            <div className="card eq-page-card">
+              <div className="card-head">
+                <h2>EQ</h2>
+                <strong className="accent-text">
+                  {eqSelection.kind === "master"
+                    ? "MASTER"
+                    : tracks.find((t) => t.id === eqSelection.trackId)?.name}
+                </strong>
+              </div>
+              <p className="muted">
+                Escolha o canal e ajuste o equalizador e o compressor
+                ouvindo a música tocar — o transporte continua embaixo.
+                Vale ao vivo, na exportação e no projeto salvo.
+              </p>
+              <div
+                className="eq-channel-list"
+                role="radiogroup"
+                aria-label="Escolher o canal do EQ"
+              >
+                {tracks.map((track, index) => {
+                  const selected =
+                    eqSelection.kind === "track" &&
+                    eqSelection.trackId === track.id;
+                  const active = isFxActive(fxForTrack(track));
+                  return (
+                    <button
+                      key={track.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`eq-channel-chip${selected ? " eq-channel-chip-on" : ""}`}
+                      onClick={() =>
+                        setFxPanel({ kind: "track", trackId: track.id })
+                      }
+                    >
+                      <span
+                        className="outputs-dot"
+                        style={{ background: track.color }}
+                        aria-hidden="true"
+                      />
+                      {index + 1} {track.name}
+                      {active ? <small> · FX ligado</small> : null}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={eqSelection.kind === "master"}
+                  className={`eq-channel-chip eq-channel-master${eqSelection.kind === "master" ? " eq-channel-chip-on" : ""}`}
+                  onClick={() => setFxPanel({ kind: "master" })}
+                >
+                  MASTER
+                  {isFxActive(masterFx) ? <small> · FX ligado</small> : null}
+                </button>
+              </div>
+              {tracks.length === 0 && (
+                <p className="muted">
+                  Sem faixas ainda: você já pode ajustar o EQ e o
+                  compressor do Master. Importe as faixas no mixer e
+                  cada canal aparece aqui.
+                </p>
+              )}
+              {fxPanelRender(eqSelection, true)}
             </div>
           </section>
         )}

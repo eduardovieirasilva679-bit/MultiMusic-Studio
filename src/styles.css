@@ -4545,7 +4545,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 }
 
 /* ---------- Mixer no layout novo (imagem do usuário) ----------
-   Topo numa linha só: ☰ + selo "Mixer" | Importar faixas + engrenagem.
+   Topo numa linha só: ☰ + selo "Mixer" | Importar arquivos + engrenagem.
    Cima: pistas das faixas listadas (nome à esquerda + forma de onda).
    Divisória horizontal marcada. Baixo: faders com o nome EMBAIXO. */
 .app-header {
@@ -8188,3 +8188,32 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .fx-meter-track { min-height: 108px; }
 }
 
+
+/* Página EQ na engrenagem: lista de canais + painel embutido */
+.eq-page-card { display: grid; gap: 10px; }
+.eq-channel-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.eq-channel-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: 40px; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--input-bg);
+  color: var(--text); font-weight: 800; cursor: pointer;
+  font-size: calc(13px * var(--font-scale));
+}
+.eq-channel-chip small { color: var(--accent); font-weight: 800; }
+.eq-channel-chip-on {
+  background: var(--accent); border-color: var(--accent);
+  color: var(--on-accent);
+}
+.eq-channel-chip-on small { color: var(--on-accent); }
+.eq-channel-master { border-style: dashed; }
+.fx-panel-embedded {
+  width: 100%; max-height: none; overflow: visible;
+  box-shadow: none;
+}
+.channel-buttons-single { grid-template-columns: 1fr; }
+.channel-buttons .toggle-rpt { grid-column: 1 / -1; }
+@media (max-width: 560px) {
+  .fx-panel-embedded .fx-vfader { width: 38px; }
+  .fx-panel-embedded .fx-rail { padding: 8px 2px; gap: 2px; }
+  .fx-panel-embedded .fx-vfader strong { min-width: 34px; }
+}
