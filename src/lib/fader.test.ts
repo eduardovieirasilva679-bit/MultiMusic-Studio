@@ -5,6 +5,7 @@ import {
   formatDbDisplay,
   formatPan,
   MAX_VOLUME,
+  panCrossDelayMix,
   panMatrix,
   snapPan,
   volumeToDb,
@@ -83,6 +84,16 @@ describe("fader de mesa", () => {
     expect(panMatrix(-0.5, 2).rightToLeft).toBeGreaterThan(0);
     expect(panMatrix(Number.NaN, 2)).toEqual(panMatrix(0, 2));
     expect(panMatrix(9, 2)).toEqual(panMatrix(1, 2));
+  });
+
+  it("atraso anti-cancelamento só entra perto dos extremos (sem filtro pente)", () => {
+    expect(panCrossDelayMix(0)).toBe(0);
+    expect(panCrossDelayMix(0.5)).toBe(0);
+    expect(panCrossDelayMix(-0.7)).toBe(0);
+    expect(panCrossDelayMix(0.85)).toBeCloseTo(0.5, 10);
+    expect(panCrossDelayMix(1)).toBe(1);
+    expect(panCrossDelayMix(-1)).toBe(1);
+    expect(panCrossDelayMix(Number.NaN)).toBe(0);
   });
 
   it("pan encaixa no centro perto de zero e limita a faixa", () => {

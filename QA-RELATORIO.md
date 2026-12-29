@@ -2068,3 +2068,9 @@ Validação: tsc limpo, 35 suítes / 315 testes, build OK. Selo: "Versão 2026.1
 Pendente de aparelho real: capa no iPad/celular do usuário, voz guia anunciando, pan no fone, pinça, gravação com placa, travada/ruído com as faixas dele. Pendente de código (não bloqueante): teto/cancelamento de exportação gigante, clique gerado pelo Master/retorno, identidade de faixa por nome de arquivo, quota do localStorage para capas da setlist.
 
 Segunda rodada (libs): clipEdit dividir/cortar sem sobrepor nem perder fade/"até o final", segmentos infinitos sem empilhar, motor tempo real sem eco após silêncio e busca WSOLA normalizada, importação robusta a concorrência inválida, WAV placeholder/float NaN, voz masculina não casa "female", loop/tap tempo seguros, repetições infinitas, PAD normalizado, clamps de fader, índices NaN, click2/drums01 fora da análise harmônica, exportação WAV validada.
+
+## Ruído só com faixas (2026-12-29, vídeo Furioso oceano 15 faixas)
+- Vídeo: energia alta em agudos, crest baixo; cadeia no centro transparente no null test offline (15 faixas, dif. máx. 2,4e-7).
+- Causa medida: atraso de 0,5 ms no caminho cruzado do pan somado ao direto = filtro pente, entalhes de −9,5 dB em 1/3/5 kHz com pan 50%. Correção: cruzado direto até 70%, atraso em crossfade só rumo aos extremos (antifase continua audível no extremo). Depois: resposta plana 1,5 em 500 Hz–5 kHz.
+- Carga: FX desligado não cria nós; roteador cria só ganhos da rota; stop desconecta FX/saída — menos nós por faixa, menos risco de estalo por CPU com muitas faixas longas.
+- Pendente aparelho: confirmar ruído sumiu com as faixas dele; se persistir, medir clipping da soma (15 faixas em 0 dB) e CPU do aparelho.

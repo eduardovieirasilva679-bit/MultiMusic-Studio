@@ -113,6 +113,22 @@ export function panMatrix(
   };
 }
 
+/**
+ * Quanto do caminho cruzado do pan passa pelo atraso curto anti-
+ * cancelamento (0 = direto, 1 = atrasado). O atraso de 0,5 ms somado
+ * ao caminho direto cria filtro pente (entalhes em 1/3/5 kHz) —
+ * coloração/ruído audível com pan moderado. Ele só é necessário nos
+ * extremos, onde L+R somam de um lado só e conteúdo antifase
+ * cancelaria; abaixo de 70% o cruzado vai direto, sem pente.
+ */
+export function panCrossDelayMix(pan: number): number {
+  const a = Math.abs(Number.isNaN(pan) ? 0 : Math.max(-1, Math.min(1, pan)));
+  if (a <= 0.7) return 0;
+  if (a >= 1) return 1;
+  const t = (a - 0.7) / 0.3;
+  return t * t * (3 - 2 * t);
+}
+
 /** Ímã no centro do pan: perto de 0, encaixa em 0 (duplo toque também centra). */
 export function snapPan(pan: number, threshold = 0.04): number {
   if (Number.isNaN(pan)) return 0;

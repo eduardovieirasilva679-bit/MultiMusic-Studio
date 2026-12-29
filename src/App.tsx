@@ -233,6 +233,7 @@ import {
   formatDbDisplay,
   MAX_VOLUME,
   formatPan,
+  panCrossDelayMix,
   panMatrix,
   parseDbInput,
   snapPan,
@@ -503,15 +504,16 @@ function createPanChain(
   const gainLR = context.createGain();
   const gainRL = context.createGain();
   const gainRR = context.createGain();
+  const gainLRd = context.createGain();
+  const gainRLd = context.createGain();
   const output = context.createChannelMerger(2);
-  // Atraso curto (0,5 ms) só nos caminhos CRUZADOS: nos extremos a
-  // matriz soma L+R de um lado só, e se o conteúdo dos dois canais
-  // estiver invertido um em relação ao outro (R = −L, stem fora de
-  // fase), a soma cancela e o som SOME no fone — reproduzido ao
-  // vivo: centro RMS 0,283/0,283 -> R100 e L100 RMS 0/0. Com o
-  // atraso, o conteúdo cruzado não cancela o direto e continua
-  // audível do lado escolhido. No centro os ganhos cruzados são 0,
-  // então o estéreo original fica intacto, sem atraso audível.
+  // Atraso curto (0,5 ms) só nos caminhos CRUZADOS e só perto dos
+  // extremos (panCrossDelayMix): nos extremos a matriz soma L+R de
+  // um lado só, e conteúdo antifase (R = −L) cancelaria e sumiria
+  // no fone. Mas atraso somado ao direto cria filtro pente
+  // (entalhes em 1/3/5 kHz) — ruído/coloração com pan moderado,
+  // relatado tocando só as faixas. Abaixo de 70% o cruzado vai
+  // direto; o atrasado entra em crossfade só rumo ao extremo.
   const delayLR = context.createDelay(0.01);
   delayLR.delayTime.value = 0.0005;
   const delayRL = context.createDelay(0.01);
@@ -519,21 +521,28 @@ function createPanChain(
   input.connect(splitter);
   splitter.connect(gainLL, 0);
   splitter.connect(gainLR, 0);
+  splitter.connect(gainLRd, 0);
   splitter.connect(gainRL, 1);
+  splitter.connect(gainRLd, 1);
   splitter.connect(gainRR, 1);
   gainLL.connect(output, 0, 0);
-  gainRL.connect(delayRL);
+  gainRL.connect(output, 0, 0);
+  gainRLd.connect(delayRL);
   delayRL.connect(output, 0, 0);
-  gainLR.connect(delayLR);
+  gainLR.connect(output, 0, 1);
+  gainLRd.connect(delayLR);
   delayLR.connect(output, 0, 1);
   gainRR.connect(output, 0, 1);
   const apply = (value: number, atTime?: number) => {
     const m = panMatrix(value, channels);
+    const delayed = panCrossDelayMix(value);
     input.gain.value = m.inputScale;
     const pairs: Array<[GainNode, number]> = [
       [gainLL, m.leftToLeft],
-      [gainLR, m.leftToRight],
-      [gainRL, m.rightToLeft],
+      [gainLR, m.leftToRight * (1 - delayed)],
+      [gainLRd, m.leftToRight * delayed],
+      [gainRL, m.rightToLeft * (1 - delayed)],
+      [gainRLd, m.rightToLeft * delayed],
       [gainRR, m.rightToRight],
     ];
     for (const [node, target] of pairs) {
@@ -560,6 +569,8 @@ function createPanChain(
         gainLR.disconnect();
         gainRL.disconnect();
         gainRR.disconnect();
+        gainLRd.disconnect();
+        gainRLd.disconnect();
         delayLR.disconnect();
         delayRL.disconnect();
         output.disconnect();
@@ -612,20 +623,29 @@ function createOutputRouter(
     channel: number;
     kind: "left" | "rightDirect" | "rightSummed";
   };
-  const entries: RouteEntry[] = [];
-  for (let channel = 0; channel < MAX_OUTPUT_CHANNELS; channel += 1) {
-    const gl = context.createGain();
-    const grd = context.createGain();
-    const grs = context.createGain();
-    gl.gain.value = 0;
-    grd.gain.value = 0;
-    grs.gain.value = 0;
-    entries.push(
-      { node: gl, source: splitter, sourceChannel: 0, channel, kind: "left" },
-      { node: grd, source: splitter, sourceChannel: 1, channel, kind: "rightDirect" },
-      { node: grs, source: delayR, sourceChannel: 0, channel, kind: "rightSummed" }
-    );
-  }
+  // Nós criados sob demanda: no Principal são só 2 ganhos por faixa
+  // (antes eram 36 nós criados por faixa, 540 num projeto de 15).
+  const entryMap = new Map<string, RouteEntry>();
+  const entryFor = (
+    channel: number,
+    kind: RouteEntry["kind"]
+  ): RouteEntry => {
+    const key = `${channel}:${kind}`;
+    let entry = entryMap.get(key);
+    if (!entry) {
+      const node = context.createGain();
+      node.gain.value = 0;
+      entry = {
+        node,
+        source: kind === "rightSummed" ? delayR : splitter,
+        sourceChannel: kind === "left" ? 0 : kind === "rightDirect" ? 1 : 0,
+        channel,
+        kind,
+      };
+      entryMap.set(key, entry);
+    }
+    return entry;
+  };
   const connected = new Set<RouteEntry>();
   let routeToken = 0;
   const apply = (next: OutputRoute, max: number, atTime?: number) => {
@@ -644,7 +664,13 @@ function createOutputRouter(
           : effective === "principal"
             ? 0
             : gains.right[entry.channel];
-    const needed = entries.filter((entry) => targetOf(entry) > 0);
+    const needed: RouteEntry[] = [];
+    for (let channel = 0; channel < MAX_OUTPUT_CHANNELS; channel += 1) {
+      (["left", "rightDirect", "rightSummed"] as const).forEach((kind) => {
+        const probe = { channel, kind } as RouteEntry;
+        if (targetOf(probe) > 0) needed.push(entryFor(channel, kind));
+      });
+    }
     const token = ++routeToken;
     for (const entry of needed) {
       if (!connected.has(entry)) {
@@ -711,49 +737,62 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
     return node;
   };
   const input = discrete(context.createGain());
-  const hpf = discrete(context.createBiquadFilter());
-  hpf.type = "highpass";
-  hpf.Q.value = 0.707;
-  const filters = EQ_BAND_TYPES.map((type) => {
-    const filter = discrete(context.createBiquadFilter());
-    filter.type = type;
-    return filter;
-  });
-  const comp = discrete(context.createDynamicsCompressor());
-  comp.knee.value = 8;
-  const color = discrete(context.createWaveShaper());
-  try {
-    color.oversample = "2x";
-  } catch {
-    /* sem oversample no aparelho: segue sem */
-  }
-  color.curve = compColorCurve(0);
-  const tone = discrete(context.createBiquadFilter());
-  tone.type = "highshelf";
-  tone.gain.value = 0;
-  const makeup = discrete(context.createGain());
   const output = discrete(context.createGain());
-  // Bypass de verdade: sem nenhum efeito ligado (o caso comum, só
-  // as faixas tocando), o som passa direto entrada->saída e a
-  // cadeia de FX fica DESCONECTADA — biquads, compressor e o
-  // WaveShaper com oversample não processam nada. Antes, mesmo
-  // desligados, eles processavam cada faixa e pesavam no celular
-  // com muitas faixas longas (travada/ruído relatados). Ligar/
-  // desligar cruza os ganhos em ~30 ms para não dar clique.
+  // Bypass de verdade e preguiçoso: sem efeito ligado (o caso comum,
+  // só as faixas tocando) os nós de EQ/comp nem são CRIADOS — antes
+  // cada faixa carregava ~10 nós de FX mesmo desligados, pesando no
+  // celular com 15 faixas longas (travada/ruído). Ligar cria a
+  // cadeia e cruza os ganhos em ~30 ms para não dar clique.
   const bypassGain = discrete(context.createGain());
   const fxGain = discrete(context.createGain());
+  fxGain.gain.value = 0;
   input.connect(bypassGain);
   bypassGain.connect(output);
-  hpf.connect(filters[0]);
-  filters[0].connect(filters[1]);
-  filters[1].connect(filters[2]);
-  filters[2].connect(filters[3]);
-  filters[3].connect(comp);
-  comp.connect(color);
-  color.connect(tone);
-  tone.connect(makeup);
-  makeup.connect(fxGain);
   fxGain.connect(output);
+  type FxNodes = {
+    hpf: BiquadFilterNode;
+    filters: BiquadFilterNode[];
+    comp: DynamicsCompressorNode;
+    color: WaveShaperNode;
+    tone: BiquadFilterNode;
+    makeup: GainNode;
+  };
+  let nodes: FxNodes | null = null;
+  const ensureNodes = (): FxNodes => {
+    if (nodes) return nodes;
+    const hpf = discrete(context.createBiquadFilter());
+    hpf.type = "highpass";
+    hpf.Q.value = 0.707;
+    const filters = EQ_BAND_TYPES.map((type) => {
+      const filter = discrete(context.createBiquadFilter());
+      filter.type = type;
+      return filter;
+    });
+    const comp = discrete(context.createDynamicsCompressor());
+    comp.knee.value = 8;
+    const color = discrete(context.createWaveShaper());
+    try {
+      color.oversample = "2x";
+    } catch {
+      /* sem oversample no aparelho: segue sem */
+    }
+    color.curve = compColorCurve(0);
+    const tone = discrete(context.createBiquadFilter());
+    tone.type = "highshelf";
+    tone.gain.value = 0;
+    const makeup = discrete(context.createGain());
+    hpf.connect(filters[0]);
+    filters[0].connect(filters[1]);
+    filters[1].connect(filters[2]);
+    filters[2].connect(filters[3]);
+    filters[3].connect(comp);
+    comp.connect(color);
+    color.connect(tone);
+    tone.connect(makeup);
+    makeup.connect(fxGain);
+    nodes = { hpf, filters, comp, color, tone, makeup };
+    return nodes;
+  };
   let lastDrive = 0;
   let fxConnected = false;
   let fxSwitchToken = 0;
@@ -765,6 +804,13 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
         param.setTargetAtTime(target, atTime, 0.02);
       }
     };
+    const fxOn = next.eqEnabled || next.compEnabled || next.hpfEnabled;
+    if (!fxOn && !nodes) {
+      fxGain.gain.value = 0;
+      bypassGain.gain.value = 1;
+      return;
+    }
+    const { hpf, filters, comp, color, tone, makeup } = ensureNodes();
     // Corte de graves (HPF) independente do EQ: desligado vira
     // allpass (transparente), ligado corta abaixo de hpfFreq.
     hpf.type = next.hpfEnabled ? "highpass" : "allpass";
@@ -798,7 +844,6 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
         ? Math.pow(10, next.makeup / 20) * compColorCompensation(eff.drive)
         : 1
     );
-    const fxOn = next.eqEnabled || next.compEnabled || next.hpfEnabled;
     const token = ++fxSwitchToken;
     if (fxOn && !fxConnected) {
       fxConnected = true;
@@ -845,7 +890,9 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
     output,
     setFx: apply,
     reductionDb: () =>
-      typeof comp.reduction === "number" ? comp.reduction : 0,
+      nodes && typeof nodes.comp.reduction === "number"
+        ? nodes.comp.reduction
+        : 0,
   };
 }
 
@@ -6202,7 +6249,11 @@ export default function App() {
       try {
         n.planGain.disconnect();
         n.gain.disconnect();
+        n.fx.input.disconnect();
+        n.fx.output.disconnect();
         n.pan.disconnect();
+        n.output.input.disconnect();
+        n.output.output.disconnect();
         n.analyser.disconnect();
       } catch {
         /* já desconectados */
@@ -14538,7 +14589,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · varredura de erros, capa pelo nome e menu sem exemplo
+                Versão 2026.12.29 · ruído corrigido: pan sem filtro pente e cadeia leve
               </p>
             </div>
           </div>

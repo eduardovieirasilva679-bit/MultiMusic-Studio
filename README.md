@@ -962,3 +962,5 @@ Selo: “Versão 2026.12.29 · tutorial guiado e capa pelo nome” (local, sem p
   (resposta real da API; navegador de teste sem saída direta).
 
 > 29/12/2026: varredura completa de QA (ver `QA-RELATORIO.md`) — correções de salvamento/ao vivo/undo/gravação, busca de capa pelo nome e menu principal sem o card do projeto de exemplo (acessível pelo tutorial). Selo nas Configurações: "Versão 2026.12.29 · varredura de erros, capa pelo nome e menu sem exemplo".
+
+- 2026-12-29 ruído só com faixas: atraso anti-cancelamento do pan criava filtro pente (entalhes −9,5 dB em 1/3/5 kHz medidos offline com pan 50%); agora o cruzado vai direto até 70% e o atraso entra só rumo aos extremos. Cadeia leve: FX sem efeito nem cria nós, roteador de saída cria só os ganhos da rota (2/faixa no Principal, antes 36), parar desconecta FX/saída. Cadeia no centro medida transparente (dif. máx. 2,4e-7 vs soma direta, 15 faixas).
