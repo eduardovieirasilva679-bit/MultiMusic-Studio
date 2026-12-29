@@ -2,6 +2,7 @@ import {
   COMP_PRESETS,
   EQ_PRESETS,
   eqResponseDb,
+  hpfResponseDb,
   isFxActive,
   sanitizeChannelFx,
   sanitizeFxMap,
@@ -11,6 +12,8 @@ describe("EQ e compressor por canal", () => {
   it("padrão desligado e plano; lixo volta ao padrão", () => {
     const fx = sanitizeChannelFx(null);
     expect(fx.eqEnabled).toBe(false);
+    expect(fx.hpfEnabled).toBe(false);
+    expect(fx.hpfFreq).toBe(80);
     expect(fx.compEnabled).toBe(false);
     expect(fx.bands).toHaveLength(4);
     expect(isFxActive(fx)).toBe(false);
@@ -64,5 +67,47 @@ describe("EQ e compressor por canal", () => {
     expect(Math.abs(eqResponseDb(fx.bands, 200))).toBeLessThan(1);
     expect(eqResponseDb(fx.bands, 12000, false)).toBe(0);
     expect(isFxActive(fx)).toBe(true);
+  });
+});
+
+describe("corte de graves (HPF)", () => {
+  it("faixa de 20 Hz a 1 kHz, sanitizada e guardada", () => {
+    expect(sanitizeChannelFx({ hpfEnabled: true, hpfFreq: 5 }).hpfFreq).toBe(20);
+    expect(
+      sanitizeChannelFx({ hpfEnabled: true, hpfFreq: 5000 }).hpfFreq
+    ).toBe(1000);
+    const fx = sanitizeChannelFx({ hpfEnabled: true, hpfFreq: 120 });
+    expect(fx.hpfEnabled).toBe(true);
+    expect(fx.hpfFreq).toBe(120);
+    expect(isFxActive(fx)).toBe(true);
+    // Projeto antigo sem HPF abre desligado, sem quebrar.
+    expect(sanitizeChannelFx({ eqEnabled: true }).hpfEnabled).toBe(false);
+  });
+
+  it("curva: corta abaixo da frequência e preserva acima", () => {
+    // -3 dB na frequência de corte, queda forte uma oitava abaixo.
+    expect(hpfResponseDb(100, 100)).toBeCloseTo(-3, 0);
+    expect(hpfResponseDb(50, 100)).toBeLessThan(-12);
+    expect(Math.abs(hpfResponseDb(1000, 100))).toBeLessThan(0.1);
+    expect(hpfResponseDb(50, 100, false)).toBe(0);
+    // Vale mesmo com o EQ de bandas desligado.
+    const fx = sanitizeChannelFx({ hpfEnabled: true, hpfFreq: 200 });
+    expect(
+      eqResponseDb(fx.bands, 50, false, { enabled: true, freq: 200 })
+    ).toBeLessThan(-20);
+    expect(
+      Math.abs(
+        eqResponseDb(fx.bands, 2000, false, { enabled: true, freq: 200 })
+      )
+    ).toBeLessThan(0.1);
+  });
+
+  it("presets de voz e limpar graves ligam o HPF", () => {
+    const voz = EQ_PRESETS.find((p) => p.id === "voz");
+    const limpar = EQ_PRESETS.find((p) => p.id === "limpar-graves");
+    const plano = EQ_PRESETS.find((p) => p.id === "plano");
+    expect(voz?.hpfEnabled).toBe(true);
+    expect(limpar?.hpfFreq).toBe(100);
+    expect(plano?.hpfEnabled).toBe(false);
   });
 });

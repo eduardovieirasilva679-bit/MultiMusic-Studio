@@ -8103,6 +8103,24 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 .fx-band-2 { fill: #b06bff; }
 .fx-band-3 { fill: #ffd23c; }
 .fx-threshold-point { fill: #ff8a3c; stroke: #fff; stroke-width: 2.5; cursor: grab; }
+.fx-hpf-point { fill: #38b6ff; stroke: #fff; stroke-width: 3; cursor: grab; }
+.fx-hpf-point-off { opacity: .45; }
+.fx-hpf-num {
+  fill: #06283d; font-size: 16px; font-weight: 900; pointer-events: none;
+}
+.fx-hpf-shade { fill: rgb(56 182 255 / 0.13); }
+.fx-hpf-line { stroke: #38b6ff; stroke-width: 2; stroke-dasharray: 7 6; }
+.fx-hpf-row {
+  display: grid; grid-template-columns: auto 1fr 58px; align-items: center;
+  gap: 8px; font-size: calc(12px * var(--font-scale)); color: var(--muted);
+}
+.fx-hpf-row input[type="range"] { min-width: 0; width: 100%; accent-color: #38b6ff; }
+.fx-hpf-row strong { color: var(--text); text-align: right; }
+.fx-hpf-toggle { white-space: nowrap; }
+@media (max-width: 560px) {
+  .fx-hpf-row { grid-template-columns: 1fr 52px; }
+  .fx-hpf-toggle { grid-column: 1 / -1; min-height: 40px; }
+}
 .fx-point-num {
   fill: #101216; font-size: 19px; font-weight: 900; pointer-events: none;
 }

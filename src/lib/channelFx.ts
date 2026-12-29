@@ -2,7 +2,8 @@
  * EQ paramétrico de 4 bandas + compressor por canal, estilo mesa
  * digital (desenho próprio): graves (shelf), médios-graves e
  * médios-agudos (paramétricos) e agudos (shelf), cada banda com
- * frequência, ganho e Q; compressor com threshold, ratio, attack,
+ * frequência, ganho e Q, mais corte de graves (HPF) arrastável
+ * estilo mesa digital; compressor com threshold, ratio, attack,
  * release e ganho de saída. Guardado por faixa (nome do arquivo) e
  * no Master, vale ao vivo, na exportação e no projeto salvo.
  */
@@ -12,6 +13,9 @@ export type EqBand = { freq: number; gain: number; q: number };
 export type ChannelFx = {
   eqEnabled: boolean;
   bands: [EqBand, EqBand, EqBand, EqBand];
+  /** Corte de graves (HPF), independente do EQ de bandas. */
+  hpfEnabled: boolean;
+  hpfFreq: number; // Hz, 20..1000
   compEnabled: boolean;
   threshold: number; // dB, -60..0
   ratio: number; // 1..20
@@ -34,8 +38,13 @@ export const EQ_BAND_TYPES: BiquadFilterType[] = [
   "highshelf",
 ];
 
+export const HPF_MIN_FREQ = 20;
+export const HPF_MAX_FREQ = 1000;
+
 export const DEFAULT_CHANNEL_FX: ChannelFx = {
   eqEnabled: false,
+  hpfEnabled: false,
+  hpfFreq: 80,
   bands: [
     { freq: 100, gain: 0, q: 0.7 },
     { freq: 400, gain: 0, q: 1 },
@@ -74,6 +83,10 @@ export function sanitizeChannelFx(raw: unknown): ChannelFx {
   return {
     eqEnabled: r.eqEnabled === true,
     bands,
+    hpfEnabled: r.hpfEnabled === true,
+    hpfFreq: Math.round(
+      clampNum(r.hpfFreq, HPF_MIN_FREQ, HPF_MAX_FREQ, d.hpfFreq)
+    ),
     compEnabled: r.compEnabled === true,
     threshold: Math.round(clampNum(r.threshold, -60, 0, d.threshold)),
     ratio: Math.round(clampNum(r.ratio, 1, 20, d.ratio) * 10) / 10,
@@ -96,16 +109,26 @@ export function sanitizeFxMap(
 
 export function isFxActive(fx: ChannelFx): boolean {
   return (
-    (fx.eqEnabled && fx.bands.some((b) => b.gain !== 0)) || fx.compEnabled
+    (fx.eqEnabled && fx.bands.some((b) => b.gain !== 0)) ||
+    fx.hpfEnabled ||
+    fx.compEnabled
   );
 }
 
-export type EqPreset = { id: string; label: string; bands: ChannelFx["bands"] };
+export type EqPreset = {
+  id: string;
+  label: string;
+  bands: ChannelFx["bands"];
+  hpfEnabled: boolean;
+  hpfFreq: number;
+};
 
 export const EQ_PRESETS: EqPreset[] = [
   {
     id: "plano",
     label: "Plano",
+    hpfEnabled: false,
+    hpfFreq: 80,
     bands: [
       { freq: 100, gain: 0, q: 0.7 },
       { freq: 400, gain: 0, q: 1 },
@@ -116,6 +139,8 @@ export const EQ_PRESETS: EqPreset[] = [
   {
     id: "voz",
     label: "Voz",
+    hpfEnabled: true,
+    hpfFreq: 80,
     bands: [
       { freq: 90, gain: -4, q: 0.7 },
       { freq: 300, gain: -2, q: 1 },
@@ -126,6 +151,8 @@ export const EQ_PRESETS: EqPreset[] = [
   {
     id: "violao",
     label: "Violão",
+    hpfEnabled: true,
+    hpfFreq: 70,
     bands: [
       { freq: 80, gain: -3, q: 0.7 },
       { freq: 250, gain: -2, q: 1 },
@@ -136,6 +163,8 @@ export const EQ_PRESETS: EqPreset[] = [
   {
     id: "teclado",
     label: "Teclado",
+    hpfEnabled: false,
+    hpfFreq: 80,
     bands: [
       { freq: 100, gain: 1, q: 0.7 },
       { freq: 400, gain: -1, q: 1 },
@@ -146,6 +175,8 @@ export const EQ_PRESETS: EqPreset[] = [
   {
     id: "bateria",
     label: "Bateria",
+    hpfEnabled: false,
+    hpfFreq: 80,
     bands: [
       { freq: 60, gain: 4, q: 0.7 },
       { freq: 400, gain: -3, q: 1 },
@@ -156,6 +187,8 @@ export const EQ_PRESETS: EqPreset[] = [
   {
     id: "limpar-graves",
     label: "Limpar graves",
+    hpfEnabled: true,
+    hpfFreq: 100,
     bands: [
       { freq: 120, gain: -8, q: 0.7 },
       { freq: 300, gain: -2, q: 1 },
@@ -187,13 +220,26 @@ export const COMP_PRESETS: CompPreset[] = [
  * curva): soma das contribuições shelf/paramétricas em escala log.
  * É desenho, não medição — o som quem faz é o BiquadFilterNode.
  */
+export function hpfResponseDb(
+  freq: number,
+  hpfFreq: number,
+  enabled = true
+): number {
+  if (!enabled || freq <= 0) return 0;
+  // Magnitude de um passa-altas Butterworth de 2ª ordem (Q 0,707),
+  // o mesmo filtro do BiquadFilterNode: -3 dB na frequência de corte.
+  const ratio = hpfFreq / freq;
+  return -10 * Math.log10(1 + Math.pow(ratio, 4));
+}
+
 export function eqResponseDb(
   bands: ChannelFx["bands"],
   freq: number,
-  enabled = true
+  enabled = true,
+  hpf?: { enabled: boolean; freq: number }
 ): number {
-  if (!enabled) return 0;
-  let total = 0;
+  let total = hpf ? hpfResponseDb(freq, hpf.freq, hpf.enabled) : 0;
+  if (!enabled) return total;
   bands.forEach((band, i) => {
     if (band.gain === 0) return;
     const octaves = Math.log2(freq / band.freq);

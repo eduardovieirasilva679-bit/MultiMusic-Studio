@@ -840,3 +840,16 @@ tutorial e EQ maior".
 
 Gráfico do EQ/COMP de ponta a ponta, sem margens mortas dos lados.
 Selo: "Versão 2026.12.29 · EQ de ponta a ponta".
+
+Corte de graves (HPF) no EQ (2026-12-29): função estilo mesa digital
+pedida a partir de vídeo do usuário — ponto azul **HPF** arrastável na
+esquerda do gráfico da página EQ, cortando os graves abaixo da
+frequência escolhida, de **20 Hz até 1 kHz** (confirmado pelo
+usuário). Nome na tela em português simples: **Corte de graves
+(HPF)**, com botão ligar/desligar, slider e valor em Hz visível; a
+curva acompanha e a área cortada fica sombreada. Independente do EQ
+de bandas (vale mesmo com o EQ desligado), por canal e no Master,
+ao vivo, na exportação e no projeto salvo (`hpfEnabled`/`hpfFreq` em
+`src/lib/channelFx.ts`; projeto antigo sem o campo abre desligado).
+Presets Voz (80 Hz) e Limpar graves (100 Hz) já ligam o corte; Plano
+desliga. Selo: "Versão 2026.12.29 · corte de graves (HPF) no EQ".

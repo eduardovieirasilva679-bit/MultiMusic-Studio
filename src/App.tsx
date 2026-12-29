@@ -127,6 +127,8 @@ import {
   EQ_BAND_LABELS,
   EQ_BAND_TYPES,
   EQ_PRESETS,
+  HPF_MAX_FREQ,
+  HPF_MIN_FREQ,
   eqResponseDb,
   formatFreq,
   isFxActive,
@@ -612,7 +614,8 @@ function createOutputRouter(
 
 /**
  * EQ paramétrico de 4 bandas + compressor de um canal, estilo mesa
- * digital: entrada -> graves/médios-graves/médios-agudos/agudos
+ * digital: entrada -> corte de graves (HPF, passa-altas) ->
+ * graves/médios-graves/médios-agudos/agudos
  * (BiquadFilter) -> compressor (DynamicsCompressor) -> ganho de
  * saída. Desligado = transparente (ganhos 0, ratio 1). Canais em
  * "discrete" para não misturar saídas extras da interface.
@@ -635,6 +638,9 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
     return node;
   };
   const input = discrete(context.createGain());
+  const hpf = discrete(context.createBiquadFilter());
+  hpf.type = "highpass";
+  hpf.Q.value = 0.707;
   const filters = EQ_BAND_TYPES.map((type) => {
     const filter = discrete(context.createBiquadFilter());
     filter.type = type;
@@ -644,7 +650,8 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
   comp.knee.value = 12;
   const makeup = discrete(context.createGain());
   const output = discrete(context.createGain());
-  input.connect(filters[0]);
+  input.connect(hpf);
+  hpf.connect(filters[0]);
   filters[0].connect(filters[1]);
   filters[1].connect(filters[2]);
   filters[2].connect(filters[3]);
@@ -659,6 +666,11 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
         param.setTargetAtTime(target, atTime, 0.02);
       }
     };
+    // Corte de graves (HPF) independente do EQ: desligado vira
+    // allpass (transparente), ligado corta abaixo de hpfFreq.
+    hpf.type = next.hpfEnabled ? "highpass" : "allpass";
+    set(hpf.frequency, next.hpfFreq);
+    set(hpf.Q, 0.707);
     filters.forEach((filter, i) => {
       const band = next.bands[i];
       set(filter.frequency, band.freq);
@@ -2171,6 +2183,9 @@ export default function App() {
   const [fxReduction, setFxReduction] = useState(0);
   const [fxTab, setFxTab] = useState<"eq" | "comp">("eq");
   const [fxBand, setFxBand] = useState(0);
+  const [fxDragTarget, setFxDragTarget] = useState<"hpf" | number | null>(
+    null
+  );
   const masterFxRef = useRef(masterFx);
   masterFxRef.current = masterFx;
   const masterFxChainRef = useRef<FxChain | null>(null);
@@ -9466,7 +9481,7 @@ export default function App() {
     { title: "Mixer", body: "Embaixo ficam os canais: volume no fader, pan, MUTE, SOLO e RPT. O MASTER fica fixo à esquerda. Toque no número de dB para digitar o volume.", where: "Canais embaixo" },
     { title: "Mover e cortar faixas", body: "Na vista Faixas, toque numa faixa: aparecem Mover, Cortar, Esticar, Dividir, Fade, Duplicar e Excluir na barra do play. Arraste o bloco e as bordas.", where: "Botão Faixas, acima da onda" },
     { title: "BPM e tom", body: "Na engrenagem, Tempo/Tom muda a velocidade sem mudar o tom, e o tom pelo nome (Am, G, C...) sem mudar a velocidade. Cada um só vale com seu quadrado marcado.", where: "Engrenagem → Tempo/Tom" },
-    { title: "EQ e compressor", body: "Na engrenagem, a página EQ tem gráfico grande: arraste os pontos coloridos e ajuste FREQ, Q e GAIN nos faders embaixo. A aba COMP é o compressor.", where: "Engrenagem → EQ" },
+    { title: "EQ e compressor", body: "Na engrenagem, a página EQ tem gráfico grande: arraste o ponto azul HPF para o corte de graves (20 Hz a 1 kHz), os pontos coloridos das bandas e ajuste FREQ, Q e GAIN nos faders embaixo. A aba COMP é o compressor.", where: "Engrenagem → EQ" },
     { title: "Gravar em Criar faixa", body: "Gravar é em Criar faixa, no menu: contagem falada 1-2-3-4, linha com os picos do som, até 5 faixas de 7 minutos, ouvindo as faixas ou individual.", where: "Menu → Criar faixa" },
     { title: "Salvar e Modo ao vivo", body: "O projeto salva com os áudios neste aparelho (automático ou manual nas Configurações). No Modo ao vivo, monte a sequência do show e uma música entra na outra sozinha.", where: "Menu → Modo ao vivo" },
     { title: "Agora é com você", body: "Teste por você mesmo neste projeto de exemplo: mexa em tudo, sem travas. Se bagunçar, um toque em ↺ Exemplo original volta tudo ao começo.", where: "Botão Testar agora" },
@@ -9745,7 +9760,13 @@ export default function App() {
       const freq = 20 * Math.pow(16000 / 20, i / 96);
       const db = Math.max(
         -15,
-        Math.min(15, eqResponseDb(fx.bands, freq, fx.eqEnabled))
+        Math.min(
+          15,
+          eqResponseDb(fx.bands, freq, fx.eqEnabled, {
+            enabled: fx.hpfEnabled,
+            freq: fx.hpfFreq,
+          })
+        )
       );
       return [freqToX(freq), gainToY(db)] as const;
     });
@@ -9764,19 +9785,41 @@ export default function App() {
         -15,
         Math.min(15, ((H / 2 - y) / (H / 2 - 18)) * 15)
       );
-      let nearest = fxBand;
+      // Ponto azul do corte de graves (HPF) na esquerda: arrastar
+      // ele move só a frequência do corte (20 Hz a 1 kHz) e liga.
+      const hpfX = freqToX(fx.hpfFreq);
+      const hpfY = gainToY(fx.hpfEnabled ? -3 : 0);
+      let target: "hpf" | number =
+        fxDragTarget ?? fxBand;
       if (event.type === "pointerdown") {
+        const distHpf = Math.hypot(x - hpfX, y - hpfY);
         let best = Infinity;
+        let nearest = fxBand;
         fx.bands.forEach((b, i) => {
-          const d = Math.abs(Math.log2(b.freq / freq));
+          const d = Math.hypot(
+            x - freqToX(b.freq),
+            y - gainToY(fx.eqEnabled ? b.gain : 0)
+          );
           if (d < best) {
             best = d;
             nearest = i;
           }
         });
-        setFxBand(nearest);
+        target = distHpf <= Math.max(56, best) ? "hpf" : nearest;
+        setFxDragTarget(target);
+        if (target !== "hpf") setFxBand(target);
       }
-      updateBand(nearest, {
+      if (target === "hpf") {
+        update({
+          ...fx,
+          hpfEnabled: true,
+          hpfFreq: Math.round(
+            Math.max(HPF_MIN_FREQ, Math.min(HPF_MAX_FREQ, freq))
+          ),
+        });
+        return;
+      }
+      updateBand(target, {
         freq: Math.round(freq),
         gain: Math.round(gain * 10) / 10,
       });
@@ -9887,7 +9930,7 @@ export default function App() {
               className={`fx-tab fx-tab-eq${fxTab === "eq" ? " fx-tab-on" : ""}`}
               onClick={() => setFxTab("eq")}
             >
-              EQ{fx.eqEnabled ? " ●" : ""}
+              EQ{fx.eqEnabled || fx.hpfEnabled ? " ●" : ""}
             </button>
             <button
               type="button"
@@ -9926,7 +9969,7 @@ export default function App() {
                   viewBox={`0 0 ${W} ${H}`}
                   preserveAspectRatio="none"
                   role="img"
-                  aria-label="Curva do equalizador. Arraste os pontos numerados para ajustar cada banda."
+                  aria-label="Curva do equalizador. Arraste o ponto azul HPF para o corte de graves e os pontos numerados para ajustar cada banda."
                   onPointerDown={(e) => {
                     e.currentTarget.setPointerCapture(e.pointerId);
                     dragEq(e);
@@ -9934,6 +9977,8 @@ export default function App() {
                   onPointerMove={(e) => {
                     if (e.buttons > 0) dragEq(e);
                   }}
+                  onPointerUp={() => setFxDragTarget(null)}
+                  onPointerCancel={() => setFxDragTarget(null)}
                 >
                   {[20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 16000].map(
                     (freq) => (
@@ -9953,8 +9998,42 @@ export default function App() {
                       </text>
                     </g>
                   ))}
+                  {fx.hpfEnabled && (
+                    <rect
+                      x="0"
+                      y="0"
+                      width={freqToX(fx.hpfFreq)}
+                      height={H}
+                      className="fx-hpf-shade"
+                    />
+                  )}
                   <path d={curveFill} className="fx-curve-fill" />
                   <path d={curve} className="fx-curve-white" fill="none" />
+                  {fx.hpfEnabled && (
+                    <line
+                      x1={freqToX(fx.hpfFreq)}
+                      y1="0"
+                      x2={freqToX(fx.hpfFreq)}
+                      y2={H}
+                      className="fx-hpf-line"
+                    />
+                  )}
+                  <g>
+                    <circle
+                      cx={freqToX(fx.hpfFreq)}
+                      cy={gainToY(fx.hpfEnabled ? -3 : 0)}
+                      r="27"
+                      className={`fx-hpf-point${fx.hpfEnabled ? "" : " fx-hpf-point-off"}`}
+                    />
+                    <text
+                      x={freqToX(fx.hpfFreq)}
+                      y={gainToY(fx.hpfEnabled ? -3 : 0) + 5}
+                      textAnchor="middle"
+                      className="fx-hpf-num"
+                    >
+                      HPF
+                    </text>
+                  </g>
                   {fx.bands.map((b, i) => (
                     <g key={i}>
                       <circle
@@ -10028,6 +10107,48 @@ export default function App() {
                   </button>
                 ))}
               </div>
+              <div
+                className="fx-hpf-row"
+                aria-label={`Corte de graves (HPF) de ${title}: ${fx.hpfEnabled ? `${fx.hpfFreq} Hz` : "desligado"}`}
+              >
+                <button
+                  type="button"
+                  className={`btn btn-small fx-hpf-toggle${fx.hpfEnabled ? " btn-primary" : " btn-ghost"}`}
+                  aria-pressed={fx.hpfEnabled}
+                  aria-label={`Corte de graves (HPF) de ${title}: ${fx.hpfEnabled ? "ligado" : "desligado"}`}
+                  onClick={() =>
+                    update({ ...fx, hpfEnabled: !fx.hpfEnabled })
+                  }
+                >
+                  Corte de graves (HPF) {fx.hpfEnabled ? "LIGADO" : "DESLIGADO"}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1000}
+                  step={1}
+                  value={Math.round(
+                    (Math.log2(fx.hpfFreq / HPF_MIN_FREQ) /
+                      Math.log2(HPF_MAX_FREQ / HPF_MIN_FREQ)) *
+                      1000
+                  )}
+                  aria-label={`Frequência do corte de graves (HPF) de ${title}, de 20 Hz a 1 kHz`}
+                  onChange={(e) =>
+                    update({
+                      ...fx,
+                      hpfEnabled: true,
+                      hpfFreq: Math.round(
+                        HPF_MIN_FREQ *
+                          Math.pow(
+                            HPF_MAX_FREQ / HPF_MIN_FREQ,
+                            Number(e.target.value) / 1000
+                          )
+                      ),
+                    })
+                  }
+                />
+                <strong>{formatFreq(fx.hpfFreq)}Hz</strong>
+              </div>
               <div className="fx-presets" aria-label="Presets de equalizador">
                 {EQ_PRESETS.map((preset) => (
                   <button
@@ -10035,7 +10156,13 @@ export default function App() {
                     type="button"
                     className="btn btn-ghost btn-small"
                     onClick={() =>
-                      update({ ...fx, eqEnabled: true, bands: preset.bands })
+                      update({
+                        ...fx,
+                        eqEnabled: true,
+                        bands: preset.bands,
+                        hpfEnabled: preset.hpfEnabled,
+                        hpfFreq: preset.hpfFreq,
+                      })
                     }
                   >
                     {preset.label}
@@ -12360,7 +12487,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · EQ de ponta a ponta
+                Versão 2026.12.29 · corte de graves (HPF) no EQ
               </p>
             </div>
           </div>

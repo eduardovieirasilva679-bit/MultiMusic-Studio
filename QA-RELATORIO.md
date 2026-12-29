@@ -1895,3 +1895,29 @@ de teste e capa. Fotos `qa-shots/salvamento-cartao-*.png`,
 - Foto do EQ no aparelho: gráfico só no meio com margens pretas ("estica para a direita e esquerda"). Causa: viewBox retrato 440×620 numa caixa 340×256 com preserveAspectRatio padrão (letterbox). Correção: viewBox acompanhando a caixa (retrato 680×512, paisagem 960×220) + `preserveAspectRatio="none"` nos gráficos EQ e COMP — curva de ponta a ponta.
 - `qa-shots/eq-ponta-a-ponta.mjs` — TUDO OK: retrato gráfico 340×256, curva a 1 px de cada borda, faders inteiros (base 909/915); paisagem 867×173, curva a 1 px das bordas, sem estouro. Fotos `eq-ponta-retrato.png`, `eq-ponta-paisagem.png`.
 - Selo: "Versão 2026.12.29 · EQ de ponta a ponta". Nada confirmado ainda no aparelho do usuário.
+
+## Corte de graves (HPF) no EQ — 29/12/2026
+
+- Pedido a partir de vídeo da Ui24 do usuário (ponto azul arrastável
+  cortando graves; usuário confirmou corte até 1 kHz). Ponto azul
+  **HPF** na esquerda do gráfico da página EQ, arrastável de **20 Hz
+  a 1 kHz** (arrastar liga), curva acompanhando com área cortada
+  sombreada e linha tracejada na frequência; linha de controle
+  **Corte de graves (HPF)** com ligar/desligar, slider logarítmico e
+  valor em Hz. Independente do EQ de bandas, por canal e Master,
+  mesma cadeia `createFxChain` ao vivo e na exportação (passa-altas
+  Butterworth Q 0,707 antes das bandas; desligado vira allpass
+  transparente), guardado por faixa/Master e no projeto salvo
+  (`hpfEnabled`/`hpfFreq`, sanitizados 20–1000; antigo sem campo =
+  desligado). Presets Voz/Limpar graves ligam o HPF, Plano desliga.
+  Tutorial menciona o ponto azul.
+- `qa-shots/eq-hpf.mjs` — TUDO OK: faixa sintética 50 Hz + 1000 Hz
+  (0,30 cada); arrastar o ponto azul ligou o HPF em **300 Hz** e
+  guardou; slider chegou a **1 kHz**; retrato/paisagem sem estouro
+  horizontal; exportação da mixagem medida no WAV baixado: **50 Hz =
+  0,0060** (cortado) e **1000 Hz = 0,2230** (preservado). Fotos
+  `eq-hpf-retrato.png` (gráfico cortando), `eq-hpf-controle-retrato.png`
+  (linha de controle) e `eq-hpf-paisagem.png`.
+- Testes focados `channelFx.test.ts` 7/7 (faixa 20–1000, curva -3 dB
+  no corte, presets). Selo: "Versão 2026.12.29 · corte de graves (HPF) no EQ". Build JS `main.bc810650.js`, CSS
+  `main.55726b5e.css`. Nada confirmado ainda no aparelho do usuário.
