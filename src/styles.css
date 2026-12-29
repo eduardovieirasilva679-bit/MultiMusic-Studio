@@ -6811,3 +6811,420 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .channel-bank .pan-thumb { height: 17px; }
   .channel-bank .master-spacer { height: 20px; }
 }
+
+/* ---------- Visual novo da mesa (print aprovado) ----------
+   Repertório com capas + transporte grande no topo, UMA onda da
+   música com as partes coloridas por cima no meio e o mixer de
+   canais finos embaixo (Master fixo à esquerda, como definido).
+   Desenho próprio inspirado, sem marca/assets de terceiros. A vista
+   "Faixas" mantém as pistas editáveis estilo CapCut intactas. */
+.stage-top {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+  min-height: 0;
+}
+.stage-setlist {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  padding: 2px;
+}
+.stage-setlist::-webkit-scrollbar { display: none; }
+.stage-song {
+  flex: none;
+  width: 132px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.stage-song-current .stage-song-cover {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.stage-song-cover {
+  width: 100%;
+  height: 52px;
+  object-fit: cover;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  border-radius: 7px;
+  background: linear-gradient(145deg, #2b2f36, #17191d);
+}
+.stage-song-cover-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  color: var(--muted);
+}
+.stage-song-name {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.stage-song-current .stage-song-name { color: var(--accent); }
+.stage-transport {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+}
+.stage-btn {
+  min-width: 52px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  background: linear-gradient(180deg, #26292f, #1b1d21);
+  color: var(--text);
+  font-size: 17px;
+  cursor: pointer;
+}
+.stage-btn:disabled { opacity: 0.35; cursor: default; }
+.stage-btn-play { color: var(--accent); font-size: 20px; }
+.stage-time,
+.stage-bpm {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 2px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  background: #141518;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.stage-time strong { font-size: 27px; line-height: 1; font-weight: 800; }
+.stage-time small { font-size: 10.5px; color: var(--muted); }
+.stage-bpm { cursor: pointer; font: inherit; }
+.stage-bpm strong { font-size: 20px; line-height: 1; }
+.stage-bpm small { font-size: 10.5px; color: var(--muted); }
+
+.song-view-toggle {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: #17191d;
+}
+.song-view-toggle button {
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 9px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.song-view-toggle button.song-view-on {
+  background: var(--accent);
+  color: #101216;
+}
+
+.mixer-songline:has(.song-wave) { flex: 0 1 auto; }
+.song-wave {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: clamp(118px, 23dvh, 205px);
+  border-radius: 9px;
+  background: linear-gradient(180deg, #1d1f24, #141518);
+  overflow: hidden;
+  touch-action: none;
+  cursor: pointer;
+}
+.song-wave:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.song-section {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid;
+  border-right: 1px solid;
+  min-width: 3px;
+}
+.song-section-current { filter: brightness(1.55); }
+.song-section-sigla {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  padding: 1px 5px;
+  border: 1.5px solid;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.45);
+  font-size: 10.5px;
+  font-weight: 900;
+  line-height: 1.25;
+}
+.song-section-name {
+  position: absolute;
+  left: 6px;
+  right: 2px;
+  bottom: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.82);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+.song-wave-repeat {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: 1.5px dashed rgba(255, 210, 62, 0.75);
+  border-radius: 6px;
+  pointer-events: none;
+}
+.song-wave-bars {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 24px;
+  bottom: 20px;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  pointer-events: none;
+}
+.song-wave-bars span {
+  flex: 1 1 0;
+  min-width: 1px;
+  border-radius: 1px;
+  background: rgba(235, 240, 245, 0.55);
+}
+.song-wave-bars span.song-wave-bar-played { background: #f2f5f8; }
+.song-wave-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.song-wave-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.8);
+  pointer-events: none;
+  z-index: 3;
+}
+.song-wave-knob {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11px;
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+/* Configuração de saídas */
+.outputs-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 12px;
+}
+.outputs-list { display: flex; flex-direction: column; gap: 6px; }
+.outputs-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #22252b, #191b1f);
+}
+.outputs-dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.outputs-name {
+  flex: 1 1 130px;
+  min-width: 0;
+  font-weight: 800;
+  font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.outputs-name small { color: var(--muted); font-weight: 600; }
+.outputs-name .outputs-warn { color: #ffb84d; }
+.outputs-options { display: flex; flex-wrap: wrap; gap: 4px; }
+.outputs-option {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+  padding: 6px 9px;
+  background: #141518;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.outputs-option-on {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #101216;
+}
+
+/* Celular em pé: topo compacto numa fileira só, mixer inteiro. */
+@media (max-width: 640px) and (orientation: portrait) {
+  .stage-song { width: 92px; }
+  .stage-song-cover { height: 40px; }
+  .stage-song-name { font-size: 10px; }
+  .stage-btn { min-width: 36px; font-size: 14px; }
+  .stage-btn-play { font-size: 16px; }
+  .stage-time { padding: 2px 6px; }
+  .stage-time strong { font-size: 19px; }
+  .stage-time small { display: none; }
+  .stage-bpm { padding: 2px 6px; }
+  .stage-bpm strong { font-size: 15px; }
+  .song-wave { height: clamp(112px, 20dvh, 170px); }
+}
+/* Celular deitado (altura curta): topo e onda enxutos, banco inteiro. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .stage-song { width: 112px; }
+  .stage-song-cover { height: 38px; }
+  .stage-song-name { font-size: 10px; }
+  .stage-btn { min-width: 44px; font-size: 15px; }
+  .stage-time strong { font-size: 21px; }
+  .stage-bpm strong { font-size: 16px; }
+  .song-wave { height: 96px; }
+  .song-wave-bars { top: 20px; bottom: 17px; }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .stage-song-cover { height: 32px; }
+  .song-wave { height: 82px; }
+}
+/* Tablet/computador: topo e onda proporcionais à tela maior. */
+@media (min-width: 700px) and (orientation: portrait) {
+  .stage-song { width: 150px; }
+  .stage-song-cover { height: 62px; }
+  .song-wave { height: clamp(150px, 22dvh, 230px); }
+}
+@media (orientation: landscape) and (min-height: 501px) and (min-width: 700px) {
+  .stage-song { width: 156px; }
+  .stage-song-cover { height: 64px; }
+  .stage-btn { min-width: 60px; }
+  .stage-time strong { font-size: 31px; }
+  .song-wave { height: clamp(140px, 24dvh, 220px); }
+}
+
+/* PAD que acompanha o tom: botão no transporte e tom manual. */
+.stage-btn-pad {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+}
+.stage-btn-pad small {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.stage-btn-pad-on {
+  border-color: #17a398;
+  background: linear-gradient(180deg, #123b37, #0d2a27);
+  color: #2dd4bf;
+  box-shadow: 0 0 10px rgba(23, 163, 152, 0.45);
+}
+.stage-btn-pad-on small { color: #2dd4bf; }
+.pad-key-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #22252b, #191b1f);
+}
+.outputs-pad-row { margin-top: 6px; }
+@media (max-width: 640px) and (orientation: portrait) {
+  .stage-btn-pad { font-size: 11px; min-width: 40px; }
+}
+
+/* Tom pelos nomes (G, G#, Am...): seletor grande e legível. */
+.key-shift-value {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 0 8px;
+  font-size: clamp(24px, 6vw, 34px);
+  font-weight: 900;
+  line-height: 1.1;
+  text-align: center;
+}
+.key-shift-value small {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.key-base-options,
+.key-target-options {
+  justify-content: center;
+  margin-bottom: 10px;
+}
+.key-target-option {
+  min-width: 46px;
+  padding: 9px 6px;
+  font-size: 14px;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .key-target-option { min-width: 42px; padding: 7px 5px; }
+}
+
+/* Ajustes da foto de prova: retrato sem vão embaixo do mixer e
+   paisagem com faders um pouco maiores. */
+.panel-mixer:has(.song-wave) .channel-bank { max-height: none; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .stage-song-cover { height: 32px; }
+  .song-wave { height: 84px; }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .stage-song-cover { height: 28px; }
+  .song-wave { height: 74px; }
+}

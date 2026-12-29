@@ -21,12 +21,44 @@ import {
 } from "./lib/tempo";
 import { detectSections } from "./lib/sectionDetection";
 import {
+  currentSectionId,
+  sectionRanges,
+} from "./lib/sectionVisual";
+import {
+  MAX_OUTPUT_CHANNELS,
+  VOICE_GUIDE_ROUTE_KEY,
+  isCueTrackName,
+  outputOptions,
+  routeGains,
+  routeHighestChannel,
+  sanitizeOutputRoutes,
+} from "./lib/outputRouting";
+import type { OutputRoute } from "./lib/outputRouting";
+import {
+  padVoiceFrequency,
+  padVoices,
+  sanitizePadSettings,
+} from "./lib/pad";
+import type { PadSettings } from "./lib/pad";
+import {
+  NOTE_NAMES_EN,
+  keyLabelEn,
+  keyLabelPtEn,
+  sanitizeManualSongKey,
+  semitonesToTarget,
+  targetRoot,
+} from "./lib/keyShift";
+import type { ManualSongKey } from "./lib/keyShift";
+
+import {
   accumulateChroma,
   analysisCenters,
   chromaForFrame,
   detectKeyFromChroma,
   framePositionWeight,
+  NOTE_NAMES_PT,
   isNonTonalTrackName,
+  keyName,
   transposedKeyName,
 } from "./lib/keyDetection";
 import type { KeyDetection } from "./lib/keyDetection";
@@ -176,6 +208,8 @@ import {
   wavWorkerSource,
 } from "./lib/wavParser";
 import type { WavDecoded, WavError } from "./lib/wavParser";
+
+const PAD_ROUTE_KEY = "__pad__";
 
 type Track = {
   id: string;
@@ -399,11 +433,138 @@ function createPanChain(
   };
 }
 
+/**
+ * Roteador de saída de um canal (Configuração de saídas): recebe o
+ * estéreo já com pan e entrega no Master na rota escolhida —
+ * Principal L/R, só esquerda, só direita ou um canal extra da
+ * interface. Fica depois do pan e antes do Master, então volume,
+ * mute, solo e pan continuam valendo e a troca é ao vivo nos dois
+ * motores. A soma de um lado só leva atraso curto no caminho do R
+ * para conteúdo invertido entre os canais não cancelar (mesma lição
+ * do pan). Exportação não passa por aqui: é a mixagem completa.
+ */
+type OutputRouter = {
+  input: GainNode;
+  output: ChannelMergerNode;
+  setRoute: (route: OutputRoute, maxChannels: number, atTime?: number) => void;
+};
+
+function createOutputRouter(
+  context: BaseAudioContext,
+  route: OutputRoute,
+  maxChannels: number
+): OutputRouter {
+  const input = context.createGain();
+  input.channelCount = 2;
+  input.channelCountMode = "explicit";
+  input.channelInterpretation = "speakers";
+  const splitter = context.createChannelSplitter(2);
+  const output = context.createChannelMerger(MAX_OUTPUT_CHANNELS);
+  const delayR = context.createDelay(0.01);
+  delayR.delayTime.value = 0.0005;
+  input.connect(splitter);
+  splitter.connect(delayR, 1);
+  const leftGains: GainNode[] = [];
+  const rightDirect: GainNode[] = [];
+  const rightSummed: GainNode[] = [];
+  for (let channel = 0; channel < MAX_OUTPUT_CHANNELS; channel += 1) {
+    const gl = context.createGain();
+    const grd = context.createGain();
+    const grs = context.createGain();
+    splitter.connect(gl, 0);
+    splitter.connect(grd, 1);
+    delayR.connect(grs);
+    gl.connect(output, 0, channel);
+    grd.connect(output, 0, channel);
+    grs.connect(output, 0, channel);
+    leftGains.push(gl);
+    rightDirect.push(grd);
+    rightSummed.push(grs);
+  }
+  const apply = (next: OutputRoute, max: number, atTime?: number) => {
+    // Rota para canal que o aparelho não tem cai no Principal, sem
+    // fingir saída inexistente (o painel avisa).
+    const effective: OutputRoute =
+      routeHighestChannel(next) >= Math.max(2, max) ? "principal" : next;
+    const gains = routeGains(effective, MAX_OUTPUT_CHANNELS);
+    const set = (node: GainNode, target: number) => {
+      if (atTime === undefined) node.gain.value = target;
+      else {
+        node.gain.cancelScheduledValues(atTime);
+        node.gain.setTargetAtTime(target, atTime, 0.02);
+      }
+    };
+    leftGains.forEach((node, channel) => set(node, gains.left[channel]));
+    rightDirect.forEach((node, channel) =>
+      set(node, effective === "principal" ? gains.right[channel] : 0)
+    );
+    rightSummed.forEach((node, channel) =>
+      set(node, effective === "principal" ? 0 : gains.right[channel])
+    );
+  };
+  apply(route, maxChannels);
+  return { input, output, setRoute: apply };
+}
+
+type PadGraph = {
+  envelope: GainNode;
+  voices: { osc: OscillatorNode; semitones: number }[];
+  stop: (atTime: number) => void;
+};
+
+function buildPadGraph(
+  context: BaseAudioContext,
+  rootPc: number,
+  mode: "maior" | "menor",
+  destination: AudioNode
+): PadGraph {
+  const envelope = context.createGain();
+  envelope.gain.value = 0;
+  const filter = context.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.value = 850;
+  filter.Q.value = 0.4;
+  filter.connect(envelope);
+  envelope.connect(destination);
+  // Filtro respirando devagar: pad vivo, sem ficar parado nem chamar atenção.
+  const lfo = context.createOscillator();
+  lfo.frequency.value = 0.07;
+  const lfoGain = context.createGain();
+  lfoGain.gain.value = 170;
+  lfo.connect(lfoGain);
+  lfoGain.connect(filter.frequency);
+  const voices = padVoices(mode).map((voice) => {
+    const osc = context.createOscillator();
+    osc.type = voice.type;
+    osc.frequency.value = padVoiceFrequency(rootPc, voice.semitones);
+    osc.detune.value = voice.detuneCents;
+    const gain = context.createGain();
+    gain.gain.value = voice.gain;
+    osc.connect(gain);
+    gain.connect(filter);
+    return { osc, semitones: voice.semitones };
+  });
+  const startAt = context.currentTime;
+  voices.forEach(({ osc }) => osc.start(startAt));
+  lfo.start(startAt);
+  return {
+    envelope,
+    voices,
+    stop: (atTime: number) => {
+      voices.forEach(({ osc }) => {
+        try { osc.stop(atTime); } catch { /* já parou */ }
+      });
+      try { lfo.stop(atTime); } catch { /* já parou */ }
+    },
+  };
+}
+
 type TrackNodes = {
   /** Ganho do plano de repetições (faixas da passagem), antes do volume. */
   planGain: GainNode;
   gain: GainNode;
   pan: PanChain;
+  output: OutputRouter;
   analyser: AnalyserNode;
 };
 
@@ -551,7 +712,7 @@ function readRepeatPlan(): PersistedRepeatPlan {
 
 type ThemeId = "yamaha" | "ui24" | "x32" | "classico" | "roxo" | "vermelho" | "rosa" | "turquesa" | "preto" | "cinza" | "branco";
 type FontSizeId = "pequena" | "normal" | "grande" | "muito-grande";
-type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto";
+type TabId = "mixer" | "linha-do-tempo" | "tempo" | "projeto" | "saidas";
 type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa" | "aovivo";
 
 /** Música da setlist: conjunto de faixas de áudio, como um projeto. */
@@ -1371,6 +1532,93 @@ export default function App() {
     at: number;
   }>(null);
   const laneMenuOpenedAt = useRef(0);
+  // Vista da mesa: "onda" (onda da música com as partes coloridas,
+  // visual aprovado do print) ou "faixas" (pistas editáveis estilo
+  // CapCut). Edição aberta força "faixas" para nada ficar escondido.
+  const [songView, setSongView] = useState<"onda" | "faixas">(() => {
+    try {
+      return localStorage.getItem("multimusic-song-view") === "faixas"
+        ? "faixas"
+        : "onda";
+    } catch {
+      return "onda";
+    }
+  });
+  // Configuração de saídas: rota por nome de arquivo (volta ao
+  // reimportar) + rota da voz guia; canais que o destino aceita.
+  const [outputRoutes, setOutputRoutes] = useState<
+    Record<string, OutputRoute>
+  >(() => {
+    try {
+      return sanitizeOutputRoutes(
+        JSON.parse(localStorage.getItem("multimusic-output-routes") ?? "null")
+      );
+    } catch {
+      return {};
+    }
+  });
+  const outputRoutesRef = useRef(outputRoutes);
+  outputRoutesRef.current = outputRoutes;
+  const [maxOutputChannels, setMaxOutputChannels] = useState(2);
+  const maxOutputChannelsRef = useRef(2);
+  const routeForTrack = (track: Track): OutputRoute =>
+    outputRoutes[track.sourceName] ?? "principal";
+  // Toque na onda principal: curto numa parte pula para ela; arrastar
+  // busca a posição (scrub), como arrastar a linha do tempo.
+  const [pad, setPad] = useState<PadSettings>(() => {
+    try {
+      return sanitizePadSettings(
+        JSON.parse(localStorage.getItem("multimusic-pad") ?? "null")
+      );
+    } catch {
+      return sanitizePadSettings(null);
+    }
+  });
+  const [manualSongKey, setManualSongKey] = useState<ManualSongKey | null>(
+    () => {
+      try {
+        return sanitizeManualSongKey(
+          JSON.parse(localStorage.getItem("multimusic-manual-key") ?? "null")
+        );
+      } catch {
+        return null;
+      }
+    }
+  );
+  useEffect(() => {
+    try {
+      if (manualSongKey) {
+        localStorage.setItem(
+          "multimusic-manual-key",
+          JSON.stringify(manualSongKey)
+        );
+      } else {
+        localStorage.removeItem("multimusic-manual-key");
+      }
+    } catch {
+      /* sem armazenamento: tom manual vale nesta sessão */
+    }
+  }, [manualSongKey]);
+  const padNodes = useRef<{
+    graph: PadGraph;
+    channelGain: GainNode;
+    pan: PanChain;
+    output: OutputRouter;
+    mode: "maior" | "menor";
+  } | null>(null);
+  const padStopTimer = useRef<number | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem("multimusic-pad", JSON.stringify(pad));
+    } catch {
+      /* sem armazenamento: pad vale nesta sessão */
+    }
+  }, [pad]);
+  const songWaveTap = useRef<{
+    pointerId: number;
+    startX: number;
+    sectionId: string | null;
+  } | null>(null);
   const [projectName, setProjectName] = useState("Meu projeto");
   const [projects, setProjects] = useState<string[]>([]);
   const [position, setPosition] = useState(0);
@@ -2422,9 +2670,15 @@ export default function App() {
       voiceGuideRef.current.pan,
       buffer.numberOfChannels
     );
+    const output = createOutputRouter(
+      context,
+      outputRoutesRef.current[VOICE_GUIDE_ROUTE_KEY] ?? "principal",
+      maxOutputChannelsRef.current
+    );
     source.connect(gain);
     gain.connect(pan.input);
-    pan.output.connect(masterGainRef.current ?? context.destination);
+    pan.output.connect(output.input);
+    output.output.connect(masterGainRef.current ?? context.destination);
     source.start();
     return true;
   };
@@ -2681,10 +2935,17 @@ export default function App() {
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
       const context = new AC();
-      // Não mexer no channelCount do destino: o padrão do aparelho
-      // já é estéreo no fone e soma L+R no alto-falante mono. Forçar
-      // o valor aqui era um suspeito a mais no caminho da saída.
+      // Canais de saída que o aparelho/interface aceita de verdade:
+      // sem interface multicanal são 2 (L/R já resolvem click de um
+      // lado e música do outro); com interface, aparecem os extras.
+      const detected = Math.max(
+        2,
+        Math.min(MAX_OUTPUT_CHANNELS, context.destination.maxChannelCount || 2)
+      );
+      maxOutputChannelsRef.current = detected;
+      setMaxOutputChannels(detected);
       const master = context.createGain();
+      configureMasterChannels(context, master, detected);
       master.gain.value = volumeMaster;
       const analyser = context.createAnalyser();
       analyser.fftSize = 2048;
@@ -2816,6 +3077,57 @@ export default function App() {
     }
   }, [volumeMaster]);
 
+  // Master/destino com os canais que as rotas pedem (2 no caso
+  // comum; mais só quando uma rota usa canal extra que o aparelho
+  // tem). Em 2 canais fica "speakers" (fone estéreo, alto-falante
+  // soma L+R); acima disso, "discrete" para não misturar as saídas.
+  function configureMasterChannels(
+    context: AudioContext,
+    master: GainNode,
+    maxChannels: number
+  ) {
+    const highest = Math.max(
+      1,
+      ...Object.values(outputRoutesRef.current).map(routeHighestChannel)
+    );
+    const needed = Math.max(2, Math.min(maxChannels, highest + 1));
+    try {
+      master.channelCount = needed;
+      master.channelCountMode = "explicit";
+      master.channelInterpretation = needed > 2 ? "discrete" : "speakers";
+      context.destination.channelCount = needed;
+      context.destination.channelInterpretation =
+        needed > 2 ? "discrete" : "speakers";
+    } catch {
+      /* aparelho recusou: segue no padrão dele */
+    }
+  }
+
+  const applyOutputRoutes = (next: Record<string, OutputRoute>) => {
+    outputRoutesRef.current = next;
+    setOutputRoutes(next);
+    try {
+      localStorage.setItem("multimusic-output-routes", JSON.stringify(next));
+    } catch {
+      /* sem armazenamento: rotas valem nesta sessão */
+    }
+    const context = audioContext.current;
+    if (context && masterGainRef.current) {
+      configureMasterChannels(
+        context,
+        masterGainRef.current,
+        maxOutputChannelsRef.current
+      );
+    }
+  };
+
+  const setOutputRoute = (key: string, route: OutputRoute) => {
+    const next = { ...outputRoutesRef.current };
+    if (route === "principal") delete next[key];
+    else next[key] = route;
+    applyOutputRoutes(next);
+  };
+
   // Volume/pan/mute/solo ao vivo: todas as faixas têm fonte criada e o
   // mute/solo é aplicado no gain, então mudar durante o play funciona.
   useEffect(() => {
@@ -2834,8 +3146,118 @@ export default function App() {
         0.02
       );
       current.pan.setPan(track.pan, context.currentTime);
+      current.output.setRoute(
+        routeForTrack(track),
+        maxOutputChannelsRef.current,
+        context.currentTime
+      );
     });
-  }, [tracks, voiceGuide]);
+    if (masterGainRef.current) {
+      configureMasterChannels(
+        context,
+        masterGainRef.current,
+        maxOutputChannelsRef.current
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracks, voiceGuide, outputRoutes]);
+
+  // PAD que acompanha o tom: sintetizado no aparelho, canal próprio,
+  // fade suave de entrada/saída, funciona com a música parada (fundo
+  // entre músicas) e tocando. O tom segue o detectado (ou o manual) e
+  // desliza junto quando o quadrado de tom muda o resultante.
+  const songBaseRoot =
+    manualSongKey?.root ?? detectedKey?.root ?? pad.manualRoot ?? 9;
+  const songBaseMode =
+    manualSongKey?.mode ?? detectedKey?.mode ?? pad.manualMode ?? "maior";
+  const songBaseLabel = keyLabelPtEn(songBaseRoot, songBaseMode);
+  const songTargetRoot = targetRoot(songBaseRoot, semitones);
+  const songTargetLabel = keyLabelPtEn(songTargetRoot, songBaseMode);
+  const padBaseRoot = pad.manualRoot ?? songBaseRoot;
+  const padMode = pad.manualMode ?? songBaseMode;
+  const padRootPc = padBaseRoot + effectiveSemitones;
+  const padKeyLabel = keyName(padRootPc, padMode);
+  useEffect(() => {
+    if (!pad.enabled) {
+      const nodes = padNodes.current;
+      if (nodes && audioContext.current) {
+        const now = audioContext.current.currentTime;
+        nodes.graph.envelope.gain.cancelScheduledValues(now);
+        nodes.graph.envelope.gain.setTargetAtTime(0, now, 0.35);
+        nodes.graph.stop(now + 1.6);
+        padNodes.current = null;
+      }
+      return;
+    }
+    const context = getAudioContext();
+    void context.resume().catch(() => undefined);
+    const now = context.currentTime;
+    if (padStopTimer.current !== null) {
+      window.clearTimeout(padStopTimer.current);
+      padStopTimer.current = null;
+    }
+    let nodes = padNodes.current;
+    if (!nodes || nodes.mode !== padMode) {
+      // Troca maior/menor: fade out do acorde velho, entra o novo.
+      if (nodes) {
+        nodes.graph.envelope.gain.cancelScheduledValues(now);
+        nodes.graph.envelope.gain.setTargetAtTime(0, now, 0.3);
+        nodes.graph.stop(now + 1.4);
+      }
+      const channelGain = context.createGain();
+      const pan = createPanChain(context, pad.pan, 2);
+      const output = createOutputRouter(
+        context,
+        outputRoutesRef.current[PAD_ROUTE_KEY] ?? "principal",
+        maxOutputChannelsRef.current
+      );
+      channelGain.connect(pan.input);
+      pan.output.connect(output.input);
+      output.output.connect(masterGainRef.current ?? context.destination);
+      const graph = buildPadGraph(context, padRootPc, padMode, channelGain);
+      nodes = { graph, channelGain, pan, output, mode: padMode };
+      padNodes.current = nodes;
+    }
+    // Tom resultante mudou (ex.: Lá -> Sol): frequências deslizam
+    // juntas em ~0,8 s, sem clique nem reiniciar o pad.
+    nodes.graph.voices.forEach(({ osc, semitones }) => {
+      const target = padVoiceFrequency(padRootPc, semitones);
+      osc.frequency.cancelScheduledValues(now);
+      osc.frequency.setTargetAtTime(target, now, 0.25);
+    });
+    nodes.graph.envelope.gain.cancelScheduledValues(now);
+    nodes.graph.envelope.gain.setTargetAtTime(0.55, now, 0.4);
+    nodes.channelGain.gain.setTargetAtTime(
+      pad.mute ? 0 : pad.volume,
+      now,
+      0.03
+    );
+    nodes.pan.setPan(pad.pan, now);
+    nodes.output.setRoute(
+      outputRoutes[PAD_ROUTE_KEY] ?? "principal",
+      maxOutputChannelsRef.current,
+      now
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pad, detectedKey, effectiveSemitones, outputRoutes]);
+
+  const togglePad = () => {
+    const next = !pad.enabled;
+    setPad((old) => ({ ...old, enabled: next }));
+    if (next && pad.manualRoot === null && !detectedKey) {
+      showStatus(
+        "info",
+        "PAD ligado em Lá maior (ainda sem tom detectado). Escolha o tom do pad na engrenagem › SAÍDAS, ou importe as faixas para detectar."
+      );
+    } else {
+      showStatus(
+        "info",
+        next
+          ? `PAD ligado em ${padKeyLabel}, acompanhando o tom da música.`
+          : "PAD desligado."
+      );
+    }
+  };
 
   const scheduleClick = (
     context: AudioContext,
@@ -4767,6 +5189,22 @@ export default function App() {
         source.start(guideAnnouncementStartSeconds(ann.time, rate));
       }
     }
+    if (pad.enabled && !onlyTrackId) {
+      // PAD ligado entra na mixagem exportada, no tom resultante e
+      // com fade nas pontas (avisado no cartão de exportar).
+      const padGain = offline.createGain();
+      padGain.gain.value = pad.mute ? 0 : pad.volume;
+      const padPan = createPanChain(offline, pad.pan, 2);
+      padGain.connect(padPan.input);
+      padPan.output.connect(master);
+      const graph = buildPadGraph(offline, padRootPc, padMode, padGain);
+      const fade = Math.min(1.2, seconds / 4);
+      graph.envelope.gain.setValueAtTime(0, 0);
+      graph.envelope.gain.linearRampToValueAtTime(0.55, fade);
+      graph.envelope.gain.setValueAtTime(0.55, Math.max(fade, seconds - fade));
+      graph.envelope.gain.linearRampToValueAtTime(0, seconds);
+      graph.stop(seconds + 0.1);
+    }
     onProgress("Renderizando a mixagem…");
     return offline.startRendering();
   };
@@ -5038,18 +5476,24 @@ export default function App() {
       analyser.fftSize = 2048;
       const audible = !track.mute && (!hasSolo || track.solo);
       gain.gain.value = audible ? track.volume : 0;
+      const output = createOutputRouter(
+        context,
+        routeForTrack(track),
+        maxOutputChannelsRef.current
+      );
       planGain.connect(fadeGain);
       fadeGain.connect(gain);
       gain.connect(pan.input);
-      // Pan direto ao master; o medidor da faixa escuta de lado
-      // (ganho 0), fora da série do som.
-      pan.output.connect(masterGainRef.current!);
+      // Pan -> roteador de saída -> master; o medidor da faixa
+      // escuta de lado (ganho 0), fora da série do som.
+      pan.output.connect(output.input);
+      output.output.connect(masterGainRef.current!);
       const analyserSink = context.createGain();
       analyserSink.gain.value = 0;
       pan.output.connect(analyser);
       analyser.connect(analyserSink);
       analyserSink.connect(masterGainRef.current!);
-      nodes.current.set(track.id, { planGain, gain, pan, analyser });
+      nodes.current.set(track.id, { planGain, gain, pan, output, analyser });
 
       // A faixa repete um bloco se o RPT permite e ela alcança o fim
       // da área; quem não repete toca a música normalmente, sem o
@@ -6763,6 +7207,43 @@ export default function App() {
             })
           );
         });
+  // Onda principal da mesa (vista "onda"): soma dos picos das faixas
+  // com resolução maior que a da página Linha da música.
+  const songPeaks =
+    tracks.length === 0 || duration <= 0
+      ? Array.from({ length: 220 }, () => 0)
+      : Array.from({ length: 220 }, (_, i) => {
+          const time = ((i + 0.5) / 220) * duration;
+          return Math.max(
+            0,
+            ...tracks.map((t) => {
+              const clip = clipOf(t);
+              const span = clipSpan(clip);
+              if (time < span.start || time > span.end || t.duration <= 0)
+                return 0;
+              const bufferTime =
+                clip.trimStart + (time - span.start) * clip.stretch;
+              const idx = Math.min(
+                t.peaks.length - 1,
+                Math.floor((bufferTime / t.duration) * t.peaks.length)
+              );
+              return t.peaks[idx] ?? 0;
+            })
+          );
+        });
+  const songSections = sectionRanges(sortedMarkers, duration);
+  const currentSection = currentSectionId(songSections, displayPosition);
+  // Edição aberta (opções/modo) mostra as faixas: nada escondido.
+  const effectiveSongView =
+    laneEditMode || laneActionTrackId ? "faixas" : songView;
+  const chooseSongView = (view: "onda" | "faixas") => {
+    setSongView(view);
+    try {
+      localStorage.setItem("multimusic-song-view", view);
+    } catch {
+      /* sem armazenamento: vista vale nesta sessão */
+    }
+  };
   const repeatRegions = repeatUsable
     ? orderedBlocks.map((b) => ({ start: b.region.start, end: b.region.end }))
     : [];
@@ -6810,6 +7291,11 @@ export default function App() {
       description: "BPM e tom em tempo real, cada um com seu quadrado",
     },
     {
+      id: "saidas",
+      label: "SAÍDAS",
+      description: "Configuração de saídas: click/guia no retorno, instrumentos no principal",
+    },
+    {
       id: "projeto",
       label: "PROJETO",
       description: "Nome, projetos salvos e exportar a mixagem",
@@ -6830,6 +7316,14 @@ export default function App() {
       setProjects(names);
       if (error) {
         showStatus("error", "Os nomes de projetos salvos estavam corrompidos e foram ignorados.");
+      }
+    }
+    if (tab === "saidas") {
+      // Detecta quantos canais de saída o aparelho/interface aceita.
+      try {
+        getAudioContext();
+      } catch {
+        /* sem áudio ainda: painel mostra o caso estéreo */
       }
     }
     setDeskMenuOpen(false);
@@ -8317,7 +8811,7 @@ export default function App() {
                 })}
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.27 · pan funcionando ao vivo
+                Versão 2026.12.29 · visual novo, saídas e PAD
               </p>
             </div>
           </div>
@@ -8464,6 +8958,188 @@ export default function App() {
                   </button>
                 </div>
               )}
+            {/* Topo da mesa no visual aprovado: repertório com capas à
+                esquerda e transporte grande à direita (tempo, BPM e
+                compasso). Sem função falsa: PAD/ajustar deles não
+                entram; engrenagem e importar continuam no cabeçalho. */}
+            <div className="stage-top">
+              <div
+                className="stage-setlist"
+                role="list"
+                aria-label="Repertório"
+              >
+                {liveSongs.length > 0 ? (
+                  liveSongs.map((song, index) => {
+                    const current = liveIndex === index;
+                    return (
+                      <button
+                        key={song.id}
+                        type="button"
+                        role="listitem"
+                        className={`stage-song${current ? " stage-song-current" : ""}`}
+                        aria-current={current ? "true" : undefined}
+                        aria-label={
+                          song.needsImport
+                            ? `${song.name}: precisa reimportar os arquivos no Modo ao vivo`
+                            : `Tocar ${song.name} do repertório`
+                        }
+                        onClick={() => {
+                          if (song.needsImport) setScreen("aovivo");
+                          else void liveGoTo(index);
+                        }}
+                      >
+                        {song.coverUrl ? (
+                          <img
+                            className="stage-song-cover"
+                            src={song.coverUrl}
+                            alt=""
+                            loading="lazy"
+                          />
+                        ) : (
+                          <span
+                            className="stage-song-cover stage-song-cover-empty"
+                            aria-hidden="true"
+                          >
+                            ♪
+                          </span>
+                        )}
+                        <span className="stage-song-name">
+                          {current ? "▶ " : ""}
+                          {song.name}
+                          {current && (detectedKey || manualSongKey)
+                            ? ` (${keyLabelEn(songBaseRoot, songBaseMode)})`
+                            : ""}
+                        </span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div
+                    className="stage-song stage-song-current"
+                    role="listitem"
+                    aria-current="true"
+                    aria-label={`Música atual: ${projectName.trim() || "Meu projeto"}`}
+                  >
+                    <span
+                      className="stage-song-cover stage-song-cover-empty"
+                      aria-hidden="true"
+                    >
+                      ♪
+                    </span>
+                    <span className="stage-song-name">
+                      ▶ {projectName.trim() || "Meu projeto"}
+                      {detectedKey || manualSongKey
+                        ? ` (${keyLabelEn(songBaseRoot, songBaseMode)})`
+                        : ""}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="stage-transport" aria-label="Transporte">
+                <button
+                  type="button"
+                  className="stage-btn"
+                  aria-label={
+                    liveActive && liveIndex !== null
+                      ? "Música anterior do repertório"
+                      : "Voltar ao início da música"
+                  }
+                  disabled={
+                    liveActive && liveIndex !== null
+                      ? previousSongIndex(liveIndex) === null || !!liveLoading
+                      : tracks.length === 0
+                  }
+                  onClick={() => {
+                    if (liveActive && liveIndex !== null) {
+                      void liveGoTo(previousSongIndex(liveIndex));
+                    } else {
+                      commitSeek(0);
+                    }
+                  }}
+                >
+                  ⏮
+                </button>
+                {playing ? (
+                  <button
+                    type="button"
+                    className="stage-btn stage-btn-play"
+                    onClick={pauseAudio}
+                    aria-label="Pausar reprodução"
+                  >
+                    ❚❚
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="stage-btn stage-btn-play"
+                    onClick={() => void playAudio()}
+                    disabled={
+                      tracks.length === 0 || tracks.every((t) => t.loading)
+                    }
+                    aria-label={
+                      paused ? "Retomar reprodução da posição atual" : "Tocar"
+                    }
+                  >
+                    ▶
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="stage-btn"
+                  onClick={stopPlayback}
+                  disabled={!playing && !paused && position === 0}
+                  aria-label="Parar reprodução e zerar a posição"
+                >
+                  ■
+                </button>
+                {liveActive && liveIndex !== null && (
+                  <button
+                    type="button"
+                    className="stage-btn"
+                    disabled={
+                      nextSongIndex(liveIndex, liveSongs.length) === null ||
+                      !!liveLoading
+                    }
+                    onClick={() =>
+                      void liveGoTo(nextSongIndex(liveIndex, liveSongs.length))
+                    }
+                    aria-label="Próxima música do repertório agora"
+                  >
+                    ⏭
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`stage-btn stage-btn-pad${pad.enabled ? " stage-btn-pad-on" : ""}`}
+                  aria-pressed={pad.enabled}
+                  aria-label={
+                    pad.enabled
+                      ? `Desligar o PAD em ${padKeyLabel}`
+                      : `Ligar o PAD ambiente em ${padKeyLabel}, acompanhando o tom`
+                  }
+                  title={`PAD em ${padKeyLabel}`}
+                  onClick={togglePad}
+                >
+                  PAD
+                  <small>{keyLabelEn(padRootPc, padMode)}</small>
+                </button>
+                <span className="stage-time" aria-hidden="true">
+                  <strong>{formatTime(displayPosition)}</strong>
+                  <small>
+                    {formatTime(displayPosition)} / {formatTime(duration)}
+                  </small>
+                </span>
+                <button
+                  type="button"
+                  className="stage-bpm"
+                  onClick={() => openDeskPage("tempo")}
+                  aria-label={`Andamento valendo ${formatBpm(currentEffectiveBpm)} BPM, compasso ${beatsPerBar} por 4. Abrir a página Tempo/Tom`}
+                >
+                  <strong>{formatBpm(currentEffectiveBpm)}</strong>
+                  <small>{beatsPerBar}/4</small>
+                </button>
+              </div>
+            </div>
             <section className="mixer-songline" aria-label="Linha da música">
               <div className="mixer-songline-head">
                 {editUndoStack.length > 0 && (
@@ -8476,6 +9152,28 @@ export default function App() {
                     ↩
                   </button>
                 )}
+                <div
+                  className="song-view-toggle"
+                  role="group"
+                  aria-label="Vista da linha da música"
+                >
+                  <button
+                    type="button"
+                    className={effectiveSongView === "onda" ? "song-view-on" : ""}
+                    aria-pressed={effectiveSongView === "onda"}
+                    onClick={() => chooseSongView("onda")}
+                  >
+                    Onda da música
+                  </button>
+                  <button
+                    type="button"
+                    className={effectiveSongView === "faixas" ? "song-view-on" : ""}
+                    aria-pressed={effectiveSongView === "faixas"}
+                    onClick={() => chooseSongView("faixas")}
+                  >
+                    Faixas
+                  </button>
+                </div>
                 <span className="mixer-songline-time" aria-hidden="true">
                   {formatTime(displayPosition)} / {formatTime(duration)}
                   {repeatRegions.length > 0 ? ` · ${repeatAreasLabel}` : ""}
@@ -8517,7 +9215,7 @@ export default function App() {
                     // pistas (mover/buscar/playhead/pinça). Capturar o
                     // ponteiro aqui prendia um ponteiro fantasma e o
                     // próximo toque virava uma falsa pinça.
-                    if ((e.target as HTMLElement).closest(".mixer-track-lanes")) return;
+                    if ((e.target as HTMLElement).closest(".mixer-track-lanes, .song-wave")) return;
                     if (lanePointers.current.size >= 2 || lanePinch.current) return;
                     if (laneZoomX > 1) return; // com zoom, a área rola para o lado
                     const rect = e.currentTarget.getBoundingClientRect();
@@ -8526,7 +9224,7 @@ export default function App() {
                     setScrub(scrubRef.current);
                   }}
                   onPointerMove={(e) => {
-                    if ((e.target as HTMLElement).closest(".mixer-track-lanes")) return;
+                    if ((e.target as HTMLElement).closest(".mixer-track-lanes, .song-wave")) return;
                     if (lanePinch.current) return;
                     if (scrubRef.current === null) return;
                     const rect = e.currentTarget.getBoundingClientRect();
@@ -8535,7 +9233,7 @@ export default function App() {
                     setScrub(scrubRef.current);
                   }}
                   onPointerUp={(e) => {
-                    if ((e.target as HTMLElement).closest(".mixer-track-lanes")) return;
+                    if ((e.target as HTMLElement).closest(".mixer-track-lanes, .song-wave")) return;
                     if (scrubRef.current !== null) commitSeek(scrubRef.current);
                   }}
                   onKeyDown={(e) => {
@@ -8554,6 +9252,149 @@ export default function App() {
                     }
                   }}
                 >
+                  {effectiveSongView === "onda" ? (
+                    <div
+                      className="song-wave"
+                      role="slider"
+                      tabIndex={0}
+                      aria-label="Onda da música com as partes coloridas: toque numa parte para pular para ela, arraste para buscar a posição"
+                      aria-valuemin={0}
+                      aria-valuemax={Math.round(duration)}
+                      aria-valuenow={Math.round(displayPosition)}
+                      aria-valuetext={`${formatTime(displayPosition)} de ${formatTime(duration)}`}
+                      onPointerDown={(e) => {
+                        const sectionEl = (e.target as HTMLElement).closest(
+                          "[data-section-id]"
+                        ) as HTMLElement | null;
+                        songWaveTap.current = {
+                          pointerId: e.pointerId,
+                          startX: e.clientX,
+                          sectionId: sectionEl?.dataset.sectionId ?? null,
+                        };
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const ratio = clamp(
+                          (e.clientX - rect.left) / rect.width,
+                          0,
+                          1
+                        );
+                        scrubRef.current = ratio * duration;
+                        setScrub(scrubRef.current);
+                      }}
+                      onPointerMove={(e) => {
+                        if (songWaveTap.current?.pointerId !== e.pointerId)
+                          return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const ratio = clamp(
+                          (e.clientX - rect.left) / rect.width,
+                          0,
+                          1
+                        );
+                        scrubRef.current = ratio * duration;
+                        setScrub(scrubRef.current);
+                      }}
+                      onPointerUp={(e) => {
+                        const tap = songWaveTap.current;
+                        songWaveTap.current = null;
+                        if (!tap || tap.pointerId !== e.pointerId) return;
+                        const section = songSections.find(
+                          (sec) => sec.id === tap.sectionId
+                        );
+                        if (section && Math.abs(e.clientX - tap.startX) < 8) {
+                          commitSeek(section.start);
+                        } else if (scrubRef.current !== null) {
+                          commitSeek(scrubRef.current);
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        songWaveTap.current = null;
+                        scrubRef.current = null;
+                        setScrub(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "ArrowRight") {
+                          e.preventDefault();
+                          commitSeek(Math.min(duration, displayPosition + 5));
+                        } else if (e.key === "ArrowLeft") {
+                          e.preventDefault();
+                          commitSeek(Math.max(0, displayPosition - 5));
+                        }
+                      }}
+                    >
+                      {songSections.map((section) => (
+                        <div
+                          key={section.id}
+                          data-section-id={section.id}
+                          className={`song-section${currentSection === section.id ? " song-section-current" : ""}`}
+                          style={{
+                            left: `${duration > 0 ? (section.start / duration) * 100 : 0}%`,
+                            width: `${duration > 0 ? ((section.end - section.start) / duration) * 100 : 0}%`,
+                            background: `${section.color}2e`,
+                            borderColor: `${section.color}aa`,
+                          }}
+                          title={`${section.name} · ${formatTime(section.start)}`}
+                        >
+                          <span
+                            className="song-section-sigla"
+                            style={{
+                              color: section.color,
+                              borderColor: `${section.color}cc`,
+                            }}
+                          >
+                            {section.sigla}
+                          </span>
+                          <span className="song-section-name">
+                            {section.name}
+                          </span>
+                        </div>
+                      ))}
+                      {duration > 0 &&
+                        repeatRegions.map((region, i) => (
+                          <div
+                            key={`rep-${i}`}
+                            className="song-wave-repeat"
+                            style={{
+                              left: `${(region.start / duration) * 100}%`,
+                              width: `${Math.max(0, ((region.end - region.start) / duration) * 100)}%`,
+                            }}
+                            aria-hidden="true"
+                          />
+                        ))}
+                      <div className="song-wave-bars" aria-hidden="true">
+                        {songPeaks.map((peak, i) => {
+                          const played =
+                            duration > 0 &&
+                            ((i + 0.5) / songPeaks.length) * duration <=
+                              displayPosition;
+                          return (
+                            <span
+                              key={i}
+                              className={played ? "song-wave-bar-played" : ""}
+                              style={{
+                                height: `${Math.max(5, Math.round(Math.sqrt(peak) * 100))}%`,
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                      {songSections.length === 0 && (
+                        <span className="song-wave-hint">
+                          Sem partes ainda — detecte ou crie na engrenagem ›
+                          Linha da música
+                        </span>
+                      )}
+                      <span
+                        className="song-wave-playhead"
+                        aria-hidden="true"
+                        style={{
+                          left: `${duration > 0 ? clamp(displayPosition / duration, 0, 1) * 100 : 0}%`,
+                        }}
+                      >
+                        <span className="song-wave-knob">▼</span>
+                      </span>
+                    </div>
+                  ) : (
+                    <>
                   <div
                     className={`mixer-track-lanes${laneZoomY < 1 ? " lanes-zoom-y-small" : ""}`}
                     ref={lanesRef}
@@ -8941,6 +9782,8 @@ export default function App() {
                       ▼
                     </span>
                   </span>
+                    </>
+                  )}
                 </div>
               )}
             </section>
@@ -9456,10 +10299,10 @@ export default function App() {
                     : "O tom é detectado automaticamente das faixas importadas."
                 }
               >
-                {detectedKey
+                {detectedKey || manualSongKey
                   ? effectiveSemitones !== 0
-                    ? `Tom ${detectedKey.name} → ${transposedKeyName(detectedKey, effectiveSemitones)}`
-                    : `Tom ${detectedKey.name}`
+                    ? `Tom ${songBaseLabel} → ${keyLabelPtEn(targetRoot(songBaseRoot, effectiveSemitones), songBaseMode)}`
+                    : `Tom ${songBaseLabel}`
                   : keyDetecting
                     ? "Tom detectando…"
                     : "Tom —"}
@@ -9673,6 +10516,69 @@ export default function App() {
                           aria-hidden="true"
                         />
                       </button>
+                    </div>
+                  </article>
+                )}
+                {pad.enabled && (
+                  <article
+                    className="channel-strip channel-pad"
+                    aria-label={`Canal do PAD em ${padKeyLabel}`}
+                    style={{ "--track-color": "#17a398" } as CSSProperties}
+                  >
+                    {dbDisplay(
+                      "pad",
+                      pad.volume,
+                      (volume) => setPad((old) => ({ ...old, volume })),
+                      "Volume do PAD",
+                      false
+                    )}
+                    <PanControl
+                      value={pad.pan}
+                      onChange={(pan) => setPad((old) => ({ ...old, pan }))}
+                      label="Pan do PAD"
+                    />
+                    <div className="channel-buttons">
+                      <button
+                        className={`toggle-btn toggle-mute${pad.mute ? " toggle-on" : ""}`}
+                        aria-pressed={pad.mute}
+                        aria-label="Mudo do PAD"
+                        onClick={() =>
+                          setPad((old) => ({ ...old, mute: !old.mute }))
+                        }
+                      >
+                        MUTE
+                      </button>
+                      <button
+                        className="toggle-btn toggle-solo toggle-on"
+                        aria-pressed={true}
+                        aria-label={`PAD ligado em ${padKeyLabel}. Toque para desligar`}
+                        title="Desligar o PAD"
+                        onClick={togglePad}
+                      >
+                        PAD
+                      </button>
+                      <button
+                        className="toggle-btn toggle-repeat"
+                        aria-label="Escolher o tom e a saída do PAD"
+                        title="Tom e saída do PAD"
+                        onClick={() => openDeskPage("saidas")}
+                      >
+                        {keyLabelEn(padRootPc, padMode)}
+                      </button>
+                    </div>
+                    <div className="channel-fader-row">
+                      <LedMeter value={pad.mute ? 0 : 0.35} label="Nível do PAD" />
+                      <VerticalFader
+                        value={pad.volume}
+                        onChange={(volume) =>
+                          setPad((old) => ({ ...old, volume }))
+                        }
+                        label="Volume do PAD"
+                      />
+                    </div>
+                    <div className="scribble channel-name-below">
+                      <span className="channel-number">🎹</span>
+                      <span className="scribble-name scribble-static">PAD</span>
                     </div>
                   </article>
                 )}
@@ -11298,6 +12204,271 @@ export default function App() {
           </section>
         )}
 
+        {activeTab === "saidas" && (
+          <section
+            id="panel-saidas"
+            aria-label="Configuração de saídas"
+            className="panel panel-scroll"
+          >
+            <div className="card outputs-card">
+              <div className="card-head">
+                <h2>SAÍDAS</h2>
+                <strong className="accent-text">
+                  {maxOutputChannels > 2
+                    ? `${maxOutputChannels} canais de saída neste aparelho`
+                    : "Saída estéreo (L/R) neste aparelho"}
+                </strong>
+              </div>
+              <p className="muted">
+                {maxOutputChannels > 2
+                  ? "Sua interface oferece canais extras: cada faixa pode ir só para um deles, além de Principal, só esquerda e só direita."
+                  : "Sem interface multicanal, o aparelho entrega esquerda e direita — e isso já resolve o VS clássico: click e voz guia só num lado (retorno da banda) e os instrumentos no principal ou no outro lado. Canais extras aparecem aqui quando uma interface oferecer mais saídas; nada é fingido."}
+              </p>
+              <div className="outputs-shortcuts">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-small"
+                  onClick={() => {
+                    const next: Record<string, OutputRoute> = {};
+                    tracks.forEach((track) => {
+                      if (isCueTrackName(track.name)) {
+                        next[track.sourceName] = "direita";
+                      }
+                    });
+                    next[VOICE_GUIDE_ROUTE_KEY] = "direita";
+                    applyOutputRoutes(next);
+                    showStatus(
+                      "success",
+                      "Click e voz guia só na direita (retorno); instrumentos no principal."
+                    );
+                  }}
+                >
+                  Click/guia só na direita
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  onClick={() => {
+                    const next: Record<string, OutputRoute> = {};
+                    tracks.forEach((track) => {
+                      if (isCueTrackName(track.name)) {
+                        next[track.sourceName] = "esquerda";
+                      }
+                    });
+                    next[VOICE_GUIDE_ROUTE_KEY] = "esquerda";
+                    applyOutputRoutes(next);
+                    showStatus(
+                      "success",
+                      "Click e voz guia só na esquerda (retorno); instrumentos no principal."
+                    );
+                  }}
+                >
+                  Click/guia só na esquerda
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-small"
+                  onClick={() => {
+                    applyOutputRoutes({});
+                    showStatus("success", "Todas as faixas no principal L/R.");
+                  }}
+                >
+                  Tudo no principal
+                </button>
+              </div>
+              {tracks.length === 0 ? (
+                <p className="muted">
+                  Importe as faixas no mixer: cada canal aparece aqui para
+                  escolher a saída. A escolha fica lembrada neste aparelho
+                  pelo nome do arquivo.
+                </p>
+              ) : (
+                <div className="outputs-list">
+                  {tracks.map((track, index) => {
+                    const route = routeForTrack(track);
+                    const unavailable =
+                      routeHighestChannel(route) >= maxOutputChannels;
+                    return (
+                      <div className="outputs-row" key={track.id}>
+                        <span
+                          className="outputs-dot"
+                          style={{ background: track.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="outputs-name">
+                          {index + 1} {track.name}
+                          {isCueTrackName(track.name) ? (
+                            <small> · retorno</small>
+                          ) : null}
+                          {unavailable ? (
+                            <small className="outputs-warn">
+                              {" "}
+                              · este aparelho não tem esse canal: tocando no
+                              principal
+                            </small>
+                          ) : null}
+                        </span>
+                        <div
+                          className="outputs-options"
+                          role="radiogroup"
+                          aria-label={`Saída da faixa ${track.name}`}
+                        >
+                          {outputOptions(maxOutputChannels).map((option) => (
+                            <button
+                              key={option.route}
+                              type="button"
+                              role="radio"
+                              aria-checked={route === option.route}
+                              title={option.hint}
+                              className={`outputs-option${route === option.route ? " outputs-option-on" : ""}`}
+                              onClick={() =>
+                                setOutputRoute(track.sourceName, option.route)
+                              }
+                            >
+                              {option.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div className="outputs-row">
+                    <span
+                      className="outputs-dot"
+                      style={{ background: voiceGuide.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="outputs-name">
+                      🔊 VOZ GUIA<small> · retorno</small>
+                    </span>
+                    <div
+                      className="outputs-options"
+                      role="radiogroup"
+                      aria-label="Saída da voz guia"
+                    >
+                      {outputOptions(maxOutputChannels).map((option) => {
+                        const route =
+                          outputRoutes[VOICE_GUIDE_ROUTE_KEY] ?? "principal";
+                        return (
+                          <button
+                            key={option.route}
+                            type="button"
+                            role="radio"
+                            aria-checked={route === option.route}
+                            title={option.hint}
+                            className={`outputs-option${route === option.route ? " outputs-option-on" : ""}`}
+                            onClick={() =>
+                              setOutputRoute(VOICE_GUIDE_ROUTE_KEY, option.route)
+                            }
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div className="outputs-row outputs-pad-row">
+                <span
+                  className="outputs-dot"
+                  style={{ background: "#17a398" }}
+                  aria-hidden="true"
+                />
+                <span className="outputs-name">
+                  🎹 PAD<small> · {pad.enabled ? `ligado em ${padKeyLabel}` : "desligado"}</small>
+                </span>
+                <div
+                  className="outputs-options"
+                  role="radiogroup"
+                  aria-label="Saída do PAD"
+                >
+                  {outputOptions(maxOutputChannels).map((option) => {
+                    const route = outputRoutes[PAD_ROUTE_KEY] ?? "principal";
+                    return (
+                      <button
+                        key={option.route}
+                        type="button"
+                        role="radio"
+                        aria-checked={route === option.route}
+                        title={option.hint}
+                        className={`outputs-option${route === option.route ? " outputs-option-on" : ""}`}
+                        onClick={() => setOutputRoute(PAD_ROUTE_KEY, option.route)}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="pad-key-settings">
+                <strong>Tom do PAD</strong>
+                <span className="muted">
+                  {pad.manualRoot === null
+                    ? detectedKey
+                      ? `Seguindo o tom detectado (${detectedKey.name})${effectiveSemitones !== 0 ? `, valendo ${padKeyLabel} com a mudança de tom` : ""}.`
+                      : "Sem tom detectado ainda: o PAD fica em Lá maior até você escolher ou importar as faixas."
+                    : `Tom manual: ${keyName(pad.manualRoot, pad.manualMode ?? "maior")}${effectiveSemitones !== 0 ? `, valendo ${padKeyLabel} com a mudança de tom` : ""}.`}
+                </span>
+                <div className="outputs-options" role="group" aria-label="Tom manual do PAD">
+                  <button
+                    type="button"
+                    className={`outputs-option${pad.manualRoot === null ? " outputs-option-on" : ""}`}
+                    aria-pressed={pad.manualRoot === null}
+                    onClick={() =>
+                      setPad((old) => ({ ...old, manualRoot: null, manualMode: null }))
+                    }
+                  >
+                    Automático
+                  </button>
+                  {NOTE_NAMES_PT.map((name, root) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className={`outputs-option${pad.manualRoot === root ? " outputs-option-on" : ""}`}
+                      aria-pressed={pad.manualRoot === root}
+                      aria-label={`PAD em ${name}`}
+                      onClick={() =>
+                        setPad((old) => ({ ...old, manualRoot: root }))
+                      }
+                    >
+                      {name}
+                    </button>
+                  ))}
+                  {(["maior", "menor"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`outputs-option${(pad.manualMode ?? detectedKey?.mode ?? "maior") === mode && pad.manualRoot !== null ? " outputs-option-on" : ""}`}
+                      aria-pressed={
+                        pad.manualRoot !== null &&
+                        (pad.manualMode ?? detectedKey?.mode ?? "maior") === mode
+                      }
+                      onClick={() =>
+                        setPad((old) => ({
+                          ...old,
+                          manualRoot: old.manualRoot ?? padBaseRoot,
+                          manualMode: mode,
+                        }))
+                      }
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="muted">
+                Vale ao vivo, tocando ou pausado, sem mexer em volume, pan,
+                mute ou solo. A voz gravada segue a rota; a voz do aparelho
+                (feminina/masculina) sai sempre no principal, porque o
+                sistema não deixa direcionar a fala sintetizada. A
+                exportação continua sendo a mixagem completa, sem as
+                rotas de saída.
+              </p>
+            </div>
+          </section>
+        )}
+
         {activeTab === "tempo" && (
           <section
             id="panel-tempo"
@@ -11485,25 +12656,110 @@ export default function App() {
                   description={
                     pitchChangeEnabled
                       ? semitones === 0
-                        ? "Ativado, mas em 0 semitons é o tom original. Toque em +1 ou −1 para ouvir diferença."
+                        ? `Ativado em ${songBaseLabel}, o tom original. Escolha outro tom pelo nome abaixo para ouvir diferença.`
                         : transformPending
                           ? `Ajustando o tom para ${semitones > 0 ? "+" : ""}${semitones}… ainda no tom anterior até ficar pronto.`
-                          : `Valendo: tom ${semitones > 0 ? "+" : ""}${semitones} semitom(ns), andamento preservado.`
+                          : `Valendo: ${songBaseLabel} → ${songTargetLabel}, andamento preservado.`
                       : "Desativado: tom original. Os botões só preparam o valor."
                   }
                 />
                 <p className="muted" role="status">
-                  {detectedKey
-                    ? effectiveSemitones !== 0
-                      ? `Tom detectado da música: ${detectedKey.name} (confiança ${detectedKey.confidence}). Com a alteração valendo, está em ${transposedKeyName(detectedKey, effectiveSemitones)}.`
-                      : `Tom detectado da música: ${detectedKey.name} (confiança ${detectedKey.confidence}).`
-                    : keyDetecting
-                      ? "Detectando o tom da música a partir das faixas…"
-                      : "Tom da música ainda não detectado: importe faixas musicais para a detecção automática."}
+                  {manualSongKey
+                    ? `Tom da música escolhido por você: ${songBaseLabel}.`
+                    : detectedKey
+                      ? `Tom detectado da música: ${keyLabelPtEn(detectedKey.root, detectedKey.mode)} (confiança ${detectedKey.confidence}). Se a detecção errar, corrija abaixo.`
+                      : keyDetecting
+                        ? "Detectando o tom da música a partir das faixas…"
+                        : "Tom da música ainda não detectado: importe as faixas ou escolha o tom abaixo."}
                 </p>
-                <div className="bpm-label">TOM (SEMITONS)</div>
-                <div className="bpm-value" aria-live="polite">
-                  {semitones > 0 ? `+${semitones}` : semitones}
+                <div className="bpm-label">TOM DA MÚSICA</div>
+                <div
+                  className="outputs-options key-base-options"
+                  role="group"
+                  aria-label="Tom atual da música, para corrigir a detecção"
+                >
+                  <button
+                    type="button"
+                    className={`outputs-option${manualSongKey === null ? " outputs-option-on" : ""}`}
+                    aria-pressed={manualSongKey === null}
+                    onClick={() => setManualSongKey(null)}
+                  >
+                    Automático
+                  </button>
+                  {NOTE_NAMES_EN.map((name, root) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className={`outputs-option${manualSongKey?.root === root ? " outputs-option-on" : ""}`}
+                      aria-pressed={manualSongKey?.root === root}
+                      aria-label={`A música está em ${keyLabelPtEn(root, songBaseMode)}`}
+                      onClick={() =>
+                        setManualSongKey({ root, mode: songBaseMode })
+                      }
+                    >
+                      {keyLabelEn(root, songBaseMode)}
+                    </button>
+                  ))}
+                  {(["maior", "menor"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`outputs-option${songBaseMode === mode ? " outputs-option-on" : ""}`}
+                      aria-pressed={songBaseMode === mode}
+                      aria-label={`A música está em tom ${mode}`}
+                      onClick={() =>
+                        setManualSongKey({ root: songBaseRoot, mode })
+                      }
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+                <div className="bpm-label">MUDAR PARA O TOM</div>
+                <div className="key-shift-value" aria-live="polite">
+                  {songBaseLabel} → {songTargetLabel}
+                  <small>
+                    {semitones === 0
+                      ? "tom original"
+                      : `${semitones > 0 ? "+" : ""}${semitones} semitom(ns)`}
+                    {pitchChangeEnabled ? " · valendo" : " · marque o quadrado para valer"}
+                  </small>
+                </div>
+                <div
+                  className="outputs-options key-target-options"
+                  role="radiogroup"
+                  aria-label="Tom alvo pelo nome"
+                >
+                  {(["maior", "menor"] as const).map((mode) =>
+                    NOTE_NAMES_EN.map((name, root) => {
+                      const selected =
+                        songTargetRoot === root && songBaseMode === mode;
+                      return (
+                        <button
+                          key={`${mode}-${name}`}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          aria-label={`Mudar para ${keyLabelPtEn(root, mode)}`}
+                          className={`outputs-option key-target-option${selected ? " outputs-option-on" : ""}`}
+                          onClick={() => {
+                            if (mode !== songBaseMode) {
+                              // Corrigir o modo (ex.: a música é menor):
+                              // a base vira manual no mesmo tom e o pad
+                              // acompanha o acorde do modo escolhido.
+                              setManualSongKey({ root: songBaseRoot, mode });
+                              setPad((old) => ({ ...old, manualMode: null }));
+                            }
+                            setSemitones(
+                              semitonesToTarget(songBaseRoot, root)
+                            );
+                          }}
+                        >
+                          {keyLabelEn(root, mode)}
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
                 <div className="bpm-buttons">
                   <button className="btn btn-ghost btn-small" onClick={() => setSemitones((v) => clampSemitones(v - 1))} aria-label="Descer o tom em 1 semitom">−1</button>
@@ -11599,6 +12855,9 @@ export default function App() {
                   programadas), no formato que você escolher. WAV funciona
                   em todo aparelho; os comprimidos só aparecem liberados
                   quando este aparelho consegue gerá-los de verdade.
+                  {pad.enabled
+                    ? ` O PAD ligado entra na mixagem exportada, em ${padKeyLabel}.`
+                    : ""}
                   {voiceGuide.enabled
                     ? voiceGuide.voiceKind === "minha"
                       ? " Sua voz gravada entra na mixagem exportada (com “anunciar durante a música” ligado), sempre natural: a voz guia não muda com o tom aplicado às outras faixas."

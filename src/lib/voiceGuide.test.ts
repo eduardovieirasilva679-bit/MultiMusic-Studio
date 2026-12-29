@@ -30,8 +30,8 @@ describe("voz guia", () => {
       enabled: true,
     });
     expect(
-      sanitizeVoiceGuideSettings({ volume: 2, color: "roxo" }).volume
-    ).toBe(1);
+      sanitizeVoiceGuideSettings({ volume: 99, color: "roxo" }).volume
+    ).toBeCloseTo(5.623, 3); // teto de +15 dB
     expect(
       sanitizeVoiceGuideSettings({ enabled: "sim", announceDuringPlayback: 1 })
     ).toEqual(DEFAULT_VOICE_GUIDE);

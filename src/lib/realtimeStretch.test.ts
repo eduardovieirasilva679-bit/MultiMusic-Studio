@@ -414,3 +414,31 @@ describe("faixa em taxa diferente da do contexto (WAV nativo)", () => {
     });
   });
 });
+
+describe("motor em tempo real — faixa esticada (taxa dividida pelo fator)", () => {
+  it("esticar 200% (taxa 0,5) dobra a duração e espaça o clique, tom igual", () => {
+    const tone = new RealtimeStretchEngine([sine(220, 4)], SAMPLE_RATE);
+    tone.start(wholeTrack(4), 0.5, 0);
+    const rendered = renderUntilEnded(tone, 12);
+    expect(Math.abs(rendered.seconds - 8)).toBeLessThan(0.05);
+    expect(Math.abs(spectralPeak(rendered.samples) - 220) / 220).toBeLessThan(0.04);
+    const clicks = new RealtimeStretchEngine([clicksOnly(4)], SAMPLE_RATE);
+    clicks.start(wholeTrack(4), 0.5, 0);
+    const clickRendered = renderUntilEnded(clicks, 12);
+    expect(Math.abs(clickInterval(clickRendered.samples) - 1)).toBeLessThan(0.03);
+  });
+  it("esticar 400% (taxa 0,25) quadruplica a duração, tom igual", () => {
+    const tone = new RealtimeStretchEngine([sine(220, 2)], SAMPLE_RATE);
+    tone.start(wholeTrack(2), 0.25, 0);
+    const rendered = renderUntilEnded(tone, 12);
+    expect(Math.abs(rendered.seconds - 8)).toBeLessThan(0.08);
+    expect(Math.abs(spectralPeak(rendered.samples) - 220) / 220).toBeLessThan(0.04);
+  });
+  it("encolher a 50% (taxa 2) metade da duração, tom igual", () => {
+    const tone = new RealtimeStretchEngine([sine(220, 8)], SAMPLE_RATE);
+    tone.start(wholeTrack(8), 2, 0);
+    const rendered = renderUntilEnded(tone, 12);
+    expect(Math.abs(rendered.seconds - 4)).toBeLessThan(0.05);
+    expect(Math.abs(spectralPeak(rendered.samples) - 220) / 220).toBeLessThan(0.04);
+  });
+});

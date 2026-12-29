@@ -18,6 +18,13 @@ describe("importConcurrency", () => {
 
   it("reduz com arquivos brutos muito grandes e nunca passa do total", () => {
     expect(importConcurrency(8, [50 * MB, 50 * MB, 50 * MB])).toBe(2);
+    // WAV grande pelo parser rápido em workers: um paralelo a mais.
+    expect(
+      importConcurrency(8, Array.from({ length: 12 }, () => 69 * MB), true)
+    ).toBe(3);
+    expect(
+      importConcurrency(8, Array.from({ length: 12 }, () => 31 * MB), true)
+    ).toBe(4);
     expect(importConcurrency(8, [4 * MB])).toBe(1);
     expect(importConcurrency(8, [])).toBe(1);
   });

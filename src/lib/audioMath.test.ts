@@ -63,6 +63,13 @@ describe("duração total e posição com repetições finitas", () => {
     expect(wallDuration(0, [{ duration: 30, canRepeat: true }], { ...loop, finish: "stop" })).toBe(35);
     expect(wallDuration(0, [{ duration: 30, canRepeat: true }], { ...loop, additional: Infinity })).toBe(Infinity);
   });
+  it("1x (additional 0) parando no B dura só até o B", () => {
+    const once = { start: 5, end: 15, additional: 0, finish: "stop" as const };
+    expect(wallDuration(0, [{ duration: 30, canRepeat: true }], once)).toBe(15);
+    expect(
+      wallDuration(0, [{ duration: 30, canRepeat: true }], { ...once, finish: "continue" })
+    ).toBe(30);
+  });
   it("posição visual volta ao A e depois segue do B", () => {
     expect(visualPosition(10, 0, loop)).toBe(10);
     expect(visualPosition(16, 0, loop)).toBe(6);

@@ -4,6 +4,8 @@
  * A fala em si usa o speechSynthesis do próprio aparelho — nada é baixado.
  */
 
+import { MAX_VOLUME } from "./fader";
+
 export type VoiceLike = { lang: string; name: string };
 
 export type SectionLike = { id: string; name: string; time: number };
@@ -13,8 +15,12 @@ export type VoiceGuideSettings = {
   enabled: boolean;
   /** Opção separada: anuncia a parte ao entrar nela durante a reprodução. */
   announceDuringPlayback: boolean;
-  /** Canal VOZ GUIA no mixer: volume (0..1), mute, solo e cor. */
+  /** Canal VOZ GUIA no mixer: volume linear (1 = 0 dB, até +15 dB), mute, solo e cor. */
   volume: number;
+  /** Pan do canal da voz guia (-1 esquerda .. 1 direita). Vale para a
+   *  voz gravada (play e exportação); a voz sintetizada do aparelho
+   *  não tem como ser direcionada e sai no centro. */
+  pan: number;
   mute: boolean;
   solo: boolean;
   color: string;
@@ -33,6 +39,7 @@ export const DEFAULT_VOICE_GUIDE: VoiceGuideSettings = {
   enabled: false,
   announceDuringPlayback: false,
   volume: 1,
+  pan: 0,
   mute: false,
   solo: false,
   color: "#c77dff",
@@ -46,12 +53,16 @@ export function sanitizeVoiceGuideSettings(
   const obj = raw as Partial<VoiceGuideSettings>;
   const volume =
     typeof obj.volume === "number" && Number.isFinite(obj.volume)
-      ? Math.min(1, Math.max(0, obj.volume))
+      ? Math.min(MAX_VOLUME, Math.max(0, obj.volume))
       : DEFAULT_VOICE_GUIDE.volume;
   return {
     enabled: obj.enabled === true,
     announceDuringPlayback: obj.announceDuringPlayback === true,
     volume,
+    pan:
+      typeof obj.pan === "number" && Number.isFinite(obj.pan)
+        ? Math.max(-1, Math.min(1, obj.pan))
+        : DEFAULT_VOICE_GUIDE.pan,
     mute: obj.mute === true,
     solo: obj.solo === true,
     color:

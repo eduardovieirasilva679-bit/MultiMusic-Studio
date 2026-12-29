@@ -11,7 +11,11 @@
  */
 export function importConcurrency(
   hardwareConcurrency: number | undefined,
-  fileSizes: number[]
+  fileSizes: number[],
+  // WAV pelo parser rápido em workers: não guarda o arquivo bruto
+  // inteiro nem reamostra, então aguenta um paralelo a mais que o
+  // decodeAudioData com o mesmo tamanho de arquivo.
+  fastWav = false
 ): number {
   if (fileSizes.length <= 1) return 1;
   const cores = hardwareConcurrency ?? 4;
@@ -22,8 +26,8 @@ export function importConcurrency(
   const avgSize =
     fileSizes.reduce((sum, size) => sum + size, 0) / fileSizes.length;
   // Arquivos brutos muito grandes (WAV longo): menos em voo por vez.
-  if (avgSize > 40 * 1024 * 1024) limit = Math.min(limit, 2);
-  else if (avgSize > 20 * 1024 * 1024) limit = Math.min(limit, 3);
+  if (avgSize > 40 * 1024 * 1024) limit = Math.min(limit, fastWav ? 3 : 2);
+  else if (avgSize > 20 * 1024 * 1024 && !fastWav) limit = Math.min(limit, 3);
   return Math.max(1, Math.min(limit, fileSizes.length));
 }
 
