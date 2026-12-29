@@ -28,7 +28,7 @@ export function parseBpmInput(text: string): number | null {
 
 /** Formata BPM para a tela em pt-BR, sem zeros à toa (128,5 / 128). */
 export function formatBpm(bpm: number): string {
-  const rounded = Math.round(bpm * 100) / 100;
+  const rounded = Math.round(clampBpm(bpm) * 100) / 100;
   return String(rounded).replace(".", ",");
 }
 
@@ -69,7 +69,9 @@ export function musicalPosition(
   offsetSeconds = 0
 ): MusicalPosition {
   const beats = clamp(Math.floor(beatsPerBar) || 4, 1, 16);
-  const elapsed = Math.max(0, positionSeconds - Math.max(0, offsetSeconds));
+  const safePosition = Number.isFinite(positionSeconds) ? positionSeconds : 0;
+  const safeOffset = Number.isFinite(offsetSeconds) ? offsetSeconds : 0;
+  const elapsed = Math.max(0, safePosition - Math.max(0, safeOffset));
   const totalBeats = elapsed / secondsPerBeat(originalBpm);
   const wholeBeats = Math.floor(totalBeats + 1e-9);
   return {
@@ -84,8 +86,11 @@ export function musicalPosition(
  * Usa só os toques recentes e ignora pausas longas entre eles.
  */
 export function tapTempoBpm(tapTimesMs: number[]): number | null {
-  if (tapTimesMs.length < 2) return null;
-  const sorted = [...tapTimesMs].sort((a, b) => a - b);
+  // Toque com instante inválido (NaN/Infinity) não pode envenenar a
+  // média e devolver NaN como BPM.
+  const finite = tapTimesMs.filter((t) => Number.isFinite(t));
+  if (finite.length < 2) return null;
+  const sorted = [...finite].sort((a, b) => a - b);
   // Recomeça a contagem depois de uma pausa maior que 2s entre toques.
   let start = 0;
   for (let i = 1; i < sorted.length; i++) {
@@ -94,9 +99,13 @@ export function tapTempoBpm(tapTimesMs: number[]): number | null {
   const taps = sorted.slice(start).slice(-8);
   if (taps.length < 2) return null;
   const intervals: number[] = [];
-  for (let i = 1; i < taps.length; i++) intervals.push(taps[i] - taps[i - 1]);
+  for (let i = 1; i < taps.length; i++) {
+    const interval = taps[i] - taps[i - 1];
+    if (interval > 0) intervals.push(interval);
+  }
+  if (intervals.length === 0) return null;
   const avg = intervals.reduce((s, v) => s + v, 0) / intervals.length;
-  if (avg <= 0) return null;
+  if (!(avg > 0) || !Number.isFinite(avg)) return null;
   return Math.round(clampBpm(60000 / avg));
 }
 
@@ -141,12 +150,23 @@ function segmentsInWindow(
     segments.push({ fromElapsed: fromE, toElapsed: toE, fromPosition: fromPos });
   };
 
-  if (!loop || loop.additional === 0) {
+  const loopLength = loop ? loop.end - loop.start : 0;
+  // Loop degenerado (comprimento ~0, NaN ou adicional inválido):
+  // sem a guarda, gerar os ciclos da janela virava laço praticamente
+  // infinito e travava a tela. Toca normal, sem repetir.
+  if (
+    !loop ||
+    loop.additional === 0 ||
+    !Number.isFinite(loop.start) ||
+    !Number.isFinite(loop.end) ||
+    !(loopLength > 0.01) ||
+    Number.isNaN(loop.additional) ||
+    loop.additional < 0
+  ) {
     push(0, Math.max(0, longest - startAt), startAt);
     return segments;
   }
 
-  const loopLength = loop.end - loop.start;
   const firstBoundary = loop.end - startAt;
   // Primeira passagem: do início até o B.
   push(0, Math.max(0, firstBoundary), startAt);
@@ -167,7 +187,17 @@ function segmentsInWindow(
     return segments;
   }
 
-  for (let cycle = 0; cycle < loop.additional; cycle++) {
+  // Só os ciclos que intersectam a janela (adicional enorme não
+  // gera milhões de trechos fora dela).
+  const firstFiniteCycle = Math.max(
+    0,
+    Math.floor((fromElapsed - firstBoundary) / loopLength)
+  );
+  const lastFiniteCycle = Math.min(
+    Math.floor(loop.additional) - 1,
+    Math.ceil((toElapsed - firstBoundary) / loopLength)
+  );
+  for (let cycle = firstFiniteCycle; cycle <= lastFiniteCycle; cycle++) {
     const fromE = firstBoundary + cycle * loopLength;
     push(fromE, fromE + loopLength, loop.start);
   }
@@ -195,7 +225,8 @@ function programSegmentsInWindow(
       continue;
     }
     const length = seg.musicalEnd - seg.musicalStart;
-    if (length <= 0) continue;
+    // Trecho infinito degenerado (~0): gerar ciclos travaria.
+    if (!(length > 0.01) || !Number.isFinite(seg.elapsedStart)) continue;
     const firstCycle = Math.max(
       0,
       Math.floor((fromElapsed - seg.elapsedStart) / length)
@@ -258,7 +289,16 @@ export function clickEventsInWindow(opts: {
   const beats = clamp(Math.floor(beatsPerBar) || 4, 1, 16);
   const sub = clamp(Math.floor(subdivision) || 1, 1, 4);
   const gridStep = secondsPerBeat(originalBpm) / sub;
-  if (gridStep <= 0 || toElapsed < fromElapsed) return [];
+  if (
+    !(gridStep > 0) ||
+    !Number.isFinite(fromElapsed) ||
+    !Number.isFinite(toElapsed) ||
+    !Number.isFinite(startAt) ||
+    !Number.isFinite(longest) ||
+    toElapsed < fromElapsed
+  ) {
+    return [];
+  }
 
   const events: ClickEvent[] = [];
   const segments = opts.programSegments

@@ -465,3 +465,126 @@ describe("motor em tempo real — faixa esticada (taxa dividida pelo fator)", ()
     expect(Math.abs(spectralPeak(rendered.samples) - 440) / 440).toBeLessThan(0.02);
   });
 });
+
+describe("regressões QA rodada 2 — motor em tempo real", () => {
+  it("segmentos NaN/sobrepostos não travam nem calam o motor", () => {
+    const engine = new RealtimeStretchEngine([sine(220, 4)], SAMPLE_RATE);
+    engine.start(
+      [
+        { elapsedStart: Number.NaN, musicalStart: 0, musicalEnd: 4 },
+        { elapsedStart: 0, musicalStart: 0, musicalEnd: 2 },
+        // Sobreposto começando depois: vale o mais recente.
+        { elapsedStart: 1, musicalStart: 2, musicalEnd: 4 },
+        { elapsedStart: 0, musicalStart: Number.NaN, musicalEnd: 4 },
+      ],
+      1,
+      0
+    );
+    const out = renderEngine(engine, 3);
+    expect(out.every(Number.isFinite)).toBe(true);
+    const rms = Math.sqrt(
+      out.reduce((acc, v) => acc + v * v, 0) / out.length
+    );
+    expect(rms).toBeGreaterThan(0.1);
+  });
+
+  it("gap de silêncio não vaza cauda do grão anterior (OLA limpa)", () => {
+    // Tom forte, gap, depois silêncio do arquivo: depois do gap não
+    // pode sobrar cauda audível do trecho anterior.
+    const data = sine(220, 4, 0.9);
+    const engine = new RealtimeStretchEngine([data], SAMPLE_RATE);
+    engine.start(
+      [
+        { elapsedStart: 0, musicalStart: 0, musicalEnd: 1 },
+        // Segundo trecho é o fim do arquivo (quase silêncio não há;
+        // usamos trecho válido mas após gap longo) — o ponto é o
+        // intervalo do gap em si ficar em silêncio de verdade.
+        { elapsedStart: 3, musicalStart: 3, musicalEnd: 4 },
+      ],
+      0.5,
+      0
+    );
+    const out = renderEngine(engine, 2.5);
+    // Janela bem dentro do gap (1,6s–2,4s decorridos a rate 0,5 o
+    // primeiro trecho de 1s musical dura 2s de parede; gap depois).
+    const gapStart = Math.floor(2.1 * SAMPLE_RATE);
+    const gap = out.subarray(gapStart, Math.floor(2.45 * SAMPLE_RATE));
+    const peak = Math.max(...Array.from(gap).map(Math.abs));
+    expect(peak).toBeLessThan(0.02);
+  });
+
+  it("loopPeriod repete o pedaço no seu lugar, sem sobrepor", () => {
+    const engine = new RealtimeStretchEngine([sine(220, 4, 0.8)], SAMPLE_RATE);
+    engine.start(
+      [
+        {
+          elapsedStart: 0,
+          musicalStart: 0,
+          musicalEnd: 0.5,
+          loopPeriod: 1,
+        },
+      ],
+      1,
+      0
+    );
+    const out = renderEngine(engine, 2.5);
+    const rmsWindow = (from: number, to: number) => {
+      const slice = out.subarray(
+        Math.floor(from * SAMPLE_RATE),
+        Math.floor(to * SAMPLE_RATE)
+      );
+      return Math.sqrt(
+        slice.reduce((acc, v) => acc + v * v, 0) / slice.length
+      );
+    };
+    expect(rmsWindow(0.05, 0.45)).toBeGreaterThan(0.2);
+    expect(rmsWindow(0.55, 0.95)).toBeLessThan(0.02);
+    expect(rmsWindow(1.05, 1.45)).toBeGreaterThan(0.2);
+    expect(rmsWindow(1.55, 1.95)).toBeLessThan(0.02);
+    expect(engine.ended).toBe(false);
+  });
+
+  it("loopUntilElapsed repete o ciclo e para no fim do grupo", () => {
+    const engine = new RealtimeStretchEngine([sine(220, 4, 0.8)], SAMPLE_RATE);
+    engine.start(
+      [
+        {
+          elapsedStart: 0,
+          musicalStart: 0,
+          musicalEnd: 0.5,
+          loopUntilElapsed: 2,
+        },
+      ],
+      1,
+      0
+    );
+    const { samples, seconds } = renderUntilEnded(engine, 4);
+    expect(seconds).toBeGreaterThan(1.9);
+    expect(seconds).toBeLessThan(2.2);
+    const rms = Math.sqrt(
+      samples.reduce((acc, v) => acc + v * v, 0) / samples.length
+    );
+    expect(rms).toBeGreaterThan(0.2);
+  });
+
+  it("sinc não lê fora do segmento nem gera DC na borda", () => {
+    // Arquivo com DC forte fora do trecho e silêncio dentro: com
+    // mudança de tom (leitura interpolada), o trecho silencioso não
+    // pode vazar o DC de fora do trim.
+    const data = new Float32Array(SAMPLE_RATE * 2).fill(0.9);
+    data.fill(0, SAMPLE_RATE / 2, SAMPLE_RATE + SAMPLE_RATE / 2);
+    const engine = new RealtimeStretchEngine([data], SAMPLE_RATE);
+    engine.start(
+      [{ elapsedStart: 0, musicalStart: 0.5, musicalEnd: 1.5 }],
+      1,
+      5
+    );
+    const out = renderEngine(engine, 0.8);
+    const middle = out.subarray(
+      Math.floor(0.2 * SAMPLE_RATE),
+      Math.floor(0.6 * SAMPLE_RATE)
+    );
+    const peak = Math.max(...Array.from(middle).map(Math.abs));
+    expect(peak).toBeLessThan(0.05);
+  });
+});

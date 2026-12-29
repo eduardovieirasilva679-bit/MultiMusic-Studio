@@ -181,3 +181,13 @@ describe("detecção de tom", () => {
     expect(isNonTonalTrackName("baixo")).toBe(false);
   });
 });
+
+describe("regressões QA rodada 2 — tom: percussão fora", () => {
+  it("click2/drums01/bateria fora da análise de tom", () => {
+    for (const name of ["click2", "drums01", "bateria", "01-click", "voz guia"]) {
+      expect(isNonTonalTrackName(name)).toBe(true);
+    }
+    expect(isNonTonalTrackName("piano")).toBe(false);
+    expect(isNonTonalTrackName("guitarra")).toBe(false);
+  });
+});

@@ -15,7 +15,9 @@ export const LIVE_LIBRARY_FULL_MESSAGE =
 
 /** Pode adicionar outra música pronta à biblioteca? */
 export function canAddToLiveLibrary(currentCount: number): boolean {
-  return currentCount < MAX_LIVE_LIBRARY_SONGS;
+  return (
+    Number.isFinite(currentCount) && currentCount < MAX_LIVE_LIBRARY_SONGS
+  );
 }
 
 /**
@@ -36,29 +38,43 @@ export function nextSongIndex(
   current: number,
   total: number
 ): number | null {
-  if (total <= 0 || current < 0) return null;
-  return current + 1 < total ? current + 1 : null;
+  if (!Number.isFinite(current) || !Number.isFinite(total)) return null;
+  const cur = Math.floor(current);
+  const tot = Math.floor(total);
+  if (tot <= 0 || cur < 0) return null;
+  return cur + 1 < tot ? cur + 1 : null;
 }
 
 /** Índice anterior, ou null já na primeira música. */
 export function previousSongIndex(current: number): number | null {
-  return current > 0 ? current - 1 : null;
+  return Number.isFinite(current) && current > 0
+    ? Math.floor(current) - 1
+    : null;
 }
 
 export function isLastSong(current: number, total: number): boolean {
-  return total > 0 && current === total - 1;
+  return (
+    Number.isFinite(current) &&
+    Number.isFinite(total) &&
+    total > 0 &&
+    Math.floor(current) === Math.floor(total) - 1
+  );
 }
 
 /** Move um item da lista (subir/descer no celular), sem sair dos limites. */
 export function moveItem<T>(list: T[], from: number, to: number): T[] {
-  if (from < 0 || from >= list.length) return [...list];
-  const target = Math.max(0, Math.min(list.length - 1, to));
-  if (target === from) return [...list];
+  // Índice NaN: splice(NaN) removia o primeiro item sem avisar.
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return [...list];
+  const fromIndex = Math.floor(from);
+  if (fromIndex < 0 || fromIndex >= list.length) return [...list];
+  const target = Math.max(0, Math.min(list.length - 1, Math.floor(to)));
+  if (target === fromIndex) return [...list];
   const next = [...list];
-  const [item] = next.splice(from, 1);
+  const [item] = next.splice(fromIndex, 1);
   next.splice(target, 0, item);
   return next;
 }
+
 
 /**
  * Depois de remover/reordenar, onde fica a música que estava carregada?
@@ -75,7 +91,10 @@ export function loadedIndexAfterChange(
     const found = songs.findIndex((s) => s.id === loadedId);
     if (found >= 0) return found;
   }
-  return Math.max(0, Math.min(songs.length - 1, previousIndex));
+  const safePrevious = Number.isFinite(previousIndex)
+    ? Math.floor(previousIndex)
+    : 0;
+  return Math.max(0, Math.min(songs.length - 1, safePrevious));
 }
 
 /* --- Persistência da estrutura; os áudios moram no projeto salvo --- */
@@ -171,11 +190,35 @@ function storedProjectFileNames(project: StoredProjectLike): string[] {
     .filter(Boolean);
 }
 
+/** Prefixo do registro só-do-ao-vivo (fora de Projetos salvos). */
+export const LIVE_ONLY_ID_PREFIX = "aovivo-";
+
+export function isLiveOnlyStorageId(id: string | null | undefined): boolean {
+  return typeof id === "string" && id.startsWith(LIVE_ONLY_ID_PREFIX);
+}
+
+/**
+ * Id de armazenamento dos áudios de uma música da biblioteca: SEMPRE
+ * um registro próprio só-do-ao-vivo. Nunca reaproveita o id de um
+ * projeto real (persistir a música sobrescreveria nome/capa/snapshot
+ * do projeto da pessoa). Se já é só-do-ao-vivo, mantém (estável entre
+ * sessões pelo projectId guardado na setlist).
+ */
+export function liveOnlyStorageId(song: {
+  id: string;
+  projectId?: string | null;
+}): string {
+  if (isLiveOnlyStorageId(song.projectId)) return song.projectId as string;
+  return `${LIVE_ONLY_ID_PREFIX}${song.id}`;
+}
+
 /**
  * Acha o projeto salvo com os áudios desta música da biblioteca, para
  * tocar no ao vivo SEM reimportar. Ordem: vínculo direto (projectId),
- * mesmos arquivos (nomes das faixas), nome igual/parecido. Só vale
- * projeto com áudios guardados de verdade.
+ * conjunto de arquivos EXATAMENTE igual, nome EXATAMENTE igual depois
+ * de normalizar (acento/caixa/espaço). Nome parecido (prefixo) ou
+ * arquivos quase iguais NÃO casam: tocar a música errada no palco é
+ * pior que pedir reimportar. Só vale projeto com áudios guardados.
  */
 export function findStoredProjectForSong<T extends StoredProjectLike>(
   song: { name: string; fileNames: string[]; projectId?: string | null },
@@ -186,35 +229,24 @@ export function findStoredProjectForSong<T extends StoredProjectLike>(
     const linked = withAudio.find((p) => p.id === song.projectId);
     if (linked) return linked;
   }
-  const wanted = new Set(song.fileNames.map((f) => f.toLowerCase()));
-  if (wanted.size > 0) {
-    let best: T | null = null;
-    let bestScore = 0;
-    for (const project of withAudio) {
-      const files = storedProjectFileNames(project).map((f) =>
-        f.toLowerCase()
-      );
-      if (files.length === 0) continue;
-      const overlap = files.filter((f) => wanted.has(f)).length;
-      const score = overlap / Math.max(wanted.size, files.length);
-      if (overlap > 0 && score > bestScore) {
-        best = project;
-        bestScore = score;
-      }
-    }
-    // Mesmos arquivos (ou quase todos): é a mesma música.
-    if (best && bestScore >= 0.8) return best;
-  }
-  const wantedName = normalizeSongName(song.name);
-  if (wantedName.length >= 3) {
-    const byName = withAudio.find((p) => {
-      const name = normalizeSongName(p.name);
+  const wanted = song.fileNames.map((f) => f.toLowerCase()).sort();
+  if (wanted.length > 0) {
+    const byFiles = withAudio.find((project) => {
+      const files = storedProjectFileNames(project)
+        .map((f) => f.toLowerCase())
+        .sort();
       return (
-        name === wantedName ||
-        name.startsWith(wantedName) ||
-        wantedName.startsWith(name)
+        files.length === wanted.length &&
+        files.every((f, i) => f === wanted[i])
       );
     });
+    if (byFiles) return byFiles;
+  }
+  const wantedName = normalizeSongName(song.name);
+  if (wantedName) {
+    const byName = withAudio.find(
+      (p) => normalizeSongName(p.name) === wantedName
+    );
     if (byName) return byName;
   }
   return null;

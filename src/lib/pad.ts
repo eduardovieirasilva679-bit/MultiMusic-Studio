@@ -94,7 +94,10 @@ export function sanitizePadSettings(raw: unknown): PadSettings {
  * (oitava grave, fundo sem brigar com a voz).
  */
 export function padRootFrequency(rootPc: number): number {
-  const pc = ((Math.round(rootPc) % 12) + 12) % 12;
+  // Tônica inválida (NaN) cai em Lá, em vez de frequência NaN que
+  // quebra o oscilador em silêncio.
+  const safe = Number.isFinite(rootPc) ? rootPc : 9;
+  const pc = ((Math.round(safe) % 12) + 12) % 12;
   return 110 * Math.pow(2, (pc - 9) / 12);
 }
 
@@ -107,7 +110,7 @@ export type PadVoice = {
 };
 
 /** Vozes do acorde por tipo: fundamental manda, resto é o timbre. */
-export function padVoices(mode: KeyMode, padType: PadType = "ambiente"): PadVoice[] {
+function padVoicesRaw(mode: KeyMode, padType: PadType = "ambiente"): PadVoice[] {
   const third = mode === "maior" ? 4 : 3;
   switch (padType) {
     case "igreja":
@@ -180,6 +183,20 @@ export function padVoices(mode: KeyMode, padType: PadType = "ambiente"): PadVoic
   }
 }
 
+/**
+ * Vozes com ganho normalizado por tipo: a soma dos ganhos é 1 em
+ * todos os tipos. Sem isso, trocar de tipo mudava o volume sozinho
+ * (shimmer somava ~1,93 contra ~1,0 do escuro) e podia clipar.
+ * As proporções internas (fundamental manda) ficam as mesmas.
+ */
+export function padVoices(mode: KeyMode, padType: PadType = "ambiente"): PadVoice[] {
+  const raw = padVoicesRaw(mode, padType);
+  const total = raw.reduce((sum, v) => sum + Math.abs(v.gain), 0);
+  if (!(total > 0) || !Number.isFinite(total)) return raw;
+  const scale = 1 / total;
+  return raw.map((v) => ({ ...v, gain: v.gain * scale }));
+}
+
 /** Filtro de cada tipo: abertura e respiro (LFO) próprios. */
 export function padFilter(padType: PadType): {
   frequency: number;
@@ -203,7 +220,8 @@ export function padFilter(padType: PadType): {
 }
 
 export function padVoiceFrequency(rootPc: number, semitones: number): number {
-  return padRootFrequency(rootPc) * Math.pow(2, semitones / 12);
+  const safe = Number.isFinite(semitones) ? semitones : 0;
+  return padRootFrequency(rootPc) * Math.pow(2, safe / 12);
 }
 
 /**
@@ -216,7 +234,14 @@ export function shimmerImpulse(
   seconds = 3.5,
   decay = 2.6
 ): [Float32Array, Float32Array] {
-  const length = Math.max(1, Math.floor(sampleRate * seconds));
+  const safeRate =
+    Number.isFinite(sampleRate) && sampleRate > 0
+      ? Math.min(192000, Math.max(8000, sampleRate))
+      : 44100;
+  const safeSeconds =
+    Number.isFinite(seconds) && seconds > 0 ? Math.min(10, seconds) : 3.5;
+  const safeDecay = Number.isFinite(decay) ? Math.max(0, decay) : 2.6;
+  const length = Math.max(1, Math.floor(safeRate * safeSeconds));
   const make = (seed: number) => {
     const data = new Float32Array(length);
     let state = seed >>> 0;
@@ -224,7 +249,7 @@ export function shimmerImpulse(
       // LCG determinístico: mesma cauda em todo aparelho.
       state = (state * 1664525 + 1013904223) >>> 0;
       const noise = state / 4294967296 - 0.5;
-      data[i] = noise * Math.pow(1 - i / length, decay);
+      data[i] = noise * Math.pow(1 - i / length, safeDecay);
     }
     return data;
   };

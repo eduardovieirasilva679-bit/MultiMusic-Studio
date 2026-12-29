@@ -63,10 +63,12 @@ import {
   NOTE_NAMES_EN,
   keyLabelEn,
   keyLabelPtEn,
-  sanitizeManualSongKey,
+  parseManualSongKeyByOwner,
   semitonesToTarget,
   targetRoot,
+  withManualSongKey,
 } from "./lib/keyShift";
+import type { ManualSongKeyByOwner } from "./lib/keyShift";
 import type { ManualSongKey } from "./lib/keyShift";
 import {
   BUTTON_SIZES,
@@ -145,6 +147,9 @@ import type { ChannelFx } from "./lib/channelFx";
 import {
   applyLatencyCompensation,
   channelIndices,
+  hasExactDeviceId,
+  isDeviceUnavailableError,
+  withoutExactDeviceId,
   channelOptions,
   channelSelectionLabel,
   estimateLatencyMs,
@@ -250,7 +255,12 @@ import {
   type PinchAxis,
 } from "./lib/laneZoom";
 import { downsampleChannels, shouldDownsample } from "./lib/downsample";
-import { parseTimeInput, validateManualSection } from "./lib/manualSection";
+import {
+  parseManualSectionsByKey,
+  parseTimeInput,
+  validateManualSection,
+  withManualSections,
+} from "./lib/manualSection";
 import type { TrackWindows } from "./lib/sectionDetection";
 import {
   MAX_REPEAT_BLOCKS,
@@ -279,6 +289,8 @@ import type {
 import {
   canAddToLiveLibrary,
   findStoredProjectForSong,
+  isLiveOnlyStorageId,
+  liveOnlyStorageId,
   LIVE_LIBRARY_FULL_MESSAGE,
   liveLibraryOverLimit,
   loadedIndexAfterChange,
@@ -290,7 +302,12 @@ import {
   transitionDelaySeconds,
 } from "./lib/setlist";
 import type { LiveTransition } from "./lib/setlist";
-import { coverSearchUrl, parseCoverResults } from "./lib/coverSearch";
+import {
+  COVER_AUTO_MIN_SCORE,
+  coverSearchTerm,
+  fetchCoverOptions,
+  scoreCoverOption,
+} from "./lib/coverSearch";
 import {
   EXPORT_FORMATS,
   encodeWav,
@@ -317,6 +334,8 @@ import {
 } from "./lib/projectCover";
 import type { ReadyCoverId } from "./lib/projectCover";
 import { importConcurrency, mapWithConcurrency } from "./lib/importTracks";
+import { sanitizeProjectSnapshot } from "./lib/projectSnapshot";
+import { SerialSaveQueue } from "./lib/saveQueue";
 import {
   computeWavPeaks,
   convertWavChunk,
@@ -1990,7 +2009,11 @@ function RecordLine({
               const h = Math.max(2, Math.min(1, peak) * (height - 6));
               ctx.fillStyle = isClipping(peak) ? "#ff3b30" : accent;
               ctx.beginPath();
-              ctx.roundRect(x, (height - h) / 2, barW, h, 1.5);
+              if (typeof ctx.roundRect === "function") {
+                ctx.roundRect(x, (height - h) / 2, barW, h, 1.5);
+              } else {
+                ctx.rect(x, (height - h) / 2, barW, h);
+              }
               ctx.fill();
             });
             // Linha do instante atual, logo depois do último pico
@@ -2468,10 +2491,15 @@ export default function App() {
   // Toque na onda principal: curto numa parte pula para ela; arrastar
   // busca a posição (scrub), como arrastar a linha do tempo.
   const [pad, setPad] = useState<PadSettings>(() => {
+    // PAD nunca volta tocando ao abrir o app: configurações voltam,
+    // mas quem liga é a pessoa, nesta sessão.
     try {
-      return sanitizePadSettings(
-        JSON.parse(localStorage.getItem("multimusic-pad") ?? "null")
-      );
+      return {
+        ...sanitizePadSettings(
+          JSON.parse(localStorage.getItem("multimusic-pad") ?? "null")
+        ),
+        enabled: false,
+      };
     } catch {
       return sanitizePadSettings(null);
     }
@@ -2523,6 +2551,12 @@ export default function App() {
   });
   const [takeName, setTakeName] = useState("");
   const takeRecorderRef = useRef<MediaRecorder | null>(null);
+  // Trava síncrona: dois toques rápidos não abrem duas gravações
+  // (o estado React ainda não tinha mudado no segundo toque).
+  const takeStartingRef = useRef(false);
+  const countInTimersRef = useRef<number[]>([]);
+  const takeErrorRef = useRef(false);
+  const renameTakeTimersRef = useRef<Map<string, number>>(new Map());
   const takeStreamRef = useRef<MediaStream | null>(null);
   const takeChunksRef = useRef<Blob[]>([]);
   const takeStartedAtRef = useRef(0);
@@ -2561,31 +2595,70 @@ export default function App() {
       alive = false;
     };
   }, []);
-  const [manualSongKey, setManualSongKey] = useState<ManualSongKey | null>(
-    () => {
+  /* Tom manual VINCULADO ao projeto/música: mapa por dono guardado
+     no aparelho. O tom global antigo vazava para a próxima música;
+     ao trocar de conjunto, o tom manual da música nova (se houver)
+     entra, senão volta o automático. */
+  const [manualKeyByOwner, setManualKeyByOwner] =
+    useState<ManualSongKeyByOwner>(() => {
       try {
-        return sanitizeManualSongKey(
+        return parseManualSongKeyByOwner(
           JSON.parse(localStorage.getItem("multimusic-manual-key") ?? "null")
         );
       } catch {
-        return null;
+        return {};
       }
-    }
-  );
+    });
+  const manualKeyByOwnerRef = useRef(manualKeyByOwner);
+  manualKeyByOwnerRef.current = manualKeyByOwner;
+  const [manualSongKey, setManualSongKeyState] =
+    useState<ManualSongKey | null>(null);
+  const manualKeyOwnerRef = useRef<string>("mesa-vazia");
+  const manualKeyOwnerFor = (
+    projectId: string | null,
+    songId: string | null,
+    trackNames: readonly string[]
+  ): string =>
+    projectId
+      ? `projeto:${projectId}`
+      : songId
+        ? `musica:${songId}`
+        : trackNames.length
+          ? `faixas:${[...trackNames].sort().join("|")}`
+          : "mesa-vazia";
+  const currentManualKeyOwner = (): string =>
+    manualKeyOwnerFor(
+      currentProjectId.current,
+      loadedSongId.current,
+      tracksRefEarly.current.map((t) => t.sourceName)
+    );
+  /** Aplica o tom manual do dono novo (ou automático, se não houver). */
+  const applyManualKeyForOwners = (owners: readonly string[]) => {
+    const map = manualKeyByOwnerRef.current;
+    const owner = owners.find((o) => map[o]) ?? owners[0] ?? "mesa-vazia";
+    manualKeyOwnerRef.current = owner;
+    setManualSongKeyState(map[owner] ?? null);
+  };
+  const resetManualSongKey = () => {
+    manualKeyOwnerRef.current = "mesa-vazia";
+    setManualSongKeyState(null);
+  };
+  const setManualSongKey = (key: ManualSongKey | null) => {
+    const owner = currentManualKeyOwner();
+    manualKeyOwnerRef.current = owner;
+    setManualSongKeyState(key);
+    setManualKeyByOwner((old) => withManualSongKey(old, owner, key));
+  };
   useEffect(() => {
     try {
-      if (manualSongKey) {
-        localStorage.setItem(
-          "multimusic-manual-key",
-          JSON.stringify(manualSongKey)
-        );
-      } else {
-        localStorage.removeItem("multimusic-manual-key");
-      }
+      localStorage.setItem(
+        "multimusic-manual-key",
+        JSON.stringify({ byOwner: manualKeyByOwner })
+      );
     } catch {
       /* sem armazenamento: tom manual vale nesta sessão */
     }
-  }, [manualSongKey]);
+  }, [manualKeyByOwner]);
   const padNodes = useRef<{
     graph: PadGraph;
     fx: FxChain;
@@ -2614,6 +2687,11 @@ export default function App() {
      Acompanha no repertório, projetos salvos e Modo ao vivo. */
   const [projectCover, setProjectCover] = useState<string | null>(null);
   const [projectCoverManual, setProjectCoverManual] = useState(false);
+  // Nome para o qual a capa do álbum atual foi buscada (null = capa
+  // gerada/galeria): renomear o projeto busca a capa do nome novo.
+  const [projectCoverAutoName, setProjectCoverAutoName] = useState<
+    string | null
+  >(null);
   const [projectSheet, setProjectSheet] = useState<null | {
     mode: "novo" | "editar";
     name: string;
@@ -2639,6 +2717,26 @@ export default function App() {
   // com os áudios no IndexedDB. Novo projeto zera o id.
   const currentProjectId = useRef<string | null>(null);
   const savedAudioSignature = useRef<string>("");
+  /* Segurança de salvamento (perda de dados):
+     - fila serial: um salvamento por vez, na ordem, com geração por
+       projeto (excluir invalida pendente/em voo);
+     - autosave suspenso durante transição de conjunto (abrir projeto,
+       trocar música do ao vivo, novo, exemplo): estado da troca nunca
+       é gravado por cima do projeto anterior nem do novo;
+     - token da mesa: salvamento capturado da mesa anterior grava no
+       id dele, sem mexer no id/indicadores da mesa atual;
+     - exemplo e música só-do-ao-vivo não viram projeto salvo sozinhos. */
+  const saveQueueRef = useRef(new SerialSaveQueue());
+  const autosaveSuspendedRef = useRef(0);
+  const autosaveTimerRef = useRef<number | null>(null);
+  const pendingAutosaveRef = useRef<{
+    id: string | null;
+    fire: () => void;
+  } | null>(null);
+  const mesaTokenRef = useRef(0);
+  const demoProjectRef = useRef(false);
+  const deskFromLiveOnlyRef = useRef(false);
+  const autosaveBlockedIdRef = useRef<string | null>(null);
   const [storageNote, setStorageNote] = useState<string | null>(null);
   const [position, setPosition] = useState(0);
   const [scrub, setScrub] = useState<number | null>(null);
@@ -2686,8 +2784,15 @@ export default function App() {
   >(null);
   const spokenAnnouncementIds = useRef<Set<string>>(new Set());
   const prevAnnouncePosition = useRef<number | null>(null);
-  // Desfazer da edição de faixas (últimos passos).
-  const [editUndoStack, setEditUndoStack] = useState<Track[][]>([]);
+  // Desfazer da edição de faixas (últimos passos). Cada passo guarda
+  // também os buffers das faixas: desfazer a REMOÇÃO de uma faixa
+  // restaura o áudio dela, não só o canal mudo.
+  const [editUndoStack, setEditUndoStack] = useState<
+    { tracks: Track[]; buffers: Map<string, AudioBuffer> }[]
+  >([]);
+  /** Trocar o conjunto de faixas zera o desfazer (nada de ressuscitar
+   *  faixa da música/projeto anterior na mesa nova). */
+  const clearEditUndo = () => setEditUndoStack([]);
   const restartAfterEdit = useRef(false);
   // Gravações da própria voz por anúncio (chave estável por parte/texto).
   const [recordings, setRecordings] = useState<
@@ -2784,7 +2889,12 @@ export default function App() {
       projectId: song.projectId ?? null,
       coverUrl: song.coverUrl,
       coverManual: song.coverManual,
-      coverAutoName: song.coverUrl && !song.coverManual ? song.name : null,
+      // Só capa de álbum (https) conta como já buscada; capa gerada
+      // (data:) guardada não pode bloquear a busca ao reabrir.
+      coverAutoName:
+        song.coverUrl?.startsWith("https://") && !song.coverManual
+          ? song.name
+          : null,
     }))
   );
   const [liveTransition, setLiveTransition] = useState<LiveTransition>(
@@ -2964,81 +3074,214 @@ export default function App() {
       return [];
     }
   };
-  const saveProjectNow = async (announce = false, nameOverride?: string) => {
-    if (tracks.length === 0 && !announce) return;
-    if (!currentProjectId.current) currentProjectId.current = newId();
-    const id = currentProjectId.current;
-    const snapshot = { ...projectSnapshot(), name: nameOverride ?? projectName };
-    const files = tracks.map((t) => t.file);
-    const audioBytes = totalAudioBytes(files);
-    const signature = projectAudioSignature(files);
-    let audioSaved = tracks.length > 0 && signature === savedAudioSignature.current;
-    if (tracks.length > 0 && !audioSaved) {
-      try {
-        await saveStoredProjectAudios(
-          id,
-          tracks.map((t) => ({ name: t.file.name, blob: t.file }))
-        );
-        savedAudioSignature.current = signature;
-        audioSaved = true;
-      } catch {
-        audioSaved = false;
-      }
+  type CapturedSave = {
+    id: string | null;
+    mesaToken: number;
+    snapshot: ReturnType<typeof projectSnapshot>;
+    files: File[];
+    trackCount: number;
+    name: string;
+    coverUrl: string | null;
+    coverManual: boolean;
+    anyLoading: boolean;
+    isDemo: boolean;
+    fromLiveOnly: boolean;
+  };
+  const captureSave = (nameOverride?: string): CapturedSave => ({
+    id: currentProjectId.current,
+    mesaToken: mesaTokenRef.current,
+    snapshot: { ...projectSnapshot(), name: nameOverride ?? projectName },
+    files: tracks.map((t) => t.file),
+    trackCount: tracks.length,
+    name: nameOverride ?? projectName,
+    coverUrl: projectCover,
+    coverManual: projectCoverManual,
+    anyLoading: !!importing || tracks.some((t) => t.loading),
+    isDemo: demoProjectRef.current,
+    fromLiveOnly: deskFromLiveOnlyRef.current,
+  });
+  const cancelPendingAutosave = (onlyId?: string) => {
+    const pending = pendingAutosaveRef.current;
+    if (!pending) return;
+    if (onlyId !== undefined && pending.id !== onlyId) return;
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
     }
-    const meta: StoredProjectMeta = {
-      id,
-      name: (nameOverride ?? projectName).trim() || "Meu projeto",
-      coverUrl: projectCover ?? generateProjectCover(projectName),
-      coverManual: projectCoverManual,
-      savedAt: Date.now(),
-      audioBytes: audioSaved ? audioBytes : 0,
-      audioSaved,
-      trackCount: tracks.length,
-      snapshot,
-    };
-    try {
-      await saveStoredProjectMeta(meta);
-    } catch {
+    pendingAutosaveRef.current = null;
+  };
+  /** Edição pendente da mesa anterior: grava já, capturada, no id dela. */
+  const flushPendingAutosave = () => {
+    const pending = pendingAutosaveRef.current;
+    if (!pending) return;
+    cancelPendingAutosave();
+    pending.fire();
+  };
+  const suspendAutosave = () => {
+    autosaveSuspendedRef.current += 1;
+  };
+  const resumeAutosave = () => {
+    // Respiro para o efeito do autosave enxergar o estado da troca
+    // ainda suspenso e só atualizar a linha de base, sem gravar.
+    window.setTimeout(() => {
+      autosaveSuspendedRef.current = Math.max(
+        0,
+        autosaveSuspendedRef.current - 1
+      );
+    }, 60);
+  };
+  /** Começo de troca de conjunto: nova mesa, desfazer zerado. */
+  const beginMesaTransition = () => {
+    flushPendingAutosave();
+    mesaTokenRef.current += 1;
+    clearEditUndo();
+    autosaveBlockedIdRef.current = null;
+  };
+
+  const saveProjectNow = async (
+    announce = false,
+    nameOverride?: string,
+    captured?: CapturedSave
+  ): Promise<void> => {
+    const cap = captured ?? captureSave(nameOverride);
+    if (cap.trackCount === 0 && !announce) return;
+    if (cap.isDemo) {
       if (announce) {
-        showStatus("error", "Não consegui salvar neste aparelho (armazenamento cheio/indisponível). O projeto em uso continua na mesa.");
+        showStatus(
+          "info",
+          "O projeto de exemplo não é salvo de verdade. Importe as suas faixas (ou crie um novo projeto) para salvar."
+        );
       }
       return;
     }
-    try {
-      localStorage.setItem(
-        "multimusic-project-state",
-        JSON.stringify({ ...snapshot, id })
-      );
-    } catch {
-      /* estado rápido opcional: o projeto está no IndexedDB */
+    if (cap.anyLoading) {
+      if (announce) {
+        showStatus(
+          "info",
+          "Aguarde as faixas terminarem de carregar para salvar — assim nenhum áudio fica de fora."
+        );
+      }
+      return;
     }
-    if (tracks.length > 0) {
-      setSavedAudioNote(
-        audioSaved
-          ? `Áudios guardados no aparelho (${formatMemory(audioBytes)}): abrir em Projetos salvos toca sem reimportar.`
-          : `Estado salvo, mas os áudios (${formatMemory(audioBytes)}) não couberam no espaço deste aparelho — ao abrir, reimporte as faixas. O projeto em uso não foi perdido.`
-      );
+    // Música só-do-ao-vivo na mesa: autosave não cria projeto salvo
+    // dela; salvar manualmente cria um projeto de verdade, com cópia
+    // dos áudios no id novo.
+    if (!announce && cap.fromLiveOnly && !cap.id) return;
+    if (!announce && cap.id && autosaveBlockedIdRef.current === cap.id) {
+      return;
     }
-    const time = new Date().toLocaleTimeString("pt-BR", {
-      hour: "2-digit",
-      minute: "2-digit",
+    if (announce) autosaveBlockedIdRef.current = null;
+    const isCurrentMesa = () => cap.mesaToken === mesaTokenRef.current;
+    // Id só-do-ao-vivo nunca vira meta de projeto real.
+    let id = cap.id && !isLiveOnlyStorageId(cap.id) ? cap.id : null;
+    if (!id) {
+      id = newId();
+      if (isCurrentMesa()) {
+        // Tom manual guardado pelo conjunto de faixas passa a valer
+        // para o projeto recém-criado.
+        const previousOwner = manualKeyOwnerRef.current;
+        currentProjectId.current = id;
+        deskFromLiveOnlyRef.current = false;
+        savedAudioSignature.current = "";
+        if (previousOwner.startsWith("faixas:")) {
+          const key = manualKeyByOwnerRef.current[previousOwner];
+          if (key) {
+            manualKeyOwnerRef.current = `projeto:${id}`;
+            setManualKeyByOwner((old) =>
+              withManualSongKey(old, `projeto:${id}`, key)
+            );
+          }
+        }
+      }
+    }
+    const projectId = id;
+    const generation = saveQueueRef.current.generation(projectId);
+    const stillValid = () =>
+      saveQueueRef.current.isCurrent(projectId, generation);
+    return saveQueueRef.current.enqueue(async () => {
+      if (!stillValid()) return;
+      const snapshot = { ...cap.snapshot, id: projectId };
+      const files = cap.files;
+      const audioBytes = totalAudioBytes(files);
+      const signature = projectAudioSignature(files);
+      let audioSaved =
+        cap.trackCount > 0 &&
+        isCurrentMesa() &&
+        signature === savedAudioSignature.current;
+      if (cap.trackCount > 0 && !audioSaved) {
+        try {
+          await saveStoredProjectAudios(
+            projectId,
+            files.map((f) => ({ name: f.name, blob: f }))
+          );
+          if (!stillValid()) return;
+          if (isCurrentMesa()) savedAudioSignature.current = signature;
+          audioSaved = true;
+        } catch {
+          audioSaved = false;
+        }
+      }
+      if (!stillValid()) return;
+      const meta: StoredProjectMeta = {
+        id: projectId,
+        name: cap.name.trim() || "Meu projeto",
+        coverUrl: cap.coverUrl ?? generateProjectCover(cap.name),
+        coverManual: cap.coverManual,
+        savedAt: Date.now(),
+        audioBytes: audioSaved ? audioBytes : 0,
+        audioSaved,
+        trackCount: cap.trackCount,
+        snapshot,
+      };
+      try {
+        await saveStoredProjectMeta(meta);
+      } catch {
+        if (announce) {
+          showStatus("error", "Não consegui salvar neste aparelho (armazenamento cheio/indisponível). O projeto em uso continua na mesa.");
+        }
+        return;
+      }
+      if (!stillValid()) return;
+      if (isCurrentMesa()) {
+        try {
+          localStorage.setItem(
+            "multimusic-project-state",
+            JSON.stringify({ ...snapshot, id: projectId })
+          );
+        } catch {
+          /* estado rápido opcional: o projeto está no IndexedDB */
+        }
+        if (cap.trackCount > 0) {
+          setSavedAudioNote(
+            audioSaved
+              ? `Áudios guardados no aparelho (${formatMemory(audioBytes)}): abrir em Projetos salvos toca sem reimportar.`
+              : `Estado salvo, mas os áudios (${formatMemory(audioBytes)}) não couberam no espaço deste aparelho — ao abrir, reimporte as faixas. O projeto em uso não foi perdido.`
+          );
+        }
+        const time = new Date().toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+        setSavedAt(time);
+        setProjectDirty(false);
+        if (announce) {
+          showStatus(
+            audioSaved || cap.trackCount === 0 ? "success" : "info",
+            audioSaved || cap.trackCount === 0
+              ? `Projeto “${meta.name}” salvo com os áudios ✓ ${time}.`
+              : `Projeto “${meta.name}” salvo, mas os áudios não couberam neste aparelho.`
+          );
+        }
+      }
+      void refreshStoredProjects();
     });
-    setSavedAt(time);
-    setProjectDirty(false);
-    void refreshStoredProjects();
-    if (announce) {
-      showStatus(
-        audioSaved || tracks.length === 0 ? "success" : "info",
-        audioSaved || tracks.length === 0
-          ? `Projeto “${meta.name}” salvo com os áudios ✓ ${time}.`
-          : `Projeto “${meta.name}” salvo, mas os áudios não couberam neste aparelho.`
-      );
-    }
   };
   const saveProjectNowRef = useRef(saveProjectNow);
   saveProjectNowRef.current = saveProjectNow;
-  // Automático: salva sozinho a cada edição (com respiro de 1,2 s).
-  // Manual: só marca alterações não salvas até tocar em Salvar.
+  // Automático: salva sozinho a cada edição (com respiro de 1,2 s),
+  // capturando o estado da edição. Com faixa carregando/importando
+  // espera ficar pronta; durante transição só atualiza a linha de
+  // base. Manual: só marca alterações não salvas até tocar em Salvar.
   const projectStateKey = JSON.stringify({
     name: projectName,
     cover: projectCover ? projectCover.length : 0,
@@ -3059,46 +3302,69 @@ export default function App() {
     ]),
   });
   const firstProjectStateKey = useRef<string | null>(null);
+  const anyTrackLoadingForSave = tracks.some((t) => t.loading);
   useEffect(() => {
     if (firstProjectStateKey.current === null) {
       firstProjectStateKey.current = projectStateKey;
       return;
     }
     if (firstProjectStateKey.current === projectStateKey) return;
-    firstProjectStateKey.current = projectStateKey;
     if (saveMode === "manual") {
-      setProjectDirty(true);
+      firstProjectStateKey.current = projectStateKey;
+      if (autosaveSuspendedRef.current === 0) setProjectDirty(true);
       return;
     }
-    const timer = window.setTimeout(() => {
-      void saveProjectNowRef.current(false);
-    }, 1200);
-    return () => window.clearTimeout(timer);
+    if (autosaveSuspendedRef.current > 0) {
+      firstProjectStateKey.current = projectStateKey;
+      return;
+    }
+    if (importing || anyTrackLoadingForSave) {
+      // Não atualiza a linha de base: quando terminar de carregar,
+      // o efeito roda de novo e salva o conjunto completo.
+      return;
+    }
+    firstProjectStateKey.current = projectStateKey;
+    const captured = captureSave();
+    const fire = () => {
+      pendingAutosaveRef.current = null;
+      autosaveTimerRef.current = null;
+      void saveProjectNowRef.current(false, undefined, captured);
+    };
+    pendingAutosaveRef.current = { id: captured.id, fire };
+    autosaveTimerRef.current = window.setTimeout(fire, 1200);
+    return () => {
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      if (pendingAutosaveRef.current?.fire === fire) {
+        pendingAutosaveRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectStateKey, saveMode]);
+  }, [projectStateKey, saveMode, importing, anyTrackLoadingForSave]);
   // Reabrir o app restaura nome/capa/partes do último projeto; os
   // áudios voltam ao abrir em Projetos salvos (ou Restaurar no menu).
   useEffect(() => {
     try {
       const raw = localStorage.getItem("multimusic-project-state");
       if (!raw) return;
-      const saved = JSON.parse(raw) as {
-        id?: string;
-        name?: string;
-        coverUrl?: string | null;
-        coverManual?: boolean;
-        markers?: Marker[];
-        savedAt?: number;
-      };
-      if (saved.id) currentProjectId.current = saved.id;
-      if (saved.name) setProjectName(saved.name);
-      if (saved.coverUrl) {
-        setProjectCover(saved.coverUrl);
-        setProjectCoverManual(!!saved.coverManual);
+      const parsed = JSON.parse(raw) as { id?: unknown };
+      const snap = sanitizeProjectSnapshot(parsed);
+      const savedId =
+        typeof parsed.id === "string" && !isLiveOnlyStorageId(parsed.id)
+          ? parsed.id
+          : null;
+      if (savedId) {
+        currentProjectId.current = savedId;
+        applyManualKeyForOwners([`projeto:${savedId}`]);
       }
-      if (Array.isArray(saved.markers) && saved.markers.length > 0) {
-        setMarkers(saved.markers);
+      if (snap?.name) setProjectName(snap.name);
+      if (snap?.coverUrl) {
+        setProjectCover(snap.coverUrl);
+        setProjectCoverManual(snap.coverManual);
       }
+      if (snap && snap.markers.length > 0) setMarkers(snap.markers);
       void refreshStoredProjects().then((list) => {
         const mine = list.find((pr) => pr.id === currentProjectId.current);
         if (mine) {
@@ -3120,36 +3386,46 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  /** Aplica o snapshot salvo (nome, capa, partes, repetições, tom/BPM). */
+  /** Aplica o snapshot salvo SANITIZADO (nome, capa, partes,
+   *  repetições, rotas, pad desligado, tom/BPM limitados). */
   const applyProjectSnapshot = (raw: unknown) => {
-    const snap = raw as ReturnType<typeof projectSnapshot> | null;
-    if (!snap || typeof snap !== "object") return;
+    const snap = sanitizeProjectSnapshot(raw);
+    if (!snap) return null;
     if (snap.name) setProjectName(snap.name);
-    setProjectCover(snap.coverUrl ?? null);
-    setProjectCoverManual(!!snap.coverManual);
-    if (typeof snap.masterVolume === "number") setVolumeMaster(snap.masterVolume);
-    if (Array.isArray(snap.markers)) setMarkers(snap.markers);
-    if (typeof snap.repeatEnabled === "boolean") setRepeatEnabled(snap.repeatEnabled);
-    if (snap.repeatFinish) setRepeatFinish(snap.repeatFinish);
-    if (Array.isArray(snap.repeatBlocks)) {
-      setRepeatBlocks(snap.repeatBlocks.map((b) => ({ ...b, linkedId: null })));
-    }
-    if (snap.outputRoutes) setOutputRoutes(snap.outputRoutes);
-    if (snap.fxByTrack) setFxByTrack(sanitizeFxMap(snap.fxByTrack));
-    if (snap.masterFx) setMasterFx(sanitizeChannelFx(snap.masterFx));
-    setPadFx(sanitizeChannelFx((snap as { padFx?: unknown }).padFx ?? null));
-    if (snap.pad) setPad(snap.pad);
-    if (snap.tempo) {
-      setOriginalBpmInput(String(snap.tempo.originalBpm));
-      setTargetBpm(snap.tempo.targetBpm);
-      setSemitones(snap.tempo.semitones);
-      setBeatsPerBar(snap.tempo.beatsPerBar);
-      setSubdivision(snap.tempo.subdivision);
-      setClickEnabled(snap.tempo.clickEnabled);
-      setClickVolume(snap.tempo.clickVolume);
-    }
+    setProjectCover(snap.coverUrl);
+    setProjectCoverManual(snap.coverManual);
+    setProjectCoverAutoName(
+      snap.coverUrl?.startsWith("https://") && !snap.coverManual
+        ? snap.name
+        : null
+    );
+    setVolumeMaster(snap.masterVolume);
+    setMarkers(snap.markers);
+    setRepeatEnabled(snap.repeatEnabled);
+    setRepeatFinish(snap.repeatFinish);
+    setRepeatBlocks(snap.repeatBlocks.map((b) => ({ ...b, linkedId: null })));
+    setOutputRoutes(snap.outputRoutes);
+    const rawObj = raw as Record<string, unknown>;
+    if (rawObj.fxByTrack) setFxByTrack(sanitizeFxMap(rawObj.fxByTrack));
+    if (rawObj.masterFx) setMasterFx(sanitizeChannelFx(rawObj.masterFx));
+    setPadFx(sanitizeChannelFx(rawObj.padFx ?? null));
+    setPad(snap.pad);
+    setOriginalBpmInput(String(snap.tempo.originalBpm));
+    setTargetBpm(snap.tempo.targetBpm);
+    setSemitones(snap.tempo.semitones);
+    setBeatsPerBar(snap.tempo.beatsPerBar);
+    setSubdivision(snap.tempo.subdivision);
+    setClickEnabled(snap.tempo.clickEnabled);
+    setClickVolume(snap.tempo.clickVolume);
+    return snap;
   };
-  /** Abre um projeto salvo restaurando os áudios guardados, sem reimportar. */
+  /**
+   * Abre um projeto salvo restaurando os áudios guardados, sem
+   * reimportar. Só troca id/snapshot/mesa DEPOIS de carregar os
+   * áudios: se a carga falhar, a mesa atual e o id dela continuam
+   * intactos (antes o autosave gravava as faixas velhas por cima do
+   * projeto que tentou abrir). Sem áudio guardado, a mesa limpa.
+   */
   const openStoredProject = async (meta: StoredProjectMeta) => {
     if (
       tracks.length > 0 &&
@@ -3160,32 +3436,89 @@ export default function App() {
     ) {
       return;
     }
-    currentProjectId.current = meta.id;
-    applyProjectSnapshot(meta.snapshot);
-    if (!meta.audioSaved) {
-      goToDesk("mixer");
-      showStatus(
-        "info",
-        `Projeto “${meta.name}” aberto sem áudios guardados (não couberam ou é um nome antigo). Importe as faixas na mesa.`
-      );
-      return;
-    }
+    suspendAutosave();
     try {
-      const files = await loadStoredProjectAudios(meta.id);
-      if (files.length === 0) {
-        showStatus("error", `Os áudios de “${meta.name}” não foram encontrados neste aparelho.`);
+      if (!meta.audioSaved) {
+        beginMesaTransition();
+        demoProjectRef.current = false;
+        deskFromLiveOnlyRef.current = false;
+        loadedSongId.current = null;
+        currentProjectId.current = meta.id;
+        savedAudioSignature.current = "";
+        stopSources();
+        buffers.current.clear();
+        stretchedBuffers.current.clear();
+        stretchGeneration.current += 1;
+        setPlaying(false);
+        setPaused(false);
+        setPosition(0);
+        setTracks([]);
+        applyProjectSnapshot(meta.snapshot);
+        if (!sanitizeProjectSnapshot(meta.snapshot)?.name) {
+          setProjectName(meta.name);
+        }
+        applyManualKeyForOwners([`projeto:${meta.id}`]);
+        goToDesk("mixer");
+        showStatus(
+          "info",
+          `Projeto “${meta.name}” aberto sem áudios guardados (não couberam ou é um nome antigo). A mesa foi limpa: importe as faixas dele.`
+        );
         return;
       }
+      let files: File[];
+      try {
+        files = await loadStoredProjectAudios(meta.id);
+      } catch {
+        showStatus(
+          "error",
+          `Não consegui abrir os áudios de “${meta.name}”. A mesa atual continua como estava.`
+        );
+        return;
+      }
+      if (files.length === 0) {
+        showStatus(
+          "error",
+          `Os áudios de “${meta.name}” não foram encontrados neste aparelho. A mesa atual continua como estava.`
+        );
+        return;
+      }
+      beginMesaTransition();
+      demoProjectRef.current = false;
+      deskFromLiveOnlyRef.current = false;
+      loadedSongId.current = null;
+      currentProjectId.current = meta.id;
       savedAudioSignature.current = projectAudioSignature(files);
+      const snap = applyProjectSnapshot(meta.snapshot);
+      if (!snap?.name) setProjectName(meta.name);
+      applyManualKeyForOwners([`projeto:${meta.id}`]);
       goToDesk("mixer");
-      await importFiles(files, true);
+      const imported = await importFiles(files, true, {
+        manualKeyOwner: `projeto:${meta.id}`,
+      });
+      if (imported < files.length) {
+        // Carga parcial: autosave NÃO sobrescreve o projeto guardado
+        // com o subconjunto que decodificou. Salvar manualmente é a
+        // decisão explícita de ficar com o que abriu.
+        autosaveBlockedIdRef.current = meta.id;
+        savedAudioSignature.current = "";
+        showStatus(
+          "error",
+          imported === 0
+            ? `Nenhum áudio de “${meta.name}” decodificou neste aparelho. O projeto guardado não foi alterado.`
+            : `Só ${imported} de ${files.length} faixas de “${meta.name}” abriram. O projeto guardado não será sobrescrito automaticamente; confira e salve manualmente se quiser ficar assim.`
+        );
+        return;
+      }
       // Mixagem e edições salvas voltam por cima das faixas restauradas.
-      const snap = meta.snapshot as ReturnType<typeof projectSnapshot> | null;
-      if (snap?.tracks?.length) {
+      if (snap?.tracks.length) {
         setTracks((old) =>
           old.map((t, i) => {
             const saved = snap.tracks[i];
             if (!saved) return t;
+            const clip =
+              saved.clip.trimEnd > 0
+                ? normalizeClipEdit(saved.clip, t.duration)
+                : clipOf(t);
             return {
               ...t,
               name: saved.name || t.name,
@@ -3195,13 +3528,13 @@ export default function App() {
               solo: saved.solo,
               repeat: saved.repeat,
               color: saved.color || t.color,
-              offset: saved.clip?.offset ?? t.offset,
-              trimStart: saved.clip?.trimStart ?? t.trimStart,
-              trimEnd: saved.clip?.trimEnd ?? t.trimEnd,
-              stretch: saved.clip?.stretch ?? t.stretch,
-              fadeIn: saved.clip?.fadeIn ?? t.fadeIn,
-              fadeOut: saved.clip?.fadeOut ?? t.fadeOut,
-              repeatUntil: saved.clip?.repeatUntil ?? t.repeatUntil,
+              offset: clip.offset,
+              trimStart: clip.trimStart,
+              trimEnd: clip.trimEnd,
+              stretch: clip.stretch,
+              fadeIn: clip.fadeIn,
+              fadeOut: clip.fadeOut,
+              repeatUntil: clip.repeatUntil ?? 0,
             };
           })
         );
@@ -3213,8 +3546,8 @@ export default function App() {
         })
       );
       showStatus("success", `Projeto “${meta.name}” aberto com os áudios guardados — é só dar play.`);
-    } catch {
-      showStatus("error", `Não consegui abrir os áudios de “${meta.name}”.`);
+    } finally {
+      resumeAutosave();
     }
   };
   const restoreSavedAudios = async () => {
@@ -3937,17 +4270,21 @@ export default function App() {
     const timer = window.setTimeout(() => {
       pending.forEach((song) => {
         coverAttempts.current.add(`${song.id}:${song.name}`);
-        fetch(coverSearchUrl(song.name))
-          .then((r) => (r.ok ? r.json() : Promise.reject(new Error("rede"))))
-          .then((raw) => {
-            const options = parseCoverResults(raw);
-            if (options.length === 0) return;
+        fetchCoverOptions(song.name)
+          .then((options) => {
+            const best = options[0];
+            if (!best || scoreCoverOption(song.name, best) < COVER_AUTO_MIN_SCORE) {
+              // Não achou capa correspondente: libera nova tentativa
+              // ao renomear/reabrir, sem aplicar capa de outra música.
+              coverAttempts.current.delete(`${song.id}:${song.name}`);
+              return;
+            }
             setLiveSongs((old) =>
               old.map((s) =>
                 s.id === song.id && !s.coverManual && s.name === song.name
                   ? {
                       ...s,
-                      coverUrl: options[0].coverUrl,
+                      coverUrl: best.coverUrl,
                       coverAutoName: song.name,
                     }
                   : s
@@ -3955,6 +4292,7 @@ export default function App() {
             );
           })
           .catch(() => {
+            coverAttempts.current.delete(`${song.id}:${song.name}`);
             /* sem internet: placeholder, tenta ao renomear/reabrir */
           });
       });
@@ -4020,10 +4358,8 @@ export default function App() {
 
   const openCoverPicker = (song: LiveSong) => {
     setCoverPicker({ songId: song.id, loading: true, options: [], error: null });
-    fetch(coverSearchUrl(song.name))
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("rede"))))
-      .then((raw) => {
-        const options = parseCoverResults(raw);
+    fetchCoverOptions(song.name)
+      .then((options) => {
         setCoverPicker((old) =>
           old && old.songId === song.id
             ? {
@@ -4032,7 +4368,7 @@ export default function App() {
                 options,
                 error:
                   options.length === 0
-                    ? `Nenhuma capa encontrada para “${song.name}”. Confira o nome (vale escrever “música – artista”) e tente de novo.`
+                    ? `Nenhuma capa encontrada para “${song.name}” (busquei por “${coverSearchTerm(song.name)}”). Confira o nome — vale escrever “música – artista” — ou escolha da galeria.`
                     : null,
               }
             : old
@@ -4046,7 +4382,7 @@ export default function App() {
                 loading: false,
                 options: [],
                 error:
-                  "Não consegui buscar a capa agora (sem internet?). Tente de novo quando estiver conectado.",
+                  "Não consegui buscar a capa agora (sem internet ou serviço fora do ar). A capa atual continua; tente de novo quando estiver conectado.",
               }
             : old
         );
@@ -4253,9 +4589,12 @@ export default function App() {
   };
 
   /* Gravar a própria voz para um anúncio (microfone só ao gravar). */
+  const voiceRecordingStartingRef = useRef(false);
   const startRecording = async (ann: Announcement) => {
-    if (recordingForId) return;
+    if (voiceRecordingStartingRef.current || recordingForId) return;
+    voiceRecordingStartingRef.current = true;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      voiceRecordingStartingRef.current = false;
       showStatus(
         "error",
         "Este aparelho/navegador não permite gravar pelo microfone aqui. Use a voz feminina ou masculina do aparelho."
@@ -4266,6 +4605,7 @@ export default function App() {
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
+      voiceRecordingStartingRef.current = false;
       showStatus(
         "error",
         "Microfone não liberado. Permita o microfone para gravar a sua voz, ou use a voz feminina/masculina do aparelho."
@@ -4278,7 +4618,11 @@ export default function App() {
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) chunks.push(event.data);
     };
-    recorder.onstop = () => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      voiceRecordingStartingRef.current = false;
       stream.getTracks().forEach((t) => t.stop());
       setRecordingForId(null);
       const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
@@ -4305,13 +4649,35 @@ export default function App() {
           )
         );
     };
-    recorder.start();
+    recorder.onstop = finish;
+    recorder.onerror = () => {
+      try {
+        if (recorder.state !== "inactive") recorder.stop();
+        else finish();
+      } catch {
+        finish();
+      }
+    };
+    try {
+      recorder.start();
+    } catch {
+      finish();
+      return;
+    }
     setRecordingForId(ann.id);
     showStatus("info", `Gravando… fale “${ann.text}” e toque em PARAR.`);
   };
 
   const stopRecording = () => {
-    mediaRecorderRef.current?.stop();
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state === "inactive") return;
+    try {
+      recorder.stop();
+    } catch {
+      voiceRecordingStartingRef.current = false;
+      setRecordingForId(null);
+      showStatus("error", "Não consegui parar a gravação normalmente neste aparelho.");
+    }
   };
 
   const eraseRecording = (ann: Announcement) => {
@@ -4369,6 +4735,33 @@ export default function App() {
     autoGainControl: inputPanel.cleanAudio,
     channelCount: { ideal: 8 },
   });
+
+  /**
+   * Abre a entrada escolhida; se ela sumiu (placa desconectada,
+   * deviceId exato inválido), cai para a entrada padrão em vez de
+   * só dar erro, e limpa a escolha guardada.
+   */
+  const openInputStream = async (): Promise<{
+    stream: MediaStream;
+    fellBack: boolean;
+  }> => {
+    const constraints = inputConstraints();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: constraints,
+      });
+      return { stream, fellBack: false };
+    } catch (error) {
+      if (!hasExactDeviceId(constraints) || !isDeviceUnavailableError(error)) {
+        throw error;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: withoutExactDeviceId(constraints),
+      });
+      setInputPanel((old) => ({ ...old, deviceId: "" }));
+      return { stream, fellBack: true };
+    }
+  };
 
   const readInputInfo = (stream?: MediaStream) => {
     const ctx = getAudioContext();
@@ -4505,9 +4898,7 @@ export default function App() {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: inputConstraints(),
-      });
+      const { stream, fellBack } = await openInputStream();
       inputTestStreamRef.current = stream;
       setInputTestOn(true);
       const info = readInputInfo(stream);
@@ -4515,7 +4906,7 @@ export default function App() {
       void refreshInputDevices();
       showStatus(
         "info",
-        `Entrada aberta: ${info.channels ?? "?"} canal(is) a ${Math.round(info.sampleRate / 100) / 10} kHz. Fale ou toque e veja o nível de cada canal; use fone se a monitoração estiver ligada.`
+        `${fellBack ? "A entrada escolhida não está mais disponível; abri a entrada padrão. " : ""}Entrada aberta: ${info.channels ?? "?"} canal(is) a ${Math.round(info.sampleRate / 100) / 10} kHz. Fale ou toque e veja o nível de cada canal; use fone se a monitoração estiver ligada.`
       );
     } catch {
       showStatus(
@@ -4553,7 +4944,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen]);
 
-  const finishTakeRecording = async (blob: Blob, mimeType: string, seconds: number) => {
+  const finishTakeRecording = async (
+    blob: Blob,
+    mimeType: string,
+    seconds: number,
+    partial = false
+  ) => {
     if (blob.size === 0) {
       showStatus("error", "A gravação ficou vazia; tente de novo mais perto do microfone.");
       return;
@@ -4633,7 +5029,9 @@ export default function App() {
     setTakeName("");
     const limitNote = recordLimitHitRef.current
       ? " Parou sozinha no limite de 7 minutos, salvando tudo o que gravou."
-      : "";
+      : partial
+        ? " A gravação foi interrompida por um erro do aparelho; salvei o que deu até aqui."
+        : "";
     showStatus(
       saved ? "success" : "info",
       saved
@@ -4652,8 +5050,12 @@ export default function App() {
   };
 
   const startTakeRecording = async (replaceId: string | null = null, onBegin?: () => void): Promise<boolean> => {
-    if (takeState !== "parado") return false;
+    // Trava síncrona antes de qualquer await: toque duplo não abre
+    // duas gravações nem dois microfones.
+    if (takeStartingRef.current || takeState !== "parado") return false;
+    takeStartingRef.current = true;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      takeStartingRef.current = false;
       showStatus(
         "error",
         "Este aparelho/navegador não permite gravar áudio aqui. Tente o Chrome/Android ou Safari/iPhone atualizado, ou importe um arquivo em Novo projeto."
@@ -4674,16 +5076,24 @@ export default function App() {
     };
     stopInputTest();
     let stream: MediaStream;
+    let fellBack = false;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: inputConstraints(),
-      });
+      const opened = await openInputStream();
+      stream = opened.stream;
+      fellBack = opened.fellBack;
     } catch {
+      takeStartingRef.current = false;
       showStatus(
         "error",
         "Microfone não liberado. Permita o microfone (interno, fone ou interface USB) e tente de novo."
       );
       return false;
+    }
+    if (fellBack) {
+      showStatus(
+        "info",
+        "A entrada escolhida não está mais disponível; gravando pela entrada padrão do aparelho."
+      );
     }
     void refreshInputDevices();
     replaceTakeIdRef.current = replaceId;
@@ -4719,7 +5129,11 @@ export default function App() {
       recorder.ondataavailable = (event) => {
         if (event.data.size > 0) takeChunksRef.current.push(event.data);
       };
-      recorder.onstop = () => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        takeStartingRef.current = false;
         stream.getTracks().forEach((t) => t.stop());
         stopTakeLevel();
         if (takeTimerRef.current !== null) {
@@ -4736,7 +5150,25 @@ export default function App() {
         const blob = new Blob(takeChunksRef.current, {
           type: recorder.mimeType || mimeType || "audio/webm",
         });
-        void finishTakeRecording(blob, blob.type, seconds);
+        void finishTakeRecording(
+          blob,
+          blob.type,
+          seconds,
+          takeErrorRef.current
+        );
+        takeErrorRef.current = false;
+      };
+      recorder.onstop = finish;
+      recorder.onerror = () => {
+        // Erro do gravador no meio: salva o que já gravou em vez de
+        // travar em "gravando" com o microfone aberto.
+        takeErrorRef.current = true;
+        try {
+          if (recorder.state !== "inactive") recorder.stop();
+          else finish();
+        } catch {
+          finish();
+        }
       };
       takeAccumulatedRef.current = 0;
       takeStartedAtRef.current = performance.now();
@@ -4748,7 +5180,14 @@ export default function App() {
       recordBucketAtRef.current = performance.now();
       recordWarnedRef.current = false;
       recordLimitHitRef.current = false;
-      recorder.start(250);
+      takeErrorRef.current = false;
+      try {
+        recorder.start(250);
+      } catch {
+        takeErrorRef.current = true;
+        finish();
+        return;
+      }
       setTakeState("gravando");
       takeTimerRef.current = window.setInterval(() => {
         if (!takeStartedAtRef.current) return;
@@ -4788,8 +5227,11 @@ export default function App() {
       const ctx = getAudioContext();
       void ctx.resume().catch(() => undefined);
       const countWords = ["um", "dois", "três", "quatro", "cinco"];
+      countInTimersRef.current.forEach((t) => window.clearTimeout(t));
+      countInTimersRef.current = [];
       for (let beat = 1; beat <= countBeats; beat++) {
-        window.setTimeout(() => {
+        countInTimersRef.current.push(
+          window.setTimeout(() => {
           setTakeCountBeat(beat);
           speakGuide(countWords[beat - 1], true, {
             announcement: {
@@ -4816,13 +5258,17 @@ export default function App() {
           } catch {
             /* contagem visual continua */
           }
-        }, (beat - 1) * beatMs);
+          }, (beat - 1) * beatMs)
+        );
       }
-      window.setTimeout(() => {
-        setTakeCountBeat(0);
-        onBegin?.();
-        begin();
-      }, countBeats * beatMs);
+      countInTimersRef.current.push(
+        window.setTimeout(() => {
+          countInTimersRef.current = [];
+          setTakeCountBeat(0);
+          onBegin?.();
+          begin();
+        }, countBeats * beatMs)
+      );
     } else {
       onBegin?.();
       begin();
@@ -4833,23 +5279,58 @@ export default function App() {
   const pauseTakeRecording = () => {
     const recorder = takeRecorderRef.current;
     if (!recorder) return;
-    if (takeState === "gravando" && recorder.state === "recording") {
-      recorder.pause();
-      takeAccumulatedRef.current +=
-        (performance.now() - takeStartedAtRef.current) / 1000;
-      takeStartedAtRef.current = 0;
-      setTakeSeconds(takeAccumulatedRef.current);
-      setTakeState("pausado");
-    } else if (takeState === "pausado" && recorder.state === "paused") {
-      recorder.resume();
-      takeStartedAtRef.current = performance.now();
-      setTakeState("gravando");
+    try {
+      if (takeState === "gravando" && recorder.state === "recording") {
+        recorder.pause();
+        takeAccumulatedRef.current +=
+          (performance.now() - takeStartedAtRef.current) / 1000;
+        takeStartedAtRef.current = 0;
+        setTakeSeconds(takeAccumulatedRef.current);
+        setTakeState("pausado");
+      } else if (takeState === "pausado" && recorder.state === "paused") {
+        recorder.resume();
+        takeStartedAtRef.current = performance.now();
+        setTakeState("gravando");
+      }
+    } catch {
+      showStatus("error", "Não consegui pausar/continuar a gravação neste aparelho.");
     }
   };
 
   const stopTakeRecording = () => {
+    // Durante a contagem, PARAR cancela: nenhum timer dispara depois
+    // e o microfone fecha sem gravar nada.
+    if (takeState === "contagem") {
+      countInTimersRef.current.forEach((t) => window.clearTimeout(t));
+      countInTimersRef.current = [];
+      takeStreamRef.current?.getTracks().forEach((t) => t.stop());
+      takeStreamRef.current = null;
+      stopTakeLevel();
+      deskRecordRef.current = null;
+      takeStartingRef.current = false;
+      setTakeCountBeat(0);
+      setTakeState("parado");
+      showStatus("info", "Contagem cancelada. Nada foi gravado.");
+      return;
+    }
     const recorder = takeRecorderRef.current;
-    if (recorder && recorder.state !== "inactive") recorder.stop();
+    if (!recorder || recorder.state === "inactive") return;
+    try {
+      recorder.stop();
+    } catch {
+      // Stop seguro: se o aparelho recusar, o onerror/onstop não vem;
+      // fecha o microfone e volta ao parado sem travar a tela.
+      takeStreamRef.current?.getTracks().forEach((t) => t.stop());
+      stopTakeLevel();
+      if (takeTimerRef.current !== null) {
+        window.clearInterval(takeTimerRef.current);
+        takeTimerRef.current = null;
+      }
+      takeStartingRef.current = false;
+      setTakeState("parado");
+      setTakeSeconds(0);
+      showStatus("error", "Não consegui parar a gravação normalmente; o microfone foi fechado.");
+    }
   };
 
   /* Gravar é em Criar faixa (não na mesa/Novo projeto): linha de
@@ -4858,7 +5339,7 @@ export default function App() {
      do microfone/placa. Ao parar fica em Criar faixa e entra no
      projeto pelo botão USAR NO PROJETO. */
   const startCreateRecording = async (replaceId: string | null = null) => {
-    if (takeState !== "parado") return;
+    if (takeStartingRef.current || takeState !== "parado") return;
     if (!replaceId && takes.length >= MAX_RECORDED_TRACKS) {
       showStatus(
         "error",
@@ -4888,23 +5369,51 @@ export default function App() {
     }
   };
 
+  const persistTakeName = (take: TakeItem, name: string) => {
+    if (!take.saved) return;
+    void saveTake({
+      id: take.id,
+      name,
+      blob: take.blob,
+      duration: take.duration,
+      mimeType: take.mimeType,
+      createdAt: take.createdAt,
+      monitor: take.monitor ?? null,
+      input: take.input ?? null,
+    }).catch(() => undefined);
+  };
   const renameTake = (take: TakeItem, name: string) => {
     setTakes((old) => old.map((t) => (t.id === take.id ? { ...t, name } : t)));
-    if (take.saved) {
-      void saveTake({
-        id: take.id,
-        name,
-        blob: take.blob,
-        duration: take.duration,
-        mimeType: take.mimeType,
-        createdAt: take.createdAt,
-        monitor: take.monitor ?? null,
-        input: take.input ?? null,
-      }).catch(() => undefined);
+    // Debounce: digitar não grava o blob inteiro no IndexedDB a cada
+    // tecla; salva 600 ms depois de parar (ou ao sair do campo).
+    const timers = renameTakeTimersRef.current;
+    const previous = timers.get(take.id);
+    if (previous !== undefined) window.clearTimeout(previous);
+    timers.set(
+      take.id,
+      window.setTimeout(() => {
+        timers.delete(take.id);
+        persistTakeName(take, name);
+      }, 600)
+    );
+  };
+  const flushRenameTake = (take: TakeItem, name: string) => {
+    const timers = renameTakeTimersRef.current;
+    const previous = timers.get(take.id);
+    if (previous !== undefined) {
+      window.clearTimeout(previous);
+      timers.delete(take.id);
+      persistTakeName(take, name);
     }
   };
 
   const eraseTake = (take: TakeItem) => {
+    const timers = renameTakeTimersRef.current;
+    const previous = timers.get(take.id);
+    if (previous !== undefined) {
+      window.clearTimeout(previous);
+      timers.delete(take.id);
+    }
     URL.revokeObjectURL(take.url);
     setTakes((old) => old.filter((t) => t.id !== take.id));
     void deleteTake(take.id).catch(() => undefined);
@@ -5881,6 +6390,8 @@ export default function App() {
       const nextIdx = nextSongIndex(live.index, live.songs.length);
       if (nextIdx !== null) {
         const next = live.songs[nextIdx];
+        const currentId = live.songs[live.index]?.id ?? null;
+        const nextId = next.id;
         const delay = transitionDelaySeconds(live.transition);
         showStatus(
           "success",
@@ -5890,7 +6401,25 @@ export default function App() {
         );
         advanceTimer.current = window.setTimeout(() => {
           advanceTimer.current = null;
-          void loadSongRef.current?.(nextIdx, true, `Tocando “${next.name}”.`);
+          // Avança pelo ID: se a lista foi reordenada/removida durante
+          // a pausa, o destino continua sendo a próxima música certa.
+          const songsNow = liveRef.current.songs;
+          let target = songsNow.findIndex((song) => song.id === nextId);
+          if (target < 0 && currentId) {
+            const currentPos = songsNow.findIndex(
+              (song) => song.id === currentId
+            );
+            target =
+              currentPos >= 0
+                ? nextSongIndex(currentPos, songsNow.length) ?? -1
+                : -1;
+          }
+          if (target < 0) return;
+          void loadSongRef.current?.(
+            target,
+            true,
+            `Tocando “${songsNow[target].name}”.`
+          );
         }, delay * 1000);
         return;
       }
@@ -6046,7 +6575,15 @@ export default function App() {
   const pushEditUndo = () => {
     // Captura agora: dentro do updater o ref já apontaria para o estado novo.
     const snapshot = tracksRefEarly.current;
-    setEditUndoStack((old) => [...old.slice(-19), snapshot]);
+    const savedBuffers = new Map<string, AudioBuffer>();
+    snapshot.forEach((t) => {
+      const buffer = buffers.current.get(t.id);
+      if (buffer) savedBuffers.set(t.id, buffer);
+    });
+    setEditUndoStack((old) => [
+      ...old.slice(-19),
+      { tracks: snapshot, buffers: savedBuffers },
+    ]);
   };
 
   const commitClipEdit = (track: Track) => {
@@ -6276,10 +6813,17 @@ export default function App() {
       name = `${current.name} ${suffix}`;
       suffix += 1;
     }
+    // Aplica a edição inteira dos dois lados: copiar só alguns
+    // campos apagava o repeatUntil (repetir até o final) e fades.
     const left: Track = {
       ...current,
+      offset: parts.left.offset,
+      trimStart: parts.left.trimStart,
       trimEnd: parts.left.trimEnd,
+      stretch: parts.left.stretch,
+      fadeIn: parts.left.fadeIn,
       fadeOut: parts.left.fadeOut,
+      repeatUntil: parts.left.repeatUntil ?? 0,
     };
     const right: Track = {
       ...current,
@@ -6288,7 +6832,11 @@ export default function App() {
       solo: false,
       offset: parts.right.offset,
       trimStart: parts.right.trimStart,
+      trimEnd: parts.right.trimEnd,
+      stretch: parts.right.stretch,
       fadeIn: parts.right.fadeIn,
+      fadeOut: parts.right.fadeOut,
+      repeatUntil: parts.right.repeatUntil ?? 0,
     };
     const buffer = buffers.current.get(current.id);
     if (buffer) buffers.current.set(right.id, buffer);
@@ -6317,13 +6865,19 @@ export default function App() {
   };
 
   const undoEdit = () => {
-    const previous = editUndoStack[editUndoStack.length - 1];
-    if (!previous) return;
+    const entry = editUndoStack[editUndoStack.length - 1];
+    if (!entry) return;
+    const previous = entry.tracks;
     setEditUndoStack((old) => old.slice(0, -1));
     const keepIds = new Set(previous.map((t) => t.id));
     for (const id of Array.from(buffers.current.keys())) {
       if (!keepIds.has(id)) buffers.current.delete(id);
     }
+    // Restaura o buffer de quem tinha sido removida (sem isso o
+    // desfazer devolvia um canal sem som).
+    entry.buffers.forEach((buffer, id) => {
+      if (keepIds.has(id)) buffers.current.set(id, buffer);
+    });
     for (const id of Array.from(stretchedBuffers.current.keys())) {
       if (!keepIds.has(id)) stretchedBuffers.current.delete(id);
     }
@@ -6616,17 +7170,21 @@ export default function App() {
     return entry;
   };
 
-  const importFiles = async (files: FileList | File[] | null, replace = false) => {
+  const importFiles = async (
+    files: FileList | File[] | null,
+    replace = false,
+    options?: { manualKeyOwner?: string; fromDemo?: boolean }
+  ): Promise<number> => {
     try {
-      if (!files || files.length === 0) return;
-      if (importing) return;
+      if (!files || files.length === 0) return 0;
+      if (importing) return 0;
 
       const all = Array.from(files);
       const available = replace ? MAX_TRACKS : MAX_TRACKS - tracks.length;
       const report: string[] = [];
       if (available <= 0) {
         showStatus("error", `Limite de ${MAX_TRACKS} faixas atingido. Remova uma faixa para importar outra.`);
-        return;
+        return 0;
       }
 
       const audioFiles = all.filter((f) => isSupportedAudioFileName(f.name));
@@ -6642,7 +7200,50 @@ export default function App() {
       if (toImport.length === 0) {
         setImportReport(report);
         showStatus("error", "Nenhum arquivo de áudio válido foi selecionado. Veja os motivos no painel de importação.");
-        return;
+        return 0;
+      }
+      if (replace) {
+        // Substituir o conjunto: desfazer e tom manual do conjunto
+        // anterior não vazam para o novo.
+        clearEditUndo();
+        manualSectionsOwnerRef.current = toImport
+          .map((f) => trackBaseName(f.name))
+          .sort()
+          .join("|");
+        manualSectionsLoadedKeyRef.current = null;
+        if (options?.manualKeyOwner) {
+          applyManualKeyForOwners([options.manualKeyOwner]);
+        } else {
+          applyManualKeyForOwners([
+            manualKeyOwnerFor(
+              null,
+              null,
+              toImport.map((f) => trackBaseName(f.name))
+            ),
+          ]);
+        }
+        if (!options?.fromDemo) demoProjectRef.current = false;
+      } else {
+        // Importar as próprias faixas encerra o modo exemplo.
+        demoProjectRef.current = false;
+        const owner = manualKeyOwnerRef.current;
+        if (owner.startsWith("faixas:") || owner === "mesa-vazia") {
+          const names = [
+            ...tracksRefEarly.current.map((t) => t.sourceName),
+            ...toImport.map((f) => trackBaseName(f.name)),
+          ];
+          const nextOwner = manualKeyOwnerFor(null, null, names);
+          const key =
+            manualKeyByOwnerRef.current[owner] ??
+            manualKeyByOwnerRef.current[nextOwner];
+          manualKeyOwnerRef.current = nextOwner;
+          setManualSongKeyState(key ?? null);
+          if (key && owner !== nextOwner) {
+            setManualKeyByOwner((old) =>
+              withManualSongKey(old, nextOwner, key)
+            );
+          }
+        }
       }
 
       // Não para a reprodução para importar: quem já está tocando
@@ -6832,6 +7433,7 @@ export default function App() {
       } else {
         showStatus("error", "Nenhuma faixa foi importada. Veja os motivos no painel de importação.");
       }
+      return newTracks.length;
     } finally {
       setImporting(null);
       // Limpa sempre: selecionar o mesmo arquivo de novo volta a disparar.
@@ -6846,6 +7448,8 @@ export default function App() {
         : `Remover a faixa “${track.name}”?`
     );
     if (!confirmed) return;
+    // Desfazer restaura a faixa COM o buffer (guardado no passo).
+    pushEditUndo();
     if (playing) {
       const pos = currentVisualPosition();
       stopSources();
@@ -6865,7 +7469,10 @@ export default function App() {
       setPaused(false);
       setPosition(0);
     }
-    showStatus("info", `Faixa “${track.name}” removida.`);
+    showStatus(
+      "info",
+      `Faixa “${track.name}” removida. Toque em Desfazer para trazer de volta com o áudio.`
+    );
   };
 
   /* ---------- Modo ao vivo / setlist ----------
@@ -7157,11 +7764,11 @@ export default function App() {
       advanceTimer.current = null;
     }
     saveCurrentSongSettings();
-    stopSources();
-    setPlaying(false);
-    setPaused(false);
     setLiveLoading(song.name);
+    suspendAutosave();
     try {
+      // Decodifica ANTES de parar/trocar: se falhar, a mesa anterior
+      // (faixas e id do projeto) continua intacta.
       const decoded = await decodeSongTracks(song);
       if (decoded.tracks.length === 0) {
         showStatus(
@@ -7170,6 +7777,48 @@ export default function App() {
         );
         return false;
       }
+      // Para onde o autosave pode gravar: o projeto real da música,
+      // ou nenhum (música só-da-biblioteca). Nunca o projeto anterior
+      // que estava na mesa — era assim que ele era sobrescrito.
+      let targetProjectId: string | null = null;
+      if (song.projectId && !isLiveOnlyStorageId(song.projectId)) {
+        targetProjectId = song.projectId;
+        try {
+          const metas = await listStoredProjects(true);
+          const meta = metas.find((m) => m.id === song.projectId);
+          if (!meta || meta.liveOnly) targetProjectId = null;
+        } catch {
+          /* sem lista: vale o prefixo já conferido */
+        }
+      }
+      beginMesaTransition();
+      demoProjectRef.current = false;
+      deskFromLiveOnlyRef.current = targetProjectId === null;
+      currentProjectId.current = targetProjectId;
+      savedAudioSignature.current = targetProjectId
+        ? projectAudioSignature(song.files)
+        : "";
+      if (
+        targetProjectId &&
+        decoded.tracks.length < Math.min(song.files.length, MAX_TRACKS)
+      ) {
+        autosaveBlockedIdRef.current = targetProjectId;
+        savedAudioSignature.current = "";
+      }
+      applyManualKeyForOwners(
+        targetProjectId
+          ? [`projeto:${targetProjectId}`, `musica:${song.id}`]
+          : [`musica:${song.id}`]
+      );
+      manualSectionsOwnerRef.current = song.files
+        .slice(0, MAX_TRACKS)
+        .map((f) => trackBaseName(f.name))
+        .sort()
+        .join("|");
+      manualSectionsLoadedKeyRef.current = null;
+      stopSources();
+      setPlaying(false);
+      setPaused(false);
       // Libera a música anterior: só a atual (e a próxima pré-carregada)
       // ficam decodificadas na memória.
       buffers.current = decoded.buffers;
@@ -7180,7 +7829,10 @@ export default function App() {
       // Mesmo nome e mesma capa do ao vivo na mesa.
       setProjectName(song.name);
       setProjectCover(song.coverUrl ?? generateProjectCover(song.name));
-      setProjectCoverManual(true);
+      // Capa gerada/automática não é escolha manual: renomear busca
+      // a capa do álbum do nome novo.
+      setProjectCoverManual(song.coverManual);
+      setProjectCoverAutoName(song.coverAutoName);
       // Solta os vínculos de seção da música anterior (nomes/tempos da
       // programação ficam; religa pelo nome se a nova música tiver as
       // mesmas seções).
@@ -7211,10 +7863,49 @@ export default function App() {
       return true;
     } finally {
       setLiveLoading(null);
+      resumeAutosave();
     }
   };
 
-  loadSongRef.current = loadSong;
+  /**
+   * Avanço do ao vivo: se a próxima falhar (sem áudio, arquivo
+   * inválido), pula para a seguinte em vez de deixar o palco em
+   * silêncio. Segue o ID da música, não o índice: reordenar/remover
+   * durante a pausa não troca o destino.
+   */
+  const loadSongWithSkip = async (
+    startIndex: number,
+    autoplay: boolean,
+    reason?: string
+  ): Promise<boolean> => {
+    let index: number | null = startIndex;
+    const tried = new Set<string>();
+    while (index !== null) {
+      const song = liveRef.current.songs[index];
+      if (!song || tried.has(song.id)) return false;
+      tried.add(song.id);
+      const ok = await loadSong(index, autoplay, reason);
+      if (ok) return true;
+      const songsNow = liveRef.current.songs;
+      const currentPos = songsNow.findIndex((s) => s.id === song.id);
+      index =
+        currentPos >= 0
+          ? nextSongIndex(currentPos, songsNow.length)
+          : index < songsNow.length
+            ? index
+            : null;
+      if (index !== null) {
+        showStatus(
+          "info",
+          `“${song.name}” não abriu; pulando para “${songsNow[index].name}”.`
+        );
+      }
+    }
+    return false;
+  };
+
+  // Avanço automático pula música que falhar (ver loadSongWithSkip).
+  loadSongRef.current = loadSongWithSkip;
 
   const playLiveSong = async (index: number) => {
     setLiveActive(true);
@@ -7319,36 +8010,108 @@ export default function App() {
      só do ao vivo, fora da lista de Projetos salvos), para reabrir e
      tocar sem reimportar. Se não couber, avisa sem perder a música. */
   const persistLiveSongAudios = async (song: LiveSong, files: File[]) => {
-    const storageId = song.projectId ?? `aovivo-${song.id}`;
+    // Id PRÓPRIO só-do-ao-vivo, sempre: reaproveitar o id de um
+    // projeto real sobrescrevia nome/capa/snapshot dele com o
+    // registro da biblioteca.
+    const storageId = liveOnlyStorageId(song);
+    const generation = saveQueueRef.current.generation(storageId);
     try {
-      await saveStoredProjectAudios(
-        storageId,
-        files.map((f) => ({ name: f.name, blob: f }))
-      );
-      await saveStoredProjectMeta({
-        id: storageId,
-        name: song.name,
-        coverUrl: song.coverUrl,
-        coverManual: song.coverManual,
-        savedAt: Date.now(),
-        audioBytes: totalAudioBytes(files),
-        audioSaved: true,
-        trackCount: files.length,
-        snapshot: {
-          tracks: files.map((f) => ({ fileName: f.name })),
-        },
-        liveOnly: true,
+      await saveQueueRef.current.enqueue(async () => {
+        if (!saveQueueRef.current.isCurrent(storageId, generation)) return;
+        await saveStoredProjectAudios(
+          storageId,
+          files.map((f) => ({ name: f.name, blob: f }))
+        );
+        if (!saveQueueRef.current.isCurrent(storageId, generation)) return;
+        await saveStoredProjectMeta({
+          id: storageId,
+          name: song.name,
+          coverUrl: song.coverUrl,
+          coverManual: song.coverManual,
+          savedAt: Date.now(),
+          audioBytes: totalAudioBytes(files),
+          audioSaved: true,
+          trackCount: files.length,
+          snapshot: {
+            tracks: files.map((f) => ({ fileName: f.name })),
+          },
+          liveOnly: true,
+        });
       });
       setLiveSongs((old) =>
         old.map((s) =>
           s.id === song.id ? { ...s, projectId: storageId } : s
         )
       );
+      liveRef.current.songs = liveRef.current.songs.map((s) =>
+        s.id === song.id ? { ...s, projectId: storageId } : s
+      );
     } catch {
       showStatus(
         "info",
         `Não coube guardar os áudios de “${song.name}” neste aparelho: nesta sessão toca normal, mas ao reabrir pode pedir reimportar.`
       );
+    }
+  };
+
+  /**
+   * Remove a música da biblioteca e apaga os áudios guardados SÓ
+   * dela (registro só-do-ao-vivo sem outra música apontando para
+   * ele). Projeto real vinculado nunca é apagado daqui.
+   */
+  const removeLiveSong = (song: LiveSong, index: number) => {
+    if (
+      !window.confirm(
+        `Remover “${song.name}” da biblioteca de arquivos prontos?`
+      )
+    )
+      return;
+    const next = liveRef.current.songs.filter((s) => s.id !== song.id);
+    if (loadedSongId.current === song.id) {
+      loadedSongId.current = null;
+      setLiveActive(false);
+      liveRef.current.active = false;
+      // A mesa continua com as faixas, mas sem vínculo com a música
+      // removida: autosave não cria projeto dela sozinho.
+      if (deskFromLiveOnlyRef.current) {
+        currentProjectId.current = null;
+      }
+    }
+    preloadCache.current.delete(song.id);
+    songSettings.current.delete(song.id);
+    setLiveSongs(next);
+    liveRef.current.songs = next;
+    setLiveIndex(
+      next.length === 0
+        ? null
+        : loadedIndexAfterChange(
+            next,
+            loadedSongId.current,
+            liveRef.current.index ?? index
+          )
+    );
+    const storageId = song.projectId;
+    const stillUsed =
+      storageId !== null &&
+      next.some((s) => s.projectId === storageId);
+    if (storageId && !stillUsed) {
+      void (async () => {
+        let orphanLiveOnly = isLiveOnlyStorageId(storageId);
+        if (!orphanLiveOnly) {
+          try {
+            const metas = await listStoredProjects(true);
+            orphanLiveOnly =
+              metas.find((m) => m.id === storageId)?.liveOnly === true;
+          } catch {
+            orphanLiveOnly = false;
+          }
+        }
+        if (!orphanLiveOnly) return;
+        saveQueueRef.current.invalidate(storageId);
+        await saveQueueRef.current
+          .enqueue(() => deleteStoredProject(storageId))
+          .catch(() => undefined);
+      })();
     }
   };
 
@@ -7646,11 +8409,25 @@ export default function App() {
             .filter((seg) => seg.musicalEnd > seg.musicalStart);
           scheduleFade(fadeGain.gain, clip, timelineSegs, musical, 0, rate);
           mapClipSegments(timelineSegs, clip).forEach((seg) => {
-            makeSource().start(
-              seg.elapsedStart / rate,
-              (seg.musicalStart * clip.stretch) / rate,
-              ((seg.musicalEnd - seg.musicalStart) * clip.stretch) / rate
-            );
+            const source = makeSource();
+            if (seg.loopUntilElapsed !== undefined) {
+              // Voltas completas agrupadas do padrão: loop até o
+              // fim do grupo, sem cortar a exportação no 1º ciclo.
+              source.loop = true;
+              source.loopStart = (seg.musicalStart * clip.stretch) / rate;
+              source.loopEnd = (seg.musicalEnd * clip.stretch) / rate;
+              source.start(
+                seg.elapsedStart / rate,
+                (seg.musicalStart * clip.stretch) / rate
+              );
+              source.stop(seg.loopUntilElapsed / rate);
+            } else {
+              source.start(
+                seg.elapsedStart / rate,
+                (seg.musicalStart * clip.stretch) / rate,
+                ((seg.musicalEnd - seg.musicalStart) * clip.stretch) / rate
+              );
+            }
           });
         }
       });
@@ -8102,6 +8879,14 @@ export default function App() {
             segments: audioSegs.map((seg) => ({
               ...seg,
               elapsedStart: seg.elapsedStart / clip.stretch,
+              loopUntilElapsed:
+                seg.loopUntilElapsed !== undefined
+                  ? seg.loopUntilElapsed / clip.stretch
+                  : undefined,
+              loopPeriod:
+                seg.loopPeriod !== undefined
+                  ? seg.loopPeriod / clip.stretch
+                  : undefined,
             })),
             rate: rate / clip.stretch,
             semitones: effectiveSemitones,
@@ -8116,11 +8901,36 @@ export default function App() {
             const source = context.createBufferSource();
             source.buffer = buffer;
             source.playbackRate.value = 1;
-            source.connect(planGain);
             sources.push(source);
             // Buffer calculado já vem esticado pelo fator da faixa:
             // posição/duração dentro dele escalam pelo stretch.
-            if (seg.infinite) {
+            if (seg.loopPeriod) {
+              // Pedaço de trecho infinito que cruza a volta do
+              // padrão: uma fonte por período, no seu lugar, sem
+              // sobrepor os outros pedaços. Horizonte de 2h /
+              // 2000 períodos neste caminho (o motor em tempo real
+              // não tem esse teto).
+              const startWall = ctxStart + seg.elapsedStart / rate;
+              const periodWall = seg.loopPeriod / rate;
+              const pieceBuffer =
+                ((seg.musicalEnd - seg.musicalStart) * clip.stretch) /
+                posDivisor;
+              const horizon = Math.min(2 * 60 * 60, periodWall * 2000);
+              for (let t = 0; t < horizon; t += periodWall) {
+                const pieceSource =
+                  t === 0 ? source : context.createBufferSource();
+                pieceSource.buffer = buffer;
+                pieceSource.playbackRate.value = 1;
+                pieceSource.connect(planGain);
+                if (t !== 0) sources.push(pieceSource);
+                pieceSource.start(
+                  startWall + t,
+                  (seg.musicalStart * clip.stretch) / posDivisor,
+                  pieceBuffer
+                );
+              }
+            } else if (seg.infinite || seg.loopUntilElapsed !== undefined) {
+              source.connect(planGain);
               source.loop = true;
               source.loopStart = (seg.musicalStart * clip.stretch) / posDivisor;
               source.loopEnd = (seg.musicalEnd * clip.stretch) / posDivisor;
@@ -8128,7 +8938,12 @@ export default function App() {
                 ctxStart + seg.elapsedStart / rate,
                 (seg.musicalStart * clip.stretch) / posDivisor
               );
+              if (seg.loopUntilElapsed !== undefined) {
+                // Voltas completas agrupadas: loop até o fim do grupo.
+                source.stop(ctxStart + seg.loopUntilElapsed / rate);
+              }
             } else {
+              source.connect(planGain);
               source.start(
                 ctxStart + seg.elapsedStart / rate,
                 (seg.musicalStart * clip.stretch) / posDivisor,
@@ -9379,29 +10194,56 @@ export default function App() {
     );
   };
 
-  // Partes manuais lembradas no aparelho pelo conjunto de faixas.
+  // Partes manuais lembradas no aparelho POR CONJUNTO de faixas, em
+  // mapa { chave: partes }: guardar uma música não apaga as partes
+  // das outras (antes era um slot único). O dono acompanha a mesa
+  // para marcadores de um conjunto não serem gravados na chave de
+  // outro durante a troca.
   const manualSectionsKey = tracks.map((t) => t.sourceName).sort().join("|");
+  const manualSectionsOwnerRef = useRef<string | null>(null);
+  const manualSectionsLoadedKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!manualSectionsKey) return;
     try {
       const raw = localStorage.getItem("multimusic-manual-sections");
-      if (!raw) return;
-      const saved = JSON.parse(raw) as { key: string; markers: Marker[] };
-      if (saved.key !== manualSectionsKey || !Array.isArray(saved.markers)) return;
-      setMarkers((old) =>
-        old.some((m) => m.manual)
-          ? old
-          : [...old, ...saved.markers.filter((m) => m.manual)].sort((a, b) => a.time - b.time)
-      );
+      const byKey = parseManualSectionsByKey(raw ? JSON.parse(raw) : null);
+      const saved = byKey[manualSectionsKey] ?? [];
+      if (manualSectionsOwnerRef.current !== manualSectionsKey) {
+        manualSectionsOwnerRef.current = manualSectionsKey;
+      }
+      if (saved.length > 0) {
+        setMarkers((old) => {
+          const present = new Set(
+            old.map((m) => `${m.id}|${m.name}|${m.time}`)
+          );
+          const missing = saved.filter(
+            (m) => !present.has(`${m.id}|${m.name}|${m.time}`)
+          );
+          return missing.length
+            ? [...old, ...missing].sort((a, b) => a.time - b.time)
+            : old;
+        });
+      }
     } catch { /* armazenamento indisponível */ }
+    manualSectionsLoadedKeyRef.current = manualSectionsKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [manualSectionsKey]);
   useEffect(() => {
-    if (!manualSectionsKey) return;
+    if (!manualSectionsKey || demoProjectRef.current) return;
+    if (manualSectionsOwnerRef.current !== manualSectionsKey) return;
+    if (manualSectionsLoadedKeyRef.current !== manualSectionsKey) return;
     try {
+      const raw = localStorage.getItem("multimusic-manual-sections");
+      const byKey = parseManualSectionsByKey(raw ? JSON.parse(raw) : null);
       localStorage.setItem(
         "multimusic-manual-sections",
-        JSON.stringify({ key: manualSectionsKey, markers: markers.filter((m) => m.manual) })
+        JSON.stringify({
+          byKey: withManualSections(
+            byKey,
+            manualSectionsKey,
+            markers.filter((m) => m.manual)
+          ),
+        })
       );
     } catch { /* armazenamento indisponível */ }
   }, [markers, manualSectionsKey]);
@@ -9495,6 +10337,9 @@ export default function App() {
     setProjectName(cleanName);
     setProjectCover(coverUrl);
     setProjectCoverManual(coverManual);
+    setProjectCoverAutoName(
+      coverUrl?.startsWith("https://") && !coverManual ? cleanName : null
+    );
     try {
       const raw = localStorage.getItem("multimusic-project-covers");
       const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
@@ -9524,6 +10369,8 @@ export default function App() {
   };
 
   const openNewProjectSheet = () => {
+    sheetCoverAttempt.current = "";
+    sheetCoverChosenRef.current = false;
     const suggestion = "Meu projeto";
     setProjectSheet({
       mode: "novo",
@@ -9534,6 +10381,12 @@ export default function App() {
   };
 
   const openEditProjectSheet = () => {
+    // Abrir a folha não busca por cima de capa escolhida na galeria/
+    // pronta, nem repete a busca da capa do álbum já aplicada.
+    // Renomear dentro da folha busca o nome novo.
+    sheetCoverAttempt.current =
+      projectCoverAutoName === projectName.trim() ? projectName.trim() : "";
+    sheetCoverChosenRef.current = projectCoverManual;
     setProjectSheet({
       mode: "editar",
       name: projectName,
@@ -9581,6 +10434,7 @@ export default function App() {
       let dataUrl = canvas.toDataURL("image/jpeg", 0.82);
       if (dataUrl.length > 450000) dataUrl = canvas.toDataURL("image/jpeg", 0.6);
       if (dataUrl.length > 550000) throw new Error("grande");
+      sheetCoverChosenRef.current = true;
       setProjectSheet((old) =>
         old ? { ...old, coverUrl: dataUrl, coverManual: true } : old
       );
@@ -9596,66 +10450,72 @@ export default function App() {
     if (!projectSheet) return;
     const name = projectSheet.name.trim();
     if (!name) return;
-    fetch(coverSearchUrl(name))
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("rede"))))
-      .then((raw) => {
-        const options = parseCoverResults(raw);
-        if (options.length === 0) {
+    fetchCoverOptions(name)
+      .then((options) => {
+        const best = options[0];
+        if (!best || scoreCoverOption(name, best) < 0.4) {
           showStatus(
             "info",
-            `Nenhuma capa encontrada para “${name}”. A capa gerada pelo nome continua valendo.`
+            `Nenhuma capa encontrada para “${name}” (busquei por “${coverSearchTerm(name)}”). A capa gerada pelo nome continua valendo; confira o nome ou escolha da galeria.`
           );
           return;
         }
+        sheetCoverChosenRef.current = true;
         setProjectSheet((old) =>
-          old
-            ? { ...old, coverUrl: options[0].coverUrl, coverManual: true }
+          old && old.name.trim() === name
+            ? { ...old, coverUrl: best.coverUrl, coverManual: false }
             : old
         );
-        showStatus("success", "Capa encontrada pelo nome e aplicada.");
+        showStatus(
+          "success",
+          `Capa encontrada: ${best.trackName} — ${best.artistName}.`
+        );
       })
       .catch(() =>
         showStatus(
           "info",
-          "Não consegui buscar a capa agora. A capa gerada pelo nome continua valendo."
+          "Não consegui buscar a capa agora (sem internet ou serviço fora do ar). A capa gerada pelo nome continua valendo."
         )
       );
   };
 
   // Capa do álbum automática ao nomear o projeto: digitou o nome da
   // música, busca sozinho (sem precisar tocar em "Buscar capa").
-  // Capa escolhida da galeria/pronta (manual) nunca é sobrescrita.
+  // Capa escolhida nesta folha (galeria/pronta) nunca é sobrescrita;
+  // renomear busca de novo mesmo se a capa anterior era do álbum.
   const sheetCoverAttempt = useRef<string>("");
+  const sheetCoverChosenRef = useRef(false);
   useEffect(() => {
-    if (!projectSheet || projectSheet.coverManual) return;
+    if (!projectSheet || sheetCoverChosenRef.current) return;
     const name = projectSheet.name.trim();
     if (
       name.length < 3 ||
       name === "Meu projeto" ||
+      /^Música \d+$/.test(name) ||
       sheetCoverAttempt.current === name
     )
       return;
     const timer = window.setTimeout(() => {
       sheetCoverAttempt.current = name;
-      fetch(coverSearchUrl(name))
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error("rede"))))
-        .then((raw) => {
-          const options = parseCoverResults(raw);
-          if (options.length === 0) {
+      fetchCoverOptions(name)
+        .then((options) => {
+          const best = options[0];
+          if (!best || scoreCoverOption(name, best) < COVER_AUTO_MIN_SCORE) {
+            sheetCoverAttempt.current = "";
             showStatus(
               "info",
-              `Nenhuma capa encontrada para “${name}”. A capa gerada pelo nome continua valendo; confira o nome (vale “música – artista”).`
+              `Nenhuma capa encontrada para “${name}” (busquei por “${coverSearchTerm(name)}”). A capa gerada pelo nome continua valendo; confira o nome (vale “música – artista”).`
             );
             return;
           }
           setProjectSheet((old) =>
-            old && !old.coverManual && old.name.trim() === name
-              ? { ...old, coverUrl: options[0].coverUrl, coverManual: true }
+            old && old.name.trim() === name
+              ? { ...old, coverUrl: best.coverUrl, coverManual: false }
               : old
           );
           showStatus(
             "success",
-            `Capa encontrada pelo nome: ${options[0].trackName} — ${options[0].artistName}.`
+            `Capa encontrada pelo nome: ${best.trackName} — ${best.artistName}.`
           );
         })
         .catch(() => {
@@ -9668,10 +10528,62 @@ export default function App() {
     }, 900);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectSheet?.name, projectSheet?.coverManual]);
+  }, [projectSheet?.name]);
+
+  /**
+   * Renomear o projeto na mesa (página Projeto) também busca a capa
+   * do álbum do nome novo, se a capa atual não foi escolhida na
+   * galeria/pronta pela pessoa.
+   */
+  const searchDeskProjectCover = (rawName: string) => {
+    const name = rawName.trim();
+    if (
+      name.length < 3 ||
+      name === "Meu projeto" ||
+      projectCoverManual ||
+      projectCoverAutoName === name
+    ) {
+      return;
+    }
+    fetchCoverOptions(name)
+      .then((options) => {
+        const best = options[0];
+        if (!best || scoreCoverOption(name, best) < COVER_AUTO_MIN_SCORE) {
+          showStatus(
+            "info",
+            `Nenhuma capa encontrada para “${name}” (busquei por “${coverSearchTerm(name)}”). A capa atual continua; confira o nome (vale “música – artista”).`
+          );
+          return;
+        }
+        setProjectCover(best.coverUrl);
+        setProjectCoverManual(false);
+        setProjectCoverAutoName(name);
+        showStatus(
+          "success",
+          `Capa encontrada pelo nome: ${best.trackName} — ${best.artistName}.`
+        );
+      })
+      .catch(() =>
+        showStatus(
+          "info",
+          "Não consegui buscar a capa agora (sem internet?). A capa atual continua valendo."
+        )
+      );
+  };
 
   /** Leva o projeto atual ao Modo ao vivo com o mesmo nome e capa. */
   const addProjectToLive = () => {
+    if (demoProjectRef.current) {
+      showStatus(
+        "info",
+        "O projeto de exemplo não vai para o Modo ao vivo salvo. Importe as suas faixas primeiro."
+      );
+      return;
+    }
+    if (importing || tracks.some((t) => t.loading)) {
+      showStatus("info", "Aguarde as faixas terminarem de carregar para levar ao Modo ao vivo.");
+      return;
+    }
     if (tracks.length === 0) {
       showStatus("info", "Importe as faixas do projeto antes de levar ao ao vivo.");
       return;
@@ -9725,11 +10637,20 @@ export default function App() {
       )
     )
       return;
+    // Cancela autosave pendente deste projeto e invalida o que
+    // estiver em voo: nada recria o projeto depois de excluído.
+    // A exclusão entra na mesma fila serial dos salvamentos.
+    cancelPendingAutosave(meta.id);
+    saveQueueRef.current.invalidate(meta.id);
     try {
-      await deleteStoredProject(meta.id);
+      await saveQueueRef.current.enqueue(() =>
+        deleteStoredProject(meta.id)
+      );
       if (currentProjectId.current === meta.id) {
         currentProjectId.current = null;
         savedAudioSignature.current = "";
+        // A mesa continua, mas vira projeto novo ao salvar de novo.
+        deskFromLiveOnlyRef.current = false;
       }
       await refreshStoredProjects();
       showStatus("info", `Projeto “${meta.name}” excluído, com os áudios guardados.`);
@@ -9748,6 +10669,13 @@ export default function App() {
     ) {
       return false;
     }
+    suspendAutosave();
+    beginMesaTransition();
+    demoProjectRef.current = false;
+    deskFromLiveOnlyRef.current = false;
+    resetManualSongKey();
+    manualSectionsOwnerRef.current = null;
+    manualSectionsLoadedKeyRef.current = null;
     stopMetronome();
     stopSources();
     buffers.current.clear();
@@ -9782,11 +10710,19 @@ export default function App() {
     setProjectCover(null);
     setProjectCoverManual(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
+    resumeAutosave();
     showStatus("success", "Novo projeto criado, tudo zerado.");
     return true;
   };
 
   const duplicateProject = () => {
+    if (demoProjectRef.current) {
+      showStatus(
+        "info",
+        "O projeto de exemplo não é salvo de verdade. Importe as suas faixas para duplicar e salvar."
+      );
+      return;
+    }
     const base = projectName.trim() || "Meu projeto";
     const existing = new Set(projects.map((pr) => pr.name.toLowerCase()));
     let candidate = `${base} - cópia`;
@@ -9795,8 +10731,17 @@ export default function App() {
       candidate = `${base} - cópia ${suffix}`;
       suffix += 1;
     }
+    const previousOwner = manualKeyOwnerRef.current;
+    const manualKey = manualKeyByOwnerRef.current[previousOwner];
     currentProjectId.current = newId();
+    deskFromLiveOnlyRef.current = false;
     savedAudioSignature.current = "";
+    if (manualKey) {
+      manualKeyOwnerRef.current = `projeto:${currentProjectId.current}`;
+      setManualKeyByOwner((old) =>
+        withManualSongKey(old, `projeto:${currentProjectId.current}`, manualKey)
+      );
+    }
     setProjectName(candidate);
     void saveProjectNowRef.current(true, candidate);
   };
@@ -10204,6 +11149,14 @@ export default function App() {
       setPlaying(false);
       setPaused(false);
     }
+    suspendAutosave();
+    beginMesaTransition();
+    // Exemplo não salva de verdade: nem autosave nem Salvar criam
+    // projeto guardado dele (importar faixa própria encerra isso).
+    demoProjectRef.current = true;
+    deskFromLiveOnlyRef.current = false;
+    loadedSongId.current = null;
+    resetManualSongKey();
     currentProjectId.current = null;
     savedAudioSignature.current = "";
     setProjectName(DEMO_NAME);
@@ -10212,10 +11165,17 @@ export default function App() {
     setOriginalBpmInput(String(DEMO_BPM));
     setBeatsPerBar(4);
     goToDesk("mixer");
-    await importFiles(demoTrackFiles(), true);
-    setMarkers(
-      DEMO_MARKERS.map((m) => ({ id: newId(), name: m.name, time: m.time, end: m.end, manual: true }))
-    );
+    try {
+      await importFiles(demoTrackFiles(), true, {
+        manualKeyOwner: "exemplo",
+        fromDemo: true,
+      });
+      setMarkers(
+        DEMO_MARKERS.map((m) => ({ id: newId(), name: m.name, time: m.time, end: m.end, manual: true }))
+      );
+    } finally {
+      resumeAutosave();
+    }
     showStatus("success", "Projeto de exemplo pronto: aperte o play e mexa em tudo. Para voltar ao original, toque em ↺ Exemplo original.");
     if (withTutorial) {
       setTutorialTopicId("exemplo");
@@ -11898,14 +12858,6 @@ export default function App() {
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
-              <button className="menu-card" onClick={() => void openDemoProject(true)}>
-                <MenuIcon id="continuar" />
-                <span>
-                  <strong>Projeto de exemplo</strong>
-                  <small>Música pronta para testar, com tutorial</small>
-                </span>
-                <span className="menu-arrow" aria-hidden="true">→</span>
-              </button>
               <button className="menu-card" onClick={() => setScreen("tutorial")}>
                 <MenuIcon id="pro" />
                 <span>
@@ -12399,6 +13351,10 @@ export default function App() {
                                     name: `${song.name} (cópia)`,
                                     files: [...song.files],
                                     fileNames: [...song.fileNames],
+                                    // Registro próprio ao persistir:
+                                    // compartilhar o id faria uma
+                                    // cópia sobrescrever a outra.
+                                    projectId: null,
                                   };
                                   const next = [...old];
                                   next.splice(index + 1, 0, copy);
@@ -12440,33 +13396,7 @@ export default function App() {
                             <button
                               className="btn btn-danger btn-small"
                               aria-label={`Remover ${song.name} da biblioteca`}
-                              onClick={() => {
-                                if (
-                                  !window.confirm(
-                                    `Remover “${song.name}” da biblioteca de arquivos prontos?`
-                                  )
-                                )
-                                  return;
-                                const next = liveSongs.filter(
-                                  (s) => s.id !== song.id
-                                );
-                                if (loadedSongId.current === song.id) {
-                                  loadedSongId.current = null;
-                                  setLiveActive(false);
-                                  liveRef.current.active = false;
-                                }
-                                preloadCache.current.delete(song.id);
-                                setLiveSongs(next);
-                                setLiveIndex(
-                                  next.length === 0
-                                    ? null
-                                    : loadedIndexAfterChange(
-                                        next,
-                                        loadedSongId.current,
-                                        liveIndex ?? index
-                                      )
-                                );
-                              }}
+                              onClick={() => removeLiveSong(song, index)}
                             >
                               ✕
                             </button>
@@ -13029,9 +13959,13 @@ export default function App() {
                       type="button"
                       className="btn btn-danger btn-large"
                       onClick={stopTakeRecording}
-                      disabled={takeState === "contagem"}
+                      aria-label={
+                        takeState === "contagem"
+                          ? "Cancelar a contagem antes de gravar"
+                          : "Parar a gravação"
+                      }
                     >
-                      ■ PARAR
+                      {takeState === "contagem" ? "■ CANCELAR" : "■ PARAR"}
                     </button>
                   </>
                 )}
@@ -13051,6 +13985,7 @@ export default function App() {
                         value={take.name}
                         maxLength={60}
                         onChange={(e) => renameTake(take, e.target.value)}
+                        onBlur={(e) => flushRenameTake(take, e.target.value)}
                       />
                       <span className="muted take-meta">
                         {formatTime(take.duration)} ·{" "}
@@ -13294,14 +14229,9 @@ export default function App() {
                 ideias planejadas, sem preço e sem promessa de lançamento.
               </p>
               <ul className="pro-benefits">
-                <li><strong>Mais faixas</strong><span>Projetos maiores que o limite atual.</span></li>
-                <li><strong>Gravação</strong><span>Voz e instrumentos direto no app.</span></li>
-                <li><strong>Efeitos por canal</strong><span>EQ, reverb, delay e mais.</span></li>
-                <li><strong>Projeto completo salvo</strong><span>Faixas, mixagem e marcadores juntos.</span></li>
-                <li><strong>Apresentação ao vivo</strong><span>Lista de músicas e cenas para o palco.</span></li>
-                <li><strong>Exportar mixagem</strong><span>Gerar o áudio final do projeto.</span></li>
-                <li><strong>Mais vozes da voz guia</strong><span>Além da feminina, masculina e da sua voz gravada da versão atual. Em breve no Pro.</span></li>
+                <li><strong>Mais vozes da voz guia</strong><span>Além da feminina, masculina e da sua voz gravada, que já existem na versão atual. Em breve no Pro.</span></li>
                 <li><strong>Importar voz</strong><span>Trazer uma voz de fora para a voz guia do aplicativo. Em breve no Pro.</span></li>
+                <li><strong>Limites maiores</strong><span>Mais faixas por projeto, mais gravações e biblioteca do Modo ao vivo maior que os limites atuais.</span></li>
               </ul>
               <button className="btn btn-ghost btn-large btn-block" disabled aria-disabled="true">
                 PRO EM DESENVOLVIMENTO
@@ -13608,7 +14538,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · tutorial guiado e capa pelo nome
+                Versão 2026.12.29 · varredura de erros, capa pelo nome e menu sem exemplo
               </p>
             </div>
           </div>
@@ -13676,6 +14606,7 @@ export default function App() {
               name={projectSheet.name}
               currentCover={projectSheet.coverUrl}
               onPick={(id) => {
+                sheetCoverChosenRef.current = true;
                 void compositeReadyCover(id, projectSheet.name || "Meu projeto").then(
                   (coverUrl) =>
                     setProjectSheet((old) =>
@@ -18494,6 +19425,7 @@ export default function App() {
                   value={projectName}
                   maxLength={80}
                   onChange={(e) => setProjectName(e.target.value)}
+                  onBlur={(e) => searchDeskProjectCover(e.target.value)}
                 />
                 <div className="chip-row">
                   <button className="btn btn-primary btn-small" onClick={() => void saveProjectNow(true)}>SALVAR PROJETO</button>
@@ -18711,8 +19643,14 @@ export default function App() {
                     void (async () => {
                       try {
                         for (const meta of projects) {
-                          await deleteStoredProject(meta.id);
+                          cancelPendingAutosave(meta.id);
+                          saveQueueRef.current.invalidate(meta.id);
                         }
+                        await saveQueueRef.current.enqueue(async () => {
+                          for (const meta of projects) {
+                            await deleteStoredProject(meta.id);
+                          }
+                        });
                         currentProjectId.current = null;
                         savedAudioSignature.current = "";
                         await refreshStoredProjects();
@@ -18744,9 +19682,8 @@ export default function App() {
                   há versão Pro para assinar; isto é só uma prévia das ideias.
                 </p>
                 <ul className="pro-list">
-                  <li>Mais ferramentas de edição e mixagem avançada.</li>
-                  <li>Projetos personalizados e apresentação ao vivo.</li>
-                  <li>Transposição e recursos extras de BPM.</li>
+                  <li>Mais vozes da voz guia e importar voz de fora.</li>
+                  <li>Limites maiores de faixas, gravações e biblioteca ao vivo.</li>
                 </ul>
                 <button className="btn btn-ghost btn-block" disabled aria-disabled="true">
                   PRO INDISPONÍVEL POR ENQUANTO

@@ -36,6 +36,27 @@ export function projectAudioKey(projectId: string, index: number): string {
   return `${projectId}::${String(index).padStart(3, "0")}`;
 }
 
+/** Prefixo de todas as chaves de áudio de um projeto. */
+export function projectAudioPrefix(projectId: string): string {
+  return `${projectId}::`;
+}
+
+/**
+ * Limites [início, fim] do intervalo de chaves do projeto, para ler/
+ * apagar SÓ os áudios dele com IDBKeyRange — nunca getAll() da loja
+ * inteira (com vários projetos grandes, isso carregava todos os
+ * áudios de todos os projetos na memória só para abrir um).
+ */
+export function projectAudioKeyBounds(projectId: string): [string, string] {
+  const prefix = projectAudioPrefix(projectId);
+  return [prefix, `${prefix}\uffff`];
+}
+
+function projectAudioRange(projectId: string): IDBKeyRange {
+  const [lower, upper] = projectAudioKeyBounds(projectId);
+  return IDBKeyRange.bound(lower, upper);
+}
+
 /** Assinatura dos arquivos: muda só quando os áudios mudam. */
 export function projectAudioSignature(
   files: readonly { name: string; size: number; lastModified?: number }[]
@@ -113,13 +134,10 @@ export async function saveStoredProjectAudios(
   try {
     const tx = db.transaction(AUDIOS_STORE, "readwrite");
     const store = tx.objectStore(AUDIOS_STORE);
-    const prefix = `${projectId}::`;
-    const keysRequest = store.getAllKeys();
+    const keysRequest = store.getAllKeys(projectAudioRange(projectId));
     keysRequest.onsuccess = () => {
       keysRequest.result.forEach((key) => {
-        if (typeof key === "string" && key.startsWith(prefix)) {
-          store.delete(key);
-        }
+        store.delete(key);
       });
       files.forEach((f, i) => store.put(f.blob, projectAudioKey(projectId, i)));
       // Nomes guardados à parte, na mesma transação.
@@ -170,8 +188,9 @@ export async function loadStoredProjectAudios(
       const store = db
         .transaction(AUDIOS_STORE, "readonly")
         .objectStore(AUDIOS_STORE);
-      const keysRequest = store.getAllKeys();
-      const valuesRequest = store.getAll();
+      const range = projectAudioRange(projectId);
+      const keysRequest = store.getAllKeys(range);
+      const valuesRequest = store.getAll(range);
       let keys: IDBValidKey[] | null = null;
       let values: unknown[] | null = null;
       const done = () => {
@@ -229,13 +248,10 @@ export async function deleteStoredProject(projectId: string): Promise<void> {
     const tx = db.transaction([PROJECTS_STORE, AUDIOS_STORE], "readwrite");
     tx.objectStore(PROJECTS_STORE).delete(projectId);
     const audios = tx.objectStore(AUDIOS_STORE);
-    const prefix = `${projectId}::`;
-    const keysRequest = audios.getAllKeys();
+    const keysRequest = audios.getAllKeys(projectAudioRange(projectId));
     keysRequest.onsuccess = () => {
       keysRequest.result.forEach((key) => {
-        if (typeof key === "string" && key.startsWith(prefix)) {
-          audios.delete(key);
-        }
+        audios.delete(key);
       });
     };
     await txDone(tx);

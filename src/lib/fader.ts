@@ -12,12 +12,13 @@ export const MAX_GAIN_DB = 15;
 export const MAX_VOLUME = Math.pow(10, MAX_GAIN_DB / 20);
 
 export function clampVolume(value: number): number {
-  if (!Number.isFinite(value)) return 0;
+  // NaN vira silêncio; +Infinity encosta no teto (+15 dB), não zera.
+  if (Number.isNaN(value)) return 0;
   return Math.max(0, Math.min(MAX_VOLUME, value));
 }
 
 export function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0;
+  if (Number.isNaN(value)) return 0;
   return Math.max(0, Math.min(1, value));
 }
 
@@ -41,7 +42,9 @@ export function volumeToDb(volume: number): number {
 
 /** Posição no fader de uma marca de escala em dB (ex.: -10). */
 export function dbToFaderPosition(db: number): number {
-  if (!Number.isFinite(db)) return 0;
+  if (Number.isNaN(db)) return 0;
+  if (db === Infinity) return 1;
+  if (db === -Infinity) return 0;
   return volumeToFader(Math.pow(10, db / 20));
 }
 
@@ -54,7 +57,7 @@ export function formatDb(volume: number): string {
 
 /** Pan -1..1 -> rótulo de mesa: "C", "L40", "R75". */
 export function formatPan(pan: number): string {
-  if (!Number.isFinite(pan) || Math.abs(pan) < 0.005) return "C";
+  if (Number.isNaN(pan) || Math.abs(pan) < 0.005) return "C";
   const amount = Math.round(Math.abs(Math.max(-1, Math.min(1, pan))) * 100);
   return pan < 0 ? `L${amount}` : `R${amount}`;
 }
@@ -88,9 +91,9 @@ export function panMatrix(
   rightToLeft: number;
   rightToRight: number;
 } {
-  const clamped = Number.isFinite(pan)
-    ? Math.max(-1, Math.min(1, pan))
-    : 0;
+  const clamped = Number.isNaN(pan)
+    ? 0
+    : Math.max(-1, Math.min(1, pan));
   const inputScale = channels <= 1 ? Math.SQRT1_2 : 1;
   if (clamped >= 0) {
     return {
@@ -112,7 +115,7 @@ export function panMatrix(
 
 /** Ímã no centro do pan: perto de 0, encaixa em 0 (duplo toque também centra). */
 export function snapPan(pan: number, threshold = 0.04): number {
-  if (!Number.isFinite(pan)) return 0;
+  if (Number.isNaN(pan)) return 0;
   const clamped = Math.max(-1, Math.min(1, pan));
   return Math.abs(clamped) <= threshold ? 0 : clamped;
 }
@@ -144,7 +147,8 @@ export function parseDbInput(
     .replace(/^\+/, "");
   if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
   const raw = Number(cleaned);
-  if (!Number.isFinite(raw)) return null;
+  if (Number.isNaN(raw)) return null;
+  // Número gigante digitado (Infinity) encosta no limite, com aviso.
   const db = Math.max(MIN_DB, Math.min(MAX_GAIN_DB, raw));
   return {
     db,

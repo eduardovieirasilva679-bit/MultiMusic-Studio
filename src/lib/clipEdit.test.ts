@@ -5,6 +5,7 @@ import {
   isClipEdited,
   mapClipSegments,
   moveClip,
+  MAX_CLIP_TIMELINE_SECONDS,
   normalizeClipEdit,
   stretchClipEnd,
   stretchClipStart,
@@ -91,7 +92,7 @@ describe("edição de bloco da faixa", () => {
         edit
       )
     ).toEqual([
-      { elapsedStart: 30, musicalStart: 30, musicalEnd: 50, infinite: true },
+      { elapsedStart: 30, musicalStart: 30, musicalEnd: 50, loopPeriod: 20 },
     ]);
   });
 });
@@ -152,9 +153,17 @@ describe("esticar a faixa (sem mudar o tom)", () => {
       [{ elapsedStart: 0, musicalStart: 0, musicalEnd: 433 }],
       capped.edit
     );
-    expect(segs.length).toBe(8);
-    expect(segs[1]).toMatchObject({ elapsedStart: 60, musicalStart: 0, musicalEnd: 60 });
-    expect(segs[7].musicalEnd).toBeCloseTo(433 - 420);
+    // Voltas completas agrupadas num trecho com loopUntilElapsed +
+    // a volta parcial final: sem teto de ciclos cortando o áudio.
+    expect(segs.length).toBe(2);
+    expect(segs[0]).toMatchObject({
+      elapsedStart: 0,
+      musicalStart: 0,
+      musicalEnd: 60,
+      loopUntilElapsed: 420,
+    });
+    expect(segs[1].elapsedStart).toBe(420);
+    expect(segs[1].musicalEnd).toBeCloseTo(433 - 420);
     // Começar no meio de uma volta cai na fase certa do padrão.
     const mid = mapClipSegments(
       [{ elapsedStart: 0, musicalStart: 221, musicalEnd: 433 }],
@@ -260,5 +269,104 @@ describe("fade-in e fade-out da faixa", () => {
     expect(normalizeClipEdit({ fadeIn: 99 }, 60).fadeIn).toBe(10);
     expect(normalizeClipEdit({ fadeOut: 99, trimEnd: 4 }, 60).fadeOut).toBe(4);
     expect(normalizeClipEdit({ fadeIn: -2 }, 60).fadeIn).toBe(0);
+  });
+});
+
+describe("teto de offset/repeatUntil", () => {
+  it("valor salvo enorme não cria duração absurda", () => {
+    const edit = normalizeClipEdit(
+      { offset: 1e9, trimStart: 0, trimEnd: 60, repeatUntil: 1e9 },
+      60
+    );
+    expect(edit.offset).toBe(MAX_CLIP_TIMELINE_SECONDS);
+    // repeatUntil no teto não passa do bloco já no teto: desliga.
+    expect(edit.repeatUntil).toBe(0);
+    expect(
+      normalizeClipEdit({ offset: 0, trimEnd: 60, repeatUntil: 1e9 }, 60)
+        .repeatUntil
+    ).toBe(MAX_CLIP_TIMELINE_SECONDS);
+  });
+  it("mover para muito longe para no teto, com repeatUntil junto", () => {
+    const base = { offset: 0, trimStart: 0, trimEnd: 30, stretch: 1, fadeIn: 0, fadeOut: 0, repeatUntil: 433 };
+    const moved = moveClip(base, 1e9);
+    expect(moved.offset).toBe(MAX_CLIP_TIMELINE_SECONDS);
+    expect(moved.repeatUntil).toBe(MAX_CLIP_TIMELINE_SECONDS);
+    expect(moveClip(base, Number.NaN).offset).toBe(0);
+  });
+});
+
+describe("regressões QA rodada 2 — clipEdit", () => {
+  it("cortar a borda esquerda preserva fade e repeatUntil", () => {
+    const edit = {
+      offset: 0, trimStart: 0, trimEnd: 10, stretch: 1,
+      fadeIn: 2, fadeOut: 3, repeatUntil: 100,
+    };
+    const cut = trimClipStart(edit, 2, 10);
+    expect(cut.trimStart).toBe(2);
+    expect(cut.offset).toBe(2);
+    expect(cut.fadeIn).toBe(2);
+    expect(cut.fadeOut).toBe(3);
+    expect(cut.repeatUntil).toBe(100);
+    expect(clipSpan(cut).end).toBe(100);
+  });
+
+  it("dividir bloco repetindo não sobrepõe nem desalinha o padrão", () => {
+    const edit = {
+      offset: 0, trimStart: 0, trimEnd: 10, stretch: 1,
+      fadeIn: 1, fadeOut: 1, repeatUntil: 95,
+    };
+    // Meio de uma volta com voltas depois: não representável sem
+    // desalinhar — null em vez de áudio sobreposto/errado.
+    expect(splitClipAt(edit, 25, 10)).toBeNull();
+    expect(splitClipAt(edit, 5, 10)).toBeNull();
+    // Exatamente numa volta: esquerda repete até a linha, direita
+    // recomeça o padrão inteiro até o mesmo fim.
+    const atBoundary = splitClipAt(edit, 30, 10)!;
+    expect(clipSpan(atBoundary.left).end).toBe(30);
+    expect(atBoundary.left.repeatUntil).toBe(30);
+    expect(clipSpan(atBoundary.right).start).toBe(30);
+    expect(clipSpan(atBoundary.right).end).toBe(95);
+    expect(atBoundary.right.trimStart).toBe(0);
+    expect(atBoundary.right.repeatUntil).toBe(95);
+    // Última volta parcial: direita é só o resto, sem passar do fim.
+    const tail = splitClipAt(edit, 92, 10)!;
+    expect(clipSpan(tail.left).end).toBe(92);
+    expect(clipSpan(tail.right).start).toBe(92);
+    expect(clipSpan(tail.right).end).toBeCloseTo(95);
+    expect(tail.right.trimStart).toBeCloseTo(2);
+    expect(tail.right.trimEnd).toBeCloseTo(5);
+  });
+
+  it("mapClipSegments não multiplica infinite nem corta em 2000 ciclos", () => {
+    const edit = {
+      offset: 0, trimStart: 0, trimEnd: 10, stretch: 1,
+      fadeIn: 0, fadeOut: 0, repeatUntil: 100,
+    };
+    // Trecho infinito cruzando voltas do padrão: pedaços com
+    // loopPeriod, nenhum loop contínuo próprio.
+    const inf = mapClipSegments(
+      [{ elapsedStart: 0, musicalStart: 5, musicalEnd: 25, infinite: true }],
+      edit
+    );
+    expect(inf.length).toBeGreaterThan(1);
+    expect(inf.every((s) => !s.infinite && s.loopPeriod === 20)).toBe(true);
+    // Padrão curto em linha longa: >2000 voltas agrupadas, sem corte.
+    const short = {
+      offset: 0, trimStart: 0, trimEnd: 0.5, stretch: 1,
+      fadeIn: 0, fadeOut: 0, repeatUntil: 3600,
+    };
+    const many = mapClipSegments(
+      [{ elapsedStart: 0, musicalStart: 0, musicalEnd: 3600 }],
+      short
+    );
+    expect(many).toHaveLength(1);
+    expect(many[0].loopUntilElapsed).toBe(3600);
+    // Segmento NaN é ignorado, não envenena a lista.
+    expect(
+      mapClipSegments(
+        [{ elapsedStart: Number.NaN, musicalStart: 0, musicalEnd: 10 }],
+        edit
+      )
+    ).toEqual([]);
   });
 });

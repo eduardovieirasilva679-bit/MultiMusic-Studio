@@ -69,3 +69,32 @@ describe("mapWithConcurrency", () => {
     expect(outcomes[2].value).toBe("ok2");
   });
 });
+
+describe("regressões QA rodada 2 — importTracks", () => {
+  it("concorrência NaN não deixa itens sem processar", async () => {
+    const outcomes = await mapWithConcurrency([1, 2, 3], Number.NaN, async (v) => v * 2);
+    expect(outcomes.map((o) => o.value)).toEqual([2, 4, 6]);
+    const inf = await mapWithConcurrency([1, 2], Infinity, async (v) => v);
+    expect(inf.map((o) => o.value)).toEqual([1, 2]);
+  });
+
+  it("onDone que lança não derruba os demais itens", async () => {
+    const outcomes = await mapWithConcurrency(
+      [1, 2, 3],
+      2,
+      async (v) => v * 10,
+      () => {
+        throw new Error("UI quebrou");
+      }
+    );
+    expect(outcomes.map((o) => o.value)).toEqual([10, 20, 30]);
+  });
+
+  it("concorrência pelo maior arquivo, não pela média", () => {
+    // Dois WAV enormes + vários pequenos: média baixa, mas o teto
+    // de memória vale pelo maior.
+    const mixed = [100 * MB, 100 * MB, ...Array.from({ length: 10 }, () => 1 * MB)];
+    expect(importConcurrency(8, mixed)).toBe(2);
+    expect(importConcurrency(Number.NaN, [4 * MB, 4 * MB, 4 * MB, 4 * MB])).toBe(3);
+  });
+});

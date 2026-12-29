@@ -81,3 +81,14 @@ describe("acordes tocando (estimativa)", () => {
     expect(chordLabel(segments[0].root, segments[0].quality)).toBe("Am");
   });
 });
+
+describe("regressões QA rodada 2 — percussão com número colado", () => {
+  it("click2/drums01 são percussão", () => {
+    for (const name of ["click2", "click2.wav", "drums01", "01-bateria", "click_02", "DRUMS 2", "bateria01.wav"]) {
+      expect(isPercussionTrackName(name)).toBe(true);
+    }
+    for (const name of ["piano", "guitarra", "violao2", "teclado01"]) {
+      expect(isPercussionTrackName(name)).toBe(false);
+    }
+  });
+});

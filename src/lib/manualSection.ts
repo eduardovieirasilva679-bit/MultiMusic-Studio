@@ -53,3 +53,98 @@ export function validateManualSection(
   }
   return null;
 }
+
+/* --- Partes manuais guardadas por conjunto de faixas (mapa) --- */
+
+export interface ManualMarkerLike extends SectionLike {
+  manual?: boolean;
+}
+
+export type ManualSectionsByKey = Record<string, ManualMarkerLike[]>;
+
+const MAX_MANUAL_KEYS = 50;
+const MAX_MANUAL_PER_KEY = 200;
+const MAX_MANUAL_TIME = 4 * 60 * 60;
+
+function sanitizeManualMarkers(raw: unknown): ManualMarkerLike[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ManualMarkerLike[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw.slice(0, MAX_MANUAL_PER_KEY)) {
+    if (!entry || typeof entry !== "object") continue;
+    const m = entry as Record<string, unknown>;
+    const time =
+      typeof m.time === "number" && Number.isFinite(m.time)
+        ? Math.min(MAX_MANUAL_TIME, Math.max(0, m.time))
+        : null;
+    if (time === null) continue;
+    const id =
+      typeof m.id === "string" && m.id ? m.id.slice(0, 80) : `manual-${out.length}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const endRaw =
+      typeof m.end === "number" && Number.isFinite(m.end)
+        ? Math.min(MAX_MANUAL_TIME, m.end)
+        : null;
+    out.push({
+      id,
+      name:
+        typeof m.name === "string" && m.name.trim()
+          ? m.name.slice(0, 80)
+          : "Parte",
+      time,
+      end: endRaw !== null && endRaw > time ? endRaw : null,
+      manual: true,
+    });
+  }
+  return out.sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Lê o mapa { chaveDoConjunto: partes } guardado no aparelho.
+ * Migra o formato antigo de slot único { key, markers } para o mapa,
+ * sem perder as partes da música que estava guardada. Slot único era
+ * o defeito: guardar a música B apagava as partes da música A.
+ */
+export function parseManualSectionsByKey(raw: unknown): ManualSectionsByKey {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const o = raw as Record<string, unknown>;
+  // Formato antigo: { key, markers }
+  if (typeof o.key === "string" && Array.isArray(o.markers)) {
+    const markers = sanitizeManualMarkers(o.markers);
+    return markers.length ? { [o.key]: markers } : {};
+  }
+  const byKey =
+    o.byKey && typeof o.byKey === "object" && !Array.isArray(o.byKey)
+      ? (o.byKey as Record<string, unknown>)
+      : o;
+  const out: ManualSectionsByKey = {};
+  for (const [key, value] of Object.entries(byKey).slice(0, MAX_MANUAL_KEYS)) {
+    if (!key) continue;
+    const markers = sanitizeManualMarkers(value);
+    if (markers.length) out[key] = markers;
+  }
+  return out;
+}
+
+/** Devolve o mapa com as partes desta chave atualizadas (sem tocar nas outras). */
+export function withManualSections(
+  byKey: ManualSectionsByKey,
+  key: string,
+  markers: readonly ManualMarkerLike[]
+): ManualSectionsByKey {
+  const clean = sanitizeManualMarkers(
+    markers.filter((m) => m.manual)
+  );
+  const next: ManualSectionsByKey = { ...byKey };
+  if (clean.length) next[key] = clean;
+  else delete next[key];
+  // Teto de conjuntos guardados: os mais recentes ficam (inserção por último).
+  const keys = Object.keys(next);
+  if (keys.length > MAX_MANUAL_KEYS) {
+    for (const old of keys.slice(0, keys.length - MAX_MANUAL_KEYS)) {
+      if (old !== key) delete next[old];
+    }
+  }
+  return next;
+}

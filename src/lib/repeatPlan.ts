@@ -229,6 +229,9 @@ export function passAtElapsed(
     return { phase: "before", pass: 0, patternIndex: 0 };
   }
   const length = region.end - region.start;
+  if (!(length > 0) || !Number.isFinite(elapsed)) {
+    return { phase: "after", pass: 0, patternIndex: 0 };
+  }
   const firstEnd = region.end - startAt;
   const pass =
     elapsed < firstEnd
@@ -319,11 +322,17 @@ export function buildRepeatProgram(
   blocks: ResolvedRepeatBlock[],
   finish: "continue" | "stop"
 ): RepeatProgram {
+  const safeStartAt = Number.isFinite(startAt) ? Math.max(0, startAt) : 0;
+  const safeLongest = Number.isFinite(longest) ? Math.max(0, longest) : 0;
   const sorted = sortRepeatBlocks(blocks).filter(
-    (b) => b.region.end > b.region.start && b.region.end > startAt
+    (b) =>
+      Number.isFinite(b.region.start) &&
+      Number.isFinite(b.region.end) &&
+      b.region.end > b.region.start &&
+      b.region.end > safeStartAt
   );
   const segments: ProgramSegment[] = [];
-  let cursor = startAt;
+  let cursor = safeStartAt;
   let elapsed = 0;
   const push = (
     musicalStart: number,
@@ -351,7 +360,11 @@ export function buildRepeatProgram(
     if (cursor < start) push(cursor, start, null, null);
     // 1ª passagem (parcial se o play começou dentro da área).
     push(Math.max(cursor, start), end, blockIndex, 1, 0);
-    if (block.totalPasses === Infinity) {
+    // Infinito só vale no ÚLTIMO bloco executado. Infinito no meio
+    // (plano salvo/adulterado) gerava elapsed Infinity e trechos
+    // inalcançáveis depois dele; aqui ele toca uma passagem só e a
+    // programação segue (a validação avisa a pessoa na tela).
+    if (block.totalPasses === Infinity && blockIndex === sorted.length - 1) {
       segments.push({
         musicalStart: start,
         musicalEnd: end,
@@ -375,8 +388,8 @@ export function buildRepeatProgram(
 
   const stoppedAtBlockEnd =
     finish === "stop" && sorted.length > 0 && Number.isFinite(elapsed);
-  if (!stoppedAtBlockEnd && Number.isFinite(elapsed) && cursor < longest) {
-    push(cursor, longest, null, null);
+  if (!stoppedAtBlockEnd && Number.isFinite(elapsed) && cursor < safeLongest) {
+    push(cursor, safeLongest, null, null);
   }
   return {
     segments,
@@ -559,6 +572,23 @@ export const DEFAULT_REPEAT_PLAN: PersistedRepeatPlan = {
   selectedOnly: false,
 };
 
+/** Teto de tempo de um bloco de repetição: 4 horas (como as pistas). */
+export const MAX_REPEAT_TIME_SECONDS = 4 * 60 * 60;
+
+function clampRepeatTime(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.min(MAX_REPEAT_TIME_SECONDS, Math.max(0, value));
+}
+
+function clampRepeatTimeText(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const parsed = Number(value.replace(",", "."));
+  if (!Number.isFinite(parsed)) return fallback;
+  return String(
+    Math.min(MAX_REPEAT_TIME_SECONDS, Math.max(0, parsed))
+  );
+}
+
 function sanitizeBlock(raw: unknown, fallbackId: string): PersistedRepeatBlock {
   const base = defaultRepeatBlock(fallbackId);
   if (!raw || typeof raw !== "object") return base;
@@ -569,23 +599,23 @@ function sanitizeBlock(raw: unknown, fallbackId: string): PersistedRepeatBlock {
       ? "infinite"
       : String(clampPassCount(Number(totalRaw) || 3));
   const finiteTotal = totalPasses === "infinite" ? null : Number(totalPasses);
+  const sectionStart = clampRepeatTime(o.sectionStart);
+  const sectionEndRaw = clampRepeatTime(o.sectionEnd);
+  const sectionEnd =
+    sectionStart !== null && sectionEndRaw !== null && sectionEndRaw > sectionStart
+      ? sectionEndRaw
+      : null;
   return {
     id: typeof o.id === "string" && o.id ? o.id : fallbackId,
     areaMode: o.areaMode === "section" ? "section" : "manual",
     sectionName:
       typeof o.sectionName === "string" && o.sectionName.trim()
-        ? o.sectionName
+        ? o.sectionName.slice(0, 80)
         : null,
-    sectionStart:
-      typeof o.sectionStart === "number" && Number.isFinite(o.sectionStart)
-        ? o.sectionStart
-        : null,
-    sectionEnd:
-      typeof o.sectionEnd === "number" && Number.isFinite(o.sectionEnd)
-        ? o.sectionEnd
-        : null,
-    manualStart: typeof o.manualStart === "string" ? o.manualStart : "0",
-    manualEnd: typeof o.manualEnd === "string" ? o.manualEnd : "10",
+    sectionStart,
+    sectionEnd,
+    manualStart: clampRepeatTimeText(o.manualStart, "0"),
+    manualEnd: clampRepeatTimeText(o.manualEnd, "10"),
     totalPasses,
     patternLength: clampPassCount(
       typeof o.patternLength === "number"
@@ -605,9 +635,16 @@ export function sanitizePersistedRepeatPlan(
   const o = raw as Record<string, unknown>;
   let blocks: PersistedRepeatBlock[];
   if (Array.isArray(o.blocks) && o.blocks.length > 0) {
+    const seenIds = new Set<string>();
     blocks = o.blocks
       .slice(0, MAX_REPEAT_BLOCKS)
-      .map((b, i) => sanitizeBlock(b, `bloco-${i + 1}`));
+      .map((b, i) => {
+        const block = sanitizeBlock(b, `bloco-${i + 1}`);
+        // Ids repetidos quebravam a ligação com as seções e a tela.
+        if (seenIds.has(block.id)) block.id = `bloco-${i + 1}-${seenIds.size}`;
+        seenIds.add(block.id);
+        return block;
+      });
   } else {
     // Plano antigo (um bloco só, campos na raiz): migra sem perder nada.
     blocks = [sanitizeBlock(o, "bloco-1")];

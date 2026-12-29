@@ -960,3 +960,5 @@ Selo: “Versão 2026.12.29 · tutorial guiado e capa pelo nome” (local, sem p
   quando não acha/sem internet. Prova com “Na terra como no céu”
   (capa real da Gabi Sampaio) em `qa-shots/tutorial-capa.mjs` TUDO OK
   (resposta real da API; navegador de teste sem saída direta).
+
+> 29/12/2026: varredura completa de QA (ver `QA-RELATORIO.md`) — correções de salvamento/ao vivo/undo/gravação, busca de capa pelo nome e menu principal sem o card do projeto de exemplo (acessível pelo tutorial). Selo nas Configurações: "Versão 2026.12.29 · varredura de erros, capa pelo nome e menu sem exemplo".

@@ -83,3 +83,19 @@ describe("exportação: formatos que o aparelho consegue gerar", () => {
     ]);
   });
 });
+
+describe("regressões QA rodada 2 — exportação WAV", () => {
+  it("sampleRate NaN cai para 44100 no cabeçalho", () => {
+    const wav = encodeWav([new Float32Array([0.5, Number.NaN, Infinity])], Number.NaN);
+    const view = new DataView(wav);
+    expect(view.getUint32(24, true)).toBe(44100);
+    expect(view.getInt16(44 + 2, true)).toBe(0); // NaN vira silêncio
+    expect(view.getInt16(44 + 4, true)).toBe(0x7fff); // Infinity encosta
+    expect(estimatedExportBytes(exportFormatById("wav"), Number.NaN, Number.NaN)).toBe(44);
+  });
+
+  it("acima de 4 GB recusa com motivo, sem alocar", () => {
+    const fake = { length: 0x80000000 } as unknown as Float32Array;
+    expect(() => encodeWav([fake, fake], 44100)).toThrow(/4 GB/);
+  });
+});

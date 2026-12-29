@@ -362,15 +362,17 @@ export function detectKeyFromTracks(
 }
 
 /**
- * Faixas de clique/percussão guia não têm tom: fora da análise para
- * não diluir o cromagrama das faixas musicais.
+ * Faixas de clique/percussão/guia não têm tom: fora da análise para
+ * não diluir o cromagrama das faixas musicais. Número colado no nome
+ * ("click2", "drums01", "01-bateria", "click_02") continua sendo
+ * percussão — o \b antigo não casava dígito colado na palavra.
  */
 export function isNonTonalTrackName(name: string): boolean {
   const normalized = name
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
-  return /\b(click|clique|metronomo|metronome|voz guia|guia)\b/.test(
+  return /(?:^|[^a-z0-9]|\d)(click|clique|metronomo|metronome|voz guia|guia|drums?|drumkit|bateria|percussao|percussion|shaker|tamborim|pandeiro|congas?|bongos?|hi-?hat|caixas?|bumbo|kick|snare)(?:[\s_-]*\d+)?(?=$|[^a-z0-9])/.test(
     normalized
   );
 }

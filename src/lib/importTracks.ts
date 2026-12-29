@@ -18,16 +18,27 @@ export function importConcurrency(
   fastWav = false
 ): number {
   if (fileSizes.length <= 1) return 1;
-  const cores = hardwareConcurrency ?? 4;
+  const cores =
+    hardwareConcurrency !== undefined &&
+    Number.isFinite(hardwareConcurrency) &&
+    hardwareConcurrency > 0
+      ? hardwareConcurrency
+      : 4;
   // Medido de novo em 2026-12-25 (12/18 faixas de 3 min): 3–4 em
   // paralelo é o ponto ótimo do total; acima disso o decode disputa
   // CPU e a primeira faixa demora mais, sem ganho no total.
   let limit = cores >= 8 ? 4 : cores >= 4 ? 3 : cores >= 2 ? 2 : 1;
-  const avgSize =
-    fileSizes.reduce((sum, size) => sum + size, 0) / fileSizes.length;
+  // Pelo MAIOR arquivo, não pela média: dois WAV enormes misturados
+  // com vários pequenos derrubavam a média e os dois grandes iam em
+  // voo juntos com outros, estourando a memória do celular.
+  const maxSize = fileSizes.reduce(
+    (max, size) =>
+      Number.isFinite(size) && size > max ? size : max,
+    0
+  );
   // Arquivos brutos muito grandes (WAV longo): menos em voo por vez.
-  if (avgSize > 40 * 1024 * 1024) limit = Math.min(limit, fastWav ? 3 : 2);
-  else if (avgSize > 20 * 1024 * 1024 && !fastWav) limit = Math.min(limit, 3);
+  if (maxSize > 40 * 1024 * 1024) limit = Math.min(limit, fastWav ? 3 : 2);
+  else if (maxSize > 20 * 1024 * 1024 && !fastWav) limit = Math.min(limit, 3);
   return Math.max(1, Math.min(limit, fileSizes.length));
 }
 
@@ -61,10 +72,24 @@ export async function mapWithConcurrency<T, R>(
       } catch (error) {
         outcomes[index] = { index, error };
       }
-      onDone?.(outcomes[index]);
+      try {
+        onDone?.(outcomes[index]);
+      } catch {
+        // Aviso de término que lança (ex.: UI) não pode derrubar a
+        // importação nem deixar os demais itens sem processar.
+      }
     }
   };
-  const lanes = Math.max(1, Math.min(concurrency, items.length || 1));
+  // Concorrência inválida (NaN/0/negativa) vira 1; Infinity vira
+  // "todos" limitado ao total. NaN antes gerava zero pistas e os
+  // itens nunca eram processados.
+  const requested = Number.isNaN(concurrency)
+    ? 1
+    : Math.floor(concurrency);
+  const lanes = Math.max(
+    1,
+    Math.min(requested, items.length || 1)
+  );
   await Promise.all(Array.from({ length: lanes }, run));
   return outcomes;
 }

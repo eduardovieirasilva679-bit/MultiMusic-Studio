@@ -70,3 +70,42 @@ export function sanitizeManualSongKey(raw: unknown): ManualSongKey | null {
   if (value.mode !== "maior" && value.mode !== "menor") return null;
   return { root: Math.round(value.root), mode: value.mode };
 }
+
+/* --- Tom manual vinculado ao projeto/música (não global) --- */
+
+export type ManualSongKeyByOwner = Record<string, ManualSongKey>;
+
+/**
+ * Lê o mapa { dono: tomManual }. O formato antigo era um tom único
+ * global ({root, mode}) que vazava para a próxima música/projeto:
+ * sem dono conhecido, ele é descartado em vez de aplicado na música
+ * errada (a detecção automática volta a valer).
+ */
+export function parseManualSongKeyByOwner(
+  raw: unknown
+): ManualSongKeyByOwner {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const o = raw as Record<string, unknown>;
+  const byOwner =
+    o.byOwner && typeof o.byOwner === "object" && !Array.isArray(o.byOwner)
+      ? (o.byOwner as Record<string, unknown>)
+      : null;
+  if (!byOwner) return {};
+  const out: ManualSongKeyByOwner = {};
+  for (const [owner, value] of Object.entries(byOwner).slice(0, 100)) {
+    const key = sanitizeManualSongKey(value);
+    if (owner && key) out[owner] = key;
+  }
+  return out;
+}
+
+export function withManualSongKey(
+  byOwner: ManualSongKeyByOwner,
+  owner: string,
+  key: ManualSongKey | null
+): ManualSongKeyByOwner {
+  const next = { ...byOwner };
+  if (key) next[owner] = key;
+  else delete next[owner];
+  return next;
+}

@@ -125,3 +125,19 @@ describe("digitar o dB no mostrador", () => {
     expect(parseDbInput("--5")).toBeNull();
   });
 });
+
+describe("regressões QA rodada 2 — fader Infinity", () => {
+  it("+Infinity encosta no teto, não zera", () => {
+    expect(faderToVolume(Infinity)).toBe(MAX_VOLUME);
+    expect(volumeToFader(Infinity)).toBe(1);
+    expect(volumeToDb(Infinity)).toBeCloseTo(15, 6);
+    expect(dbToFaderPosition(Infinity)).toBe(1);
+    expect(dbToFaderPosition(-Infinity)).toBe(0);
+    expect(formatPan(Infinity)).toBe("R100");
+    expect(formatPan(-Infinity)).toBe("L100");
+    expect(snapPan(Infinity)).toBe(1);
+    expect(panMatrix(Infinity, 2)).toEqual(panMatrix(1, 2));
+    expect(parseDbInput("999999999999999999999")?.db).toBe(15);
+    expect(parseDbInput("999999999999999999999")?.clamped).toBe(true);
+  });
+});

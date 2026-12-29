@@ -32,6 +32,10 @@ export interface RealtimeSegment {
   musicalEnd: number;
   /** Repete o trecho para sempre (bloco infinito do plano). */
   infinite?: boolean;
+  /** Repete o trecho em ciclo até este instante decorrido (segundos). */
+  loopUntilElapsed?: number;
+  /** Volta a tocar a cada loopPeriod segundos decorridos, para sempre. */
+  loopPeriod?: number;
 }
 
 // Parâmetros do motor (literais dentro da classe, para ela poder ser
@@ -68,11 +72,10 @@ export function floatToInt16(data: Float32Array): Int16Array {
 
 export class RealtimeStretchEngine {
   // Amostras guardadas em Int16 (metade da memória do Float32);
-  // convertidas na leitura. O mono idem, e a energia prefixada em
-  // Float32 (antes Float64): a cópia do motor cai pela metade.
+  // convertidas na leitura. O mono idem: a cópia do motor cai pela
+  // metade.
   private channels: Int16Array[];
   private mono: Int16Array;
-  private monoEnergy: Float32Array;
   private sampleRate: number;
   /** Amostras da faixa por amostra de saída (taxa da faixa / taxa do
    *  contexto). 1 quando as taxas são iguais; permite importar WAV na
@@ -126,18 +129,16 @@ export class RealtimeStretchEngine {
       outputSampleRate && outputSampleRate > 0
         ? outputSampleRate
         : this.sampleRate;
-    this.rateRatio = this.sampleRate / outRate;
+    this.rateRatio =
+      Number.isFinite(this.sampleRate / outRate) && this.sampleRate / outRate > 0
+        ? this.sampleRate / outRate
+        : 1;
     const length = this.channels[0].length;
     this.mono = new Int16Array(length);
     for (let i = 0; i < length; i++) {
       let sum = 0;
       for (const ch of this.channels) sum += ch[i] || 0;
       this.mono[i] = Math.round(sum / this.channels.length);
-    }
-    this.monoEnergy = new Float32Array(length + 1);
-    for (let i = 0; i < length; i++) {
-      const v = this.mono[i] / 32768;
-      this.monoEnergy[i + 1] = this.monoEnergy[i] + v * v;
     }
     this.window = new Float32Array(2048);
     for (let i = 0; i < 2048; i++) {
@@ -170,9 +171,36 @@ export class RealtimeStretchEngine {
 
   /** Começa (ou recomeça) a tocar a lista de trechos do zero decorrido. */
   start(segments: RealtimeSegment[], rate: number, semitones: number): void {
+    // Segmentos inválidos (NaN/Infinity, fim <= início) fora: um NaN
+    // salvo/adulterado não pode travar o relógio nem virar silêncio
+    // eterno. Inícios negativos são aparados para zero.
     this.segments = segments
+      .filter(
+        (s) =>
+          s &&
+          Number.isFinite(s.elapsedStart) &&
+          Number.isFinite(s.musicalStart) &&
+          Number.isFinite(s.musicalEnd) &&
+          s.musicalEnd > s.musicalStart
+      )
+      .map((s) => ({
+        ...s,
+        elapsedStart: Math.max(0, s.elapsedStart),
+        musicalStart: Math.max(0, s.musicalStart),
+        loopUntilElapsed:
+          s.loopUntilElapsed !== undefined &&
+          Number.isFinite(s.loopUntilElapsed) &&
+          s.loopUntilElapsed > s.elapsedStart
+            ? s.loopUntilElapsed
+            : undefined,
+        loopPeriod:
+          s.loopPeriod !== undefined &&
+          Number.isFinite(s.loopPeriod) &&
+          s.loopPeriod > s.musicalEnd - s.musicalStart
+            ? s.loopPeriod
+            : undefined,
+      }))
       .filter((s) => s.musicalEnd > s.musicalStart)
-      .slice()
       .sort((a, b) => a.elapsedStart - b.elapsedStart);
     this.rate = clampRateValue(rate);
     this.semitones = clampSemitonesValue(semitones);
@@ -212,17 +240,34 @@ export class RealtimeStretchEngine {
     this.windowSum.fill(0);
   }
 
-  /** Trecho vigente no relógio decorrido atual, ou null (silêncio). */
+  /**
+   * Trecho vigente no relógio decorrido atual, ou null (silêncio).
+   * Trechos sobrepostos: vale o que começou por último (a instrução
+   * mais recente), sem um trecho futuro/inativo apagar o vigente.
+   */
   private segmentAt(elapsedSamples: number): RealtimeSegment | null {
     let current: RealtimeSegment | null = null;
+    let currentStart = -Infinity;
     for (const seg of this.segments) {
       const start = seg.elapsedStart * this.sampleRate;
-      if (elapsedSamples < start) break;
       const length = (seg.musicalEnd - seg.musicalStart) * this.sampleRate;
-      if (seg.infinite || elapsedSamples < start + length) {
+      let active = false;
+      if (elapsedSamples >= start) {
+        if (seg.infinite) {
+          active = true;
+        } else if (seg.loopPeriod) {
+          const phase =
+            (elapsedSamples - start) % (seg.loopPeriod * this.sampleRate);
+          active = phase < length;
+        } else if (seg.loopUntilElapsed !== undefined) {
+          active = elapsedSamples < seg.loopUntilElapsed * this.sampleRate;
+        } else {
+          active = elapsedSamples < start + length;
+        }
+      }
+      if (active && start >= currentStart) {
         current = seg;
-      } else {
-        current = null;
+        currentStart = start;
       }
     }
     return current;
@@ -231,12 +276,13 @@ export class RealtimeStretchEngine {
   private lastSegmentEnd(): number {
     let end = 0;
     for (const seg of this.segments) {
-      if (seg.infinite) return Infinity;
-      end = Math.max(
-        end,
-        (seg.elapsedStart + (seg.musicalEnd - seg.musicalStart)) *
-          this.sampleRate
-      );
+      if (seg.infinite || seg.loopPeriod) return Infinity;
+      const segEnd =
+        seg.loopUntilElapsed !== undefined
+          ? seg.loopUntilElapsed * this.sampleRate
+          : (seg.elapsedStart + (seg.musicalEnd - seg.musicalStart)) *
+            this.sampleRate;
+      end = Math.max(end, segEnd);
     }
     return end;
   }
@@ -261,19 +307,33 @@ export class RealtimeStretchEngine {
     const frac = p - base;
     const last = data.length - 1;
     if (last < 0) return 0;
-    if (frac === 0)
-      return (data[base < 0 ? 0 : base > last ? last : base] || 0) / 32768;
+    if (frac === 0) {
+      // Fora do arquivo é silêncio, não a amostra da borda repetida
+      // (clamp gerava DC/zumbido quando o trecho passava do arquivo).
+      return base < 0 || base > last ? 0 : (data[base] || 0) / 32768;
+    }
     // Sinc janelado (Blackman, 32 coeficientes): a antiga interpolação
     // cúbica apagava os agudos ao reamostrar (16 kHz perdia ~37% de
     // 44,1k para 48k; faixa reduzida a 24k perdia quase tudo e gerava
     // alias — medido em 2026-12-27, "áudio com baixa qualidade").
+    // Os coeficientes que caem fora do trecho valem zero (ou voltam
+    // pelo loop, no trecho infinito): ler fora do segmento vazava o
+    // áudio cortado pelo trim e o clamp na borda do arquivo gerava DC.
     const phase = Math.min(1023, Math.round(frac * 1024)) * 32;
     let acc = 0;
     for (let i = -15; i <= 16; i++) {
-      const idx = base + i;
-      acc +=
-        (data[idx < 0 ? 0 : idx > last ? last : idx] || 0) *
-        this.sincTable[phase + i + 15];
+      let idx = base + i;
+      if (infinite) {
+        const length = segEnd - segStart;
+        idx =
+          segStart +
+          ((((idx - segStart) % length) + length) % length);
+        idx = Math.floor(idx);
+      } else if (idx < segStart || idx >= segEnd) {
+        continue;
+      }
+      if (idx < 0 || idx > last) continue;
+      acc += (data[idx] || 0) * this.sincTable[phase + i + 15];
     }
     return acc / 32768;
   }
@@ -283,6 +343,11 @@ export class RealtimeStretchEngine {
     const sr = this.sampleRate;
     const seg = this.segmentAt(this.elapsedSamples);
     if (!seg) {
+      // Silêncio/gap: limpa a sobreposição. Sem isso, a cauda do grão
+      // anterior vazava para depois do gap (e a busca WSOLA alinhava
+      // o trecho novo contra áudio velho).
+      this.clearOla();
+      this.firstFrame = true;
       for (const q of this.queue) q.fill(0);
       this.queuePos = 0;
       this.queueLength = 512;
@@ -298,9 +363,11 @@ export class RealtimeStretchEngine {
     // amostras exatas (sem interpolação), como no caminho offline.
     const nominal = Math.round(
       segStart +
-        (seg.infinite
+        (seg.infinite || seg.loopUntilElapsed !== undefined
           ? ((intoSegment % segLength) + segLength) % segLength
-          : intoSegment)
+          : seg.loopPeriod
+            ? intoSegment % (seg.loopPeriod * sr)
+            : intoSegment)
     );
     const pitchFactor = Math.pow(2, this.semitones / 12) * this.rateRatio;
     const bypass = this.rate === 1 && this.semitones === 0;
@@ -316,7 +383,7 @@ export class RealtimeStretchEngine {
             nominal + i * this.rateRatio,
             segStart,
             segEnd,
-            !!seg.infinite
+            !!seg.infinite || seg.loopUntilElapsed !== undefined
           );
         }
       }
@@ -346,6 +413,15 @@ export class RealtimeStretchEngine {
         const stages = this.searchStages;
         let center = 0;
         for (const [range, step, sampleStep] of stages) {
+          // Energia da referência NA MESMA densidade de amostragem do
+          // candidato: comparar scores de densidades diferentes (passo
+          // 2 nas etapas grossas, 1 na fina) com a energia cheia fazia
+          // a etapa fina sempre "ganhar", mesmo alinhando pior.
+          let sampledRefEnergy = 0;
+          for (let i = 0; i < 384; i += sampleStep) {
+            sampledRefEnergy += ref[i] * ref[i];
+          }
+          if (sampledRefEnergy <= 1e-12) continue;
           for (
             let candidate = center - range;
             candidate <= center + range;
@@ -355,12 +431,13 @@ export class RealtimeStretchEngine {
               continue;
             const start = nominal + candidate;
             let dot = 0;
+            let candidateEnergy = 0;
             // Caminho rápido da correlação: interpolação linear basta
             // para alinhar a fase e custa uma fração da cúbica — é o
             // laço mais quente do motor em tempo real.
             for (let i = 0; i < 384; i += sampleStep) {
               let pos = start + i * pitchFactor;
-              if (seg.infinite) {
+              if (seg.infinite || seg.loopUntilElapsed !== undefined) {
                 const length = segEnd - segStart;
                 pos =
                   segStart + (((pos - segStart) % length) + length) % length;
@@ -369,24 +446,25 @@ export class RealtimeStretchEngine {
               }
               const base = Math.floor(pos);
               const frac = pos - base;
-              const a = (this.mono[base] || 0) / 32768;
-              const b = (this.mono[base + 1] || 0) / 32768;
-              dot += (a + (b - a) * frac) * ref[i];
+              const a =
+                base >= 0 && base < this.mono.length
+                  ? (this.mono[base] || 0) / 32768
+                  : 0;
+              const nextIdx = base + 1;
+              const b =
+                nextIdx >= segStart &&
+                nextIdx < segEnd &&
+                nextIdx >= 0 &&
+                nextIdx < this.mono.length
+                  ? (this.mono[nextIdx] || 0) / 32768
+                  : a;
+              const v = a + (b - a) * frac;
+              dot += v * ref[i];
+              candidateEnergy += v * v;
             }
-            // Energia do candidato pela soma prefixada do trecho
-            // percorrido (aproximação suficiente para normalizar).
-            const spanStart = Math.max(0, Math.floor(start));
-            const spanEnd = Math.min(
-              this.mono.length,
-              Math.ceil(start + 384 * pitchFactor)
-            );
-            const energyIn =
-              spanEnd > spanStart
-                ? (this.monoEnergy[spanEnd] - this.monoEnergy[spanStart]) /
-                  Math.max(1, pitchFactor)
-                : 0;
-            if (energyIn <= 1e-12) continue;
-            const score = dot / Math.sqrt(energyIn * energyRef);
+            if (candidateEnergy <= 1e-12) continue;
+            const score =
+              dot / Math.sqrt(candidateEnergy * sampledRefEnergy);
             if (score > bestScore) {
               bestScore = score;
               bestOffset = candidate;
@@ -400,7 +478,11 @@ export class RealtimeStretchEngine {
 
     const grainStart = nominal + offset;
     const addGrain = (data: Int16Array, ola: Float32Array) => {
-      if (pitchFactor === 1 && !seg.infinite) {
+      if (
+        pitchFactor === 1 &&
+        !seg.infinite &&
+        seg.loopUntilElapsed === undefined
+      ) {
         // Sem mudança de tom: cópia direta das amostras do grão.
         const from = Math.max(0, Math.ceil(segStart - grainStart));
         const to = Math.min(2048, Math.floor(segEnd - grainStart));
@@ -416,7 +498,7 @@ export class RealtimeStretchEngine {
             grainStart + i * pitchFactor,
             segStart,
             segEnd,
-            !!seg.infinite
+            !!seg.infinite || seg.loopUntilElapsed !== undefined
           ) * this.window[i];
       }
     };

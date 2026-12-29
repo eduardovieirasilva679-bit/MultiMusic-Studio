@@ -1,7 +1,9 @@
 import {
   keyLabelEn,
   keyLabelPtEn,
+  parseManualSongKeyByOwner,
   sanitizeManualSongKey,
+  withManualSongKey,
   semitonesToTarget,
   targetRoot,
 } from "./keyShift";
@@ -33,5 +35,22 @@ describe("tom pelos nomes", () => {
     });
     expect(sanitizeManualSongKey({ root: 99, mode: "maior" })).toBeNull();
     expect(sanitizeManualSongKey(null)).toBeNull();
+  });
+});
+
+describe("tom manual vinculado ao dono", () => {
+  it("tom global antigo sem dono é descartado, não vaza para outra música", () => {
+    expect(parseManualSongKeyByOwner({ root: 7, mode: "maior" })).toEqual({});
+  });
+  it("cada projeto/música guarda o seu", () => {
+    let map = withManualSongKey({}, "projeto:a", { root: 7, mode: "maior" });
+    map = withManualSongKey(map, "musica:b", { root: 9, mode: "menor" });
+    expect(map["projeto:a"]).toEqual({ root: 7, mode: "maior" });
+    expect(map["musica:b"]).toEqual({ root: 9, mode: "menor" });
+    map = withManualSongKey(map, "projeto:a", null);
+    expect(map["projeto:a"]).toBeUndefined();
+    expect(
+      parseManualSongKeyByOwner({ byOwner: { x: { root: 99, mode: "maior" }, y: { root: 0, mode: "menor" } } })
+    ).toEqual({ y: { root: 0, mode: "menor" } });
   });
 });

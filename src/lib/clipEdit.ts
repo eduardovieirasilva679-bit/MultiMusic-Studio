@@ -33,6 +33,18 @@ export type ClipEdit = {
 };
 
 export const MIN_CLIP_SECONDS = 0.5;
+/**
+ * Teto da linha da música (offset/repeatUntil): 4 horas. Sem teto, um
+ * valor salvo/adulterado enorme (ex.: 1e9) criava duração absurda,
+ * rolagem infinita e milhares de voltas do padrão. Música de verdade
+ * (mesmo show longo) fica muito abaixo disso.
+ */
+export const MAX_CLIP_TIMELINE_SECONDS = 4 * 60 * 60;
+
+export function clampTimelineSeconds(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(MAX_CLIP_TIMELINE_SECONDS, value);
+}
 /** Limites honestos do esticamento: 25% a 400% da duração original. */
 export const MIN_STRETCH = 0.25;
 export const MAX_STRETCH = 4;
@@ -78,10 +90,10 @@ export function normalizeClipEdit(
     trimEnd = Math.min(d, trimStart + MIN_CLIP_SECONDS);
     trimStart = Math.max(0, trimEnd - MIN_CLIP_SECONDS);
   }
-  const offset = Math.max(0, num(edit?.offset, 0));
+  const offset = clampTimelineSeconds(num(edit?.offset, 0));
   const stretch = clampStretch(num(edit?.stretch, 1));
   const baseLength = (trimEnd - trimStart) * stretch;
-  const rawRepeat = num(edit?.repeatUntil, 0);
+  const rawRepeat = clampTimelineSeconds(num(edit?.repeatUntil, 0));
   const repeatUntil =
     rawRepeat > offset + baseLength + 0.001 ? rawRepeat : 0;
   const spanLength = repeatUntil > 0 ? repeatUntil - offset : baseLength;
@@ -108,12 +120,16 @@ export function clipSpan(edit: ClipEdit): ClipSpan {
 
 /** Movimentar: desloca o bloco inteiro, sem deixar começar antes do zero. */
 export function moveClip(edit: ClipEdit, deltaSeconds: number): ClipEdit {
-  const offset = Math.max(0, edit.offset + deltaSeconds);
+  const offset = clampTimelineSeconds(
+    Math.max(0, edit.offset + (Number.isFinite(deltaSeconds) ? deltaSeconds : 0))
+  );
   const applied = offset - edit.offset;
   return {
     ...edit,
     offset,
-    repeatUntil: edit.repeatUntil ? edit.repeatUntil + applied : 0,
+    repeatUntil: edit.repeatUntil
+      ? clampTimelineSeconds(edit.repeatUntil + applied)
+      : 0,
   };
 }
 
@@ -133,14 +149,19 @@ export function trimClipStart(
   // Delta nas pistas -> delta dentro do arquivo.
   const maxFileDelta = trimLength - MIN_CLIP_SECONDS;
   const minFileDelta = -edit.trimStart; // não expande além do início
+  const safeDelta = Number.isFinite(deltaSeconds) ? deltaSeconds : 0;
   const fileDelta = Math.min(
-    Math.max(deltaSeconds / stretch, minFileDelta),
+    Math.max(safeDelta / stretch, minFileDelta),
     maxFileDelta
   );
   // Também não começa antes do zero das pistas.
   const boundedFile = Math.max(fileDelta, -edit.offset / stretch);
+  // Preserva fade-in/out e repeatUntil: cortar a borda esquerda não
+  // pode apagar o fade nem o "repetir até o final" (a borda direita,
+  // incluindo o fim da repetição, fica fixa).
   return normalizeClipEdit(
     {
+      ...edit,
       offset: edit.offset + boundedFile * stretch,
       trimStart: edit.trimStart + boundedFile,
       trimEnd: edit.trimEnd,
@@ -159,8 +180,9 @@ export function trimClipEnd(
   const stretch = clampStretch(edit.stretch);
   const maxFileDelta = duration - edit.trimEnd;
   const minFileDelta = -(edit.trimEnd - edit.trimStart - MIN_CLIP_SECONDS);
+  const safeDelta = Number.isFinite(deltaSeconds) ? deltaSeconds : 0;
   const fileDelta = Math.min(
-    Math.max(deltaSeconds / stretch, minFileDelta),
+    Math.max(safeDelta / stretch, minFileDelta),
     maxFileDelta
   );
   return normalizeClipEdit(
@@ -260,6 +282,19 @@ export type TimelineSegment = {
   musicalStart: number;
   musicalEnd: number;
   infinite?: boolean;
+  /**
+   * Trecho do arquivo que se repete em ciclo até este instante
+   * decorrido (voltas completas do padrão "até o final" agrupadas
+   * num trecho só, em vez de milhares de trechos de um ciclo).
+   */
+  loopUntilElapsed?: number;
+  /**
+   * Trecho que volta a tocar a cada `loopPeriod` segundos decorridos,
+   * para sempre (parte de um trecho infinito que cruza a volta do
+   * padrão: cada pedaço repete no seu lugar do período, sem virar
+   * vários loops contínuos sobrepostos).
+   */
+  loopPeriod?: number;
 };
 
 /**
@@ -279,25 +314,78 @@ export function mapClipSegments(
   const stretch = clampStretch(edit.stretch);
   const pattern = clipBaseLength(edit);
   const out: TimelineSegment[] = [];
+  if (!(pattern > 0) || !Number.isFinite(span.start) || !Number.isFinite(span.end)) {
+    return out;
+  }
   for (const seg of segments) {
+    if (
+      !Number.isFinite(seg.elapsedStart) ||
+      !Number.isFinite(seg.musicalStart) ||
+      !Number.isFinite(seg.musicalEnd) ||
+      seg.musicalEnd <= seg.musicalStart
+    ) {
+      continue;
+    }
     const start = Math.max(seg.musicalStart, span.start);
     const end = Math.min(seg.musicalEnd, span.end);
-    if (end <= start || pattern <= 0) continue;
+    if (end <= start) continue;
+    // Período do trecho infinito: a área repetida inteira. Cada pedaço
+    // mapeado volta no seu lugar desse período (loopPeriod), em vez de
+    // cada volta do padrão virar um loop contínuo próprio (sobreposto).
+    const loopPeriod = seg.infinite
+      ? seg.musicalEnd - seg.musicalStart
+      : undefined;
     // Com repetição até o final, o padrão se repete: cada volta vira
     // um trecho dentro do arquivo, mantendo o espaçamento original.
+    // Sem teto de ciclos (o teto antigo de 2000 cortava o áudio de
+    // padrão curto em música longa): voltas completas consecutivas
+    // são agrupadas num trecho só com loopUntilElapsed.
     const firstCycle = Math.max(0, Math.floor((start - edit.offset) / pattern));
-    for (let cycle = firstCycle; cycle < firstCycle + 2000; cycle++) {
+    let cycle = firstCycle;
+    while (true) {
       const cycleStart = edit.offset + cycle * pattern;
       if (cycleStart >= end) break;
       const subStart = Math.max(start, cycleStart);
       const subEnd = Math.min(end, cycleStart + pattern);
-      if (subEnd <= subStart) continue;
+      if (subEnd <= subStart) {
+        cycle += 1;
+        continue;
+      }
+      const isFullCycle =
+        Math.abs(subStart - cycleStart) < 1e-9 &&
+        Math.abs(subEnd - (cycleStart + pattern)) < 1e-9;
+      if (isFullCycle && !loopPeriod) {
+        // Agrupa todas as voltas completas seguintes num trecho só.
+        let lastFull = cycle;
+        while (edit.offset + (lastFull + 2) * pattern <= end + 1e-9) {
+          lastFull += 1;
+        }
+        const runEnd = edit.offset + (lastFull + 1) * pattern;
+        const elapsedStart = seg.elapsedStart + (cycleStart - seg.musicalStart);
+        if (lastFull > cycle) {
+          out.push({
+            elapsedStart,
+            musicalStart: edit.trimStart,
+            musicalEnd: edit.trimEnd,
+            loopUntilElapsed: seg.elapsedStart + (runEnd - seg.musicalStart),
+          });
+        } else {
+          out.push({
+            elapsedStart,
+            musicalStart: edit.trimStart,
+            musicalEnd: edit.trimEnd,
+          });
+        }
+        cycle = lastFull + 1;
+        continue;
+      }
       out.push({
         elapsedStart: seg.elapsedStart + (subStart - seg.musicalStart),
         musicalStart: edit.trimStart + (subStart - cycleStart) / stretch,
         musicalEnd: edit.trimStart + (subEnd - cycleStart) / stretch,
-        infinite: seg.infinite,
+        ...(loopPeriod ? { loopPeriod } : {}),
       });
+      cycle += 1;
     }
   }
   return out;
@@ -348,26 +436,95 @@ export function splitClipAt(
 ): { left: ClipEdit; right: ClipEdit } | null {
   const span = clipSpan(edit);
   const stretch = clampStretch(edit.stretch);
+  if (!Number.isFinite(timelinePos)) return null;
   const filePos = edit.trimStart + (timelinePos - edit.offset) / stretch;
   if (timelinePos <= span.start || timelinePos >= span.end) {
     return null;
   }
-  if ((edit.repeatUntil ?? 0) > span.start + clipBaseLength(edit)) {
-    // Bloco repetindo até o final: a esquerda continua repetindo até
-    // a linha; a direita recomeça o padrão na linha e repete até o
-    // mesmo fim.
-    const phase = (timelinePos - edit.offset) % clipBaseLength(edit);
+  const pattern = clipBaseLength(edit);
+  if ((edit.repeatUntil ?? 0) > span.start + pattern && pattern > 0) {
+    // Bloco repetindo até o final. Um ClipEdit por lado só representa
+    // a divisão sem sobrepor nem desalinhar o padrão em três casos:
+    // (a) linha exatamente numa volta do padrão — esquerda repete até
+    //     a linha, direita recomeça o padrão inteiro e repete até o
+    //     mesmo fim;
+    // (b) depois da linha não há nova volta (resta só o fim do padrão
+    //     atual) — direita é esse pedaço único, sem repetir;
+    // (c) linha na primeira volta e sem nova volta depois dela —
+    //     os dois lados são pedaços únicos.
+    // Fora disso, a direita precisaria tocar o resto do padrão e
+    // depois o padrão inteiro repetindo, o que um bloco só não
+    // expressa: devolve null em vez de sobrepor/desalinhar o áudio.
+    const phase = (timelinePos - edit.offset) % pattern;
     const phaseFile = edit.trimStart + phase / stretch;
-    if (phaseFile - edit.trimStart < MIN_CLIP_SECONDS || edit.trimEnd - phaseFile < MIN_CLIP_SECONDS) {
+    const atCycleBoundary = phase < 1e-9 || pattern - phase < 1e-9;
+    const remaining = span.end - timelinePos;
+    const noWrapAfter = remaining <= pattern - phase + 1e-9;
+    if (atCycleBoundary) {
+      const left =
+        timelinePos > span.start + pattern + 0.001
+          ? normalizeClipEdit(
+              { ...edit, repeatUntil: timelinePos, fadeOut: 0 },
+              duration
+            )
+          : normalizeClipEdit(
+              { ...edit, repeatUntil: 0, fadeOut: 0 },
+              duration
+            );
+      // Última volta parcial: a direita é só o pedaço que resta,
+      // sem estender além do fim original.
+      const right =
+        remaining > pattern + 0.001
+          ? normalizeClipEdit(
+              { ...edit, offset: timelinePos, fadeIn: 0 },
+              duration
+            )
+          : normalizeClipEdit(
+              {
+                ...edit,
+                offset: timelinePos,
+                trimEnd: edit.trimStart + remaining / stretch,
+                repeatUntil: 0,
+                fadeIn: 0,
+              },
+              duration
+            );
+      if (clipSpan(left).end > timelinePos + 1e-9) return null;
+      if (Math.abs(clipSpan(right).end - span.end) > 1e-6) return null;
+      return { left, right };
+    }
+    if (!noWrapAfter) return null;
+    if (
+      phaseFile - edit.trimStart < MIN_CLIP_SECONDS ||
+      edit.trimEnd - phaseFile < MIN_CLIP_SECONDS
+    ) {
       return null;
     }
-    return {
-      left: normalizeClipEdit({ ...edit, repeatUntil: timelinePos, fadeOut: 0 }, duration),
-      right: normalizeClipEdit(
-        { ...edit, offset: timelinePos, trimStart: phaseFile, fadeIn: 0 },
-        duration
-      ),
-    };
+    const left =
+      timelinePos > span.start + pattern + 0.001
+        ? normalizeClipEdit(
+            { ...edit, repeatUntil: timelinePos, fadeOut: 0 },
+            duration
+          )
+        : normalizeClipEdit(
+            { ...edit, trimEnd: phaseFile, repeatUntil: 0, fadeOut: 0 },
+            duration
+          );
+    const right = normalizeClipEdit(
+      {
+        ...edit,
+        offset: timelinePos,
+        trimStart: phaseFile,
+        // Só o que resta até o fim original (pode ser volta parcial).
+        trimEnd: phaseFile + remaining / stretch,
+        repeatUntil: 0,
+        fadeIn: 0,
+      },
+      duration
+    );
+    if (clipSpan(left).end > timelinePos + 1e-9) return null;
+    if (Math.abs(clipSpan(right).end - span.end) > 1e-6) return null;
+    return { left, right };
   }
   if (
     filePos - edit.trimStart < MIN_CLIP_SECONDS ||

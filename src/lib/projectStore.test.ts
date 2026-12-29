@@ -1,5 +1,7 @@
 import {
   projectAudioKey,
+  projectAudioKeyBounds,
+  projectAudioPrefix,
   projectAudioSignature,
   sortStoredProjects,
   totalAudioBytes,
@@ -36,5 +38,17 @@ describe("projetos salvos no aparelho", () => {
   it("soma os bytes dos áudios guardados", () => {
     expect(totalAudioBytes([{ size: 5 }, { size: 7 }])).toBe(12);
     expect(totalAudioBytes([])).toBe(0);
+  });
+});
+
+describe("intervalo de chaves por projeto (sem getAll da loja toda)", () => {
+  it("limites cobrem só as chaves do projeto", () => {
+    const [lower, upper] = projectAudioKeyBounds("abc");
+    expect(lower).toBe("abc::");
+    expect(projectAudioKey("abc", 0) >= lower).toBe(true);
+    expect(projectAudioKey("abc", 17) <= upper).toBe(true);
+    expect("abc::nomes" <= upper).toBe(true);
+    expect(projectAudioKey("abcd", 0) <= upper).toBe(false);
+    expect(projectAudioPrefix("abc")).toBe("abc::");
   });
 });

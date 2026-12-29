@@ -179,15 +179,23 @@ export function parseWavHeader(bytes: Uint8Array, fileSize: number): WavHeader {
       if (dataOffset >= 0) break;
     } else if (chunkTag === "data") {
       dataOffset = chunkStart;
-      dataLength =
-        chunkSize === 0xffffffff && rf64DataLength >= 0
-          ? rf64DataLength
-          : chunkSize;
+      if (chunkSize === 0xffffffff && rf64DataLength >= 0) {
+        dataLength = rf64DataLength;
+      } else if (chunkSize === 0xffffffff) {
+        // Placeholder de gravador em fluxo (sem RF64/ds64): tamanho
+        // 0xFFFFFFFF quer dizer "até o fim do arquivo", não 4 GB de
+        // áudio — tratar como tamanho real recusava WAV válido como
+        // truncado.
+        dataLength = Math.max(0, total - chunkStart);
+      } else {
+        dataLength = chunkSize;
+      }
       if (fmt) break;
       // fmt depois do data é raro: só dá para continuar a varredura se
       // o data couber no que já foi lido; senão, quem chama decide
-      // (ler mais ou cair para o decodeAudioData).
-      if (chunkStart + chunkSize > bytes.length) {
+      // (ler mais ou cair para o decodeAudioData). Com placeholder o
+      // data vai até o fim: não há fmt depois dele.
+      if (chunkSize === 0xffffffff || chunkStart + chunkSize > bytes.length) {
         fail("need-more", "fmt depois de um data grande");
       }
     }
@@ -275,19 +283,30 @@ export function convertWavChunk(
       bytes.byteOffset,
       frames * channels
     );
+    // Float pode trazer NaN/Infinity (arquivo defeituoso): viram
+    // silêncio, senão contaminam mixer, medidores e exportação.
     if (channels === 1) {
-      output[0].set(view, startFrame);
+      const out = output[0];
+      for (let i = 0; i < frames; i++) {
+        const v = view[i];
+        out[startFrame + i] = Number.isFinite(v) ? v : 0;
+      }
     } else if (channels === 2) {
       const left = output[0];
       const right = output[1];
       for (let i = 0, j = startFrame; i < frames; i++, j++) {
-        left[j] = view[i * 2];
-        right[j] = view[i * 2 + 1];
+        const l = view[i * 2];
+        const r = view[i * 2 + 1];
+        left[j] = Number.isFinite(l) ? l : 0;
+        right[j] = Number.isFinite(r) ? r : 0;
       }
     } else {
       for (let c = 0; c < channels; c++) {
         const out = output[c];
-        for (let i = 0; i < frames; i++) out[startFrame + i] = view[i * channels + c];
+        for (let i = 0; i < frames; i++) {
+          const v = view[i * channels + c];
+          out[startFrame + i] = Number.isFinite(v) ? v : 0;
+        }
       }
     }
     return frames;
@@ -419,11 +438,13 @@ export function convertWavChunk(
       const little = !bigEndian;
       if (bits === 32) {
         for (let i = 0; i < frames; i++, pos += blockAlign) {
-          out[startFrame + i] = view.getFloat32(pos, little);
+          const v = view.getFloat32(pos, little);
+          out[startFrame + i] = Number.isFinite(v) ? v : 0;
         }
       } else {
         for (let i = 0; i < frames; i++, pos += blockAlign) {
-          out[startFrame + i] = view.getFloat64(pos, little);
+          const v = view.getFloat64(pos, little);
+          out[startFrame + i] = Number.isFinite(v) ? v : 0;
         }
       }
     }
@@ -448,7 +469,7 @@ export function computeWavPeaks(
     for (const channel of channels) {
       for (let i = from; i < to; i += step) {
         const v = Math.abs(channel[i]);
-        if (v > peak) peak = v;
+        if (Number.isFinite(v) && v > peak) peak = v;
       }
     }
     peaks.push(Math.min(1, Math.max(0, peak)));

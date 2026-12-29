@@ -105,12 +105,18 @@ export function estimatedExportBytes(
   durationSeconds: number,
   sampleRate: number
 ): number {
+  const duration =
+    Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? durationSeconds
+      : 0;
+  const rate =
+    Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
   if (format.id === "wav") {
     // PCM 16 bits estéreo + cabeçalho.
-    return Math.round(44 + durationSeconds * sampleRate * 2 * 2);
+    return Math.round(44 + duration * rate * 2 * 2);
   }
   // Comprimidos são gravados a ~192 kbps.
-  return Math.round((durationSeconds * 192_000) / 8);
+  return Math.round((duration * 192_000) / 8);
 }
 
 /**
@@ -127,6 +133,20 @@ export function encodeWav(
   const bytesPerSample = 2;
   const blockAlign = channelCount * bytesPerSample;
   const dataBytes = frames * blockAlign;
+  // Taxa inválida (NaN/0) viraria 0 no cabeçalho e o arquivo não
+  // abriria em lugar nenhum: cai para 44,1 kHz.
+  const safeSampleRate =
+    Number.isFinite(sampleRate) && sampleRate > 0
+      ? Math.min(384000, Math.max(8000, Math.round(sampleRate)))
+      : 44100;
+  // RIFF clássico guarda o tamanho em 32 bits: acima de ~4 GB o
+  // cabeçalho transborda e o arquivo nasce corrompido. Recusa com
+  // motivo claro em vez de tentar alocar e travar o aparelho.
+  if (dataBytes > 0xffffffff - 36) {
+    throw new Error(
+      "A exportação em WAV passaria de 4 GB e o formato não aceita. Exporte em partes ou em formato comprimido."
+    );
+  }
   const buffer = new ArrayBuffer(44 + dataBytes);
   const view = new DataView(buffer);
   const writeText = (offset: number, text: string) => {
@@ -141,8 +161,8 @@ export function encodeWav(
   view.setUint32(16, 16, true); // tamanho do fmt
   view.setUint16(20, 1, true); // PCM
   view.setUint16(22, channelCount, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * blockAlign, true); // byte rate
+  view.setUint32(24, safeSampleRate, true);
+  view.setUint32(28, safeSampleRate * blockAlign, true); // byte rate
   view.setUint16(32, blockAlign, true);
   view.setUint16(34, 16, true); // bits por amostra
   writeText(36, "data");
@@ -150,7 +170,11 @@ export function encodeWav(
   let offset = 44;
   for (let frame = 0; frame < frames; frame++) {
     for (let ch = 0; ch < channelCount; ch++) {
-      const sample = Math.max(-1, Math.min(1, channels[ch][frame] ?? 0));
+      const rawSample = channels[ch]?.[frame] ?? 0;
+      // NaN vira silêncio; ±Infinity encosta no limite.
+      const sample = Number.isNaN(rawSample)
+        ? 0
+        : Math.max(-1, Math.min(1, rawSample));
       view.setInt16(
         offset,
         sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff),

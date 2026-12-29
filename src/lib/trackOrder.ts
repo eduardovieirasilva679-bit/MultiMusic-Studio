@@ -14,7 +14,7 @@ export function moveTrackToIndex<T extends { id: string }>(
   targetIndex: number
 ): T[] {
   const from = list.findIndex((t) => t.id === id);
-  if (from < 0) return [...list];
+  if (from < 0 || Number.isNaN(targetIndex)) return [...list];
   const to = Math.max(0, Math.min(list.length - 1, Math.round(targetIndex)));
   if (to === from) return [...list];
   const next = [...list];

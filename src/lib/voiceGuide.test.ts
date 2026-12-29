@@ -173,3 +173,14 @@ describe("regra: a voz guia não muda com o tom", () => {
     expect(guideAnnouncementStartSeconds(30, 1)).toBe(30);
   });
 });
+
+describe("regressões QA rodada 2 — voz guia", () => {
+  it('"female" não casa como voz masculina', () => {
+    const voices = [
+      { lang: "pt-BR", name: "Microsoft Female Voice" },
+      { lang: "pt-BR", name: "Voz Desconhecida" },
+    ];
+    expect(pickVoiceByKind(voices, "feminina").voice?.name).toContain("Female");
+    expect(pickVoiceByKind(voices, "masculina").voice?.name).toBe("Voz Desconhecida");
+  });
+});

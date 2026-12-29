@@ -3,6 +3,9 @@ import {
   channelIndices,
   channelOptions,
   estimateLatencyMs,
+  hasExactDeviceId,
+  isDeviceUnavailableError,
+  withoutExactDeviceId,
   sanitizeInputPanel,
   selectChannels,
   takeNeedsProcessing,
@@ -106,5 +109,22 @@ describe("painel de entrada da placa de áudio", () => {
     expect(takeNeedsProcessing("2", 0, 2)).toBe(true);
     expect(takeNeedsProcessing("1+2", 20, 2)).toBe(true);
     expect(takeNeedsProcessing("1", 0, 1)).toBe(false);
+  });
+});
+
+describe("entrada escolhida sumiu: fallback para a padrão", () => {
+  it("reconhece Overconstrained/NotFound e tira só o deviceId", () => {
+    expect(isDeviceUnavailableError({ name: "OverconstrainedError" })).toBe(true);
+    expect(isDeviceUnavailableError({ name: "NotFoundError" })).toBe(true);
+    expect(isDeviceUnavailableError({ name: "NotAllowedError" })).toBe(false);
+    const constraints = {
+      deviceId: { exact: "placa-sumiu" },
+      echoCancellation: false,
+    } as MediaTrackConstraints;
+    expect(hasExactDeviceId(constraints)).toBe(true);
+    const fallback = withoutExactDeviceId(constraints);
+    expect(fallback.deviceId).toBeUndefined();
+    expect(fallback.echoCancellation).toBe(false);
+    expect(hasExactDeviceId(fallback)).toBe(false);
   });
 });

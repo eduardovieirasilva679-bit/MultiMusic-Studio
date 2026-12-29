@@ -195,3 +195,38 @@ export function takeNeedsProcessing(
   // Estéreo 1+2 de uma gravação estéreo fica como veio (arquivo leve).
   return !(indices.length === recordedChannels && indices[0] === 0);
 }
+
+/* --- Entrada escolhida sumiu (placa desconectada): cair para a padrão --- */
+
+/** Erro de getUserMedia quando o deviceId exato não existe mais. */
+export function isDeviceUnavailableError(error: unknown): boolean {
+  const name =
+    error && typeof error === "object" && "name" in error
+      ? String((error as { name?: unknown }).name)
+      : "";
+  return name === "OverconstrainedError" || name === "NotFoundError";
+}
+
+/** Mesmas restrições, sem o deviceId exato (entrada padrão do aparelho). */
+export function withoutExactDeviceId(
+  constraints: MediaTrackConstraints
+): MediaTrackConstraints {
+  const next = { ...constraints };
+  delete next.deviceId;
+  return next;
+}
+
+export function hasExactDeviceId(
+  constraints: MediaTrackConstraints
+): boolean {
+  const deviceId = constraints.deviceId as
+    | { exact?: unknown }
+    | string
+    | undefined;
+  return (
+    typeof deviceId === "object" &&
+    deviceId !== null &&
+    typeof deviceId.exact === "string" &&
+    deviceId.exact.length > 0
+  );
+}

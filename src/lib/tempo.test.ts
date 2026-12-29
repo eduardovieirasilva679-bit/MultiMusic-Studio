@@ -137,3 +137,34 @@ describe("BPM digitado", () => {
     expect(formatBpm(128.25)).toBe("128,25");
   });
 });
+
+describe("regressões QA rodada 2 — tempo", () => {
+  it("loop de comprimento ~0 não trava a geração de cliques", () => {
+    const events = clickEventsInWindow({
+      startAt: 0,
+      longest: 60,
+      loop: { start: 10, end: 10 + 1e-9, additional: Infinity, finish: "continue" },
+      originalBpm: 120,
+      beatsPerBar: 4,
+      subdivision: 1,
+      fromElapsed: -0.1,
+      toElapsed: 4,
+    });
+    expect(events.length).toBeGreaterThan(0);
+    expect(events.length).toBeLessThan(100);
+    expect(
+      clickEventsInWindow({
+        startAt: 0, longest: 60, loop: null, originalBpm: 120,
+        beatsPerBar: 4, subdivision: 1,
+        fromElapsed: 0, toElapsed: Infinity,
+      })
+    ).toEqual([]);
+  });
+
+  it("tap tempo ignora instantes NaN e duplicados", () => {
+    expect(tapTempoBpm([0, Number.NaN, 500, 1000])).toBe(120);
+    expect(tapTempoBpm([0, 0, 500, 1000])).toBe(120);
+    expect(tapTempoBpm([Number.NaN, Number.NaN])).toBeNull();
+    expect(formatBpm(Number.NaN)).not.toContain("NaN");
+  });
+});

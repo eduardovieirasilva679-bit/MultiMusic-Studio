@@ -37,3 +37,11 @@ describe("reorderTargetIndex", () => {
     expect(reorderTargetIndex(others, 80)).toBe(3);
   });
 });
+
+describe("regressões QA rodada 2 — ordem das faixas", () => {
+  it("índice NaN não move a faixa para a frente", () => {
+    expect(ids(moveTrackToIndex(tracks, "c", Number.NaN))).toBe("abcd");
+    expect(ids(moveTrackToIndex(tracks, "a", Infinity))).toBe("bcda");
+    expect(reorderTargetIndex([10, Number.NaN, 50], Number.NaN)).toBe(0);
+  });
+});

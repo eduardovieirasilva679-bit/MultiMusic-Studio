@@ -6,7 +6,7 @@
  * acorde tocando nele, e a correção fica guardada no aparelho.
  */
 
-import { chromaForFrame } from "./keyDetection";
+import { chromaForFrame, isNonTonalTrackName } from "./keyDetection";
 import { NOTE_NAMES_EN } from "./keyShift";
 
 export type ChordQuality = "maior" | "menor" | "7" | "m7";
@@ -47,13 +47,7 @@ export function chordLabel(
 
 /** Percussão não tem acorde: fora da análise harmônica. */
 export function isPercussionTrackName(name: string): boolean {
-  const normalized = name
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
-    .toLowerCase();
-  return /\b(click|clique|metronomo|metronome|voz guia|guia|drums?|bateria|percussao|percussion|shaker|tamborim|pandeiro|conga|bongo|hi-?hat|caixa|bumbo|kick|snare)\b/.test(
-    normalized
-  );
+  return isNonTonalTrackName(name);
 }
 
 const TEMPLATES: { quality: ChordQuality; notes: [number, number][] }[] = [

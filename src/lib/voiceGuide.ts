@@ -226,12 +226,18 @@ export function pickVoiceByKind<T extends VoiceLike>(
   }
   const hints = kind === "feminina" ? FEMALE_VOICE_HINTS : MALE_VOICE_HINTS;
   const otherHints = kind === "feminina" ? MALE_VOICE_HINTS : FEMALE_VOICE_HINTS;
-  const byName = pt.find((v) =>
-    hints.some((h) => v.name.toLowerCase().includes(h))
-  );
-  const otherByName = pt.find((v) =>
-    otherHints.some((h) => v.name.toLowerCase().includes(h))
-  );
+  // "male" é substring de "female": sem tirar o "female" antes, a
+  // voz feminina casava como masculina. Idem "feminina" não pode
+  // contar para o lado masculino.
+  const matches = (name: string, list: string[]) => {
+    let normalized = name.toLowerCase();
+    if (list === MALE_VOICE_HINTS) {
+      normalized = normalized.replace(/female|feminina/g, " ");
+    }
+    return list.some((h) => normalized.includes(h));
+  };
+  const byName = pt.find((v) => matches(v.name, hints));
+  const otherByName = pt.find((v) => matches(v.name, otherHints));
   if (byName) {
     return {
       voice: byName,

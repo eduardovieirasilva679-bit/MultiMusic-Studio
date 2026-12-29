@@ -2056,3 +2056,15 @@ Selo: “Versão 2026.12.29 · tutorial guiado e capa pelo nome” (local, sem p
   quando não acha/sem internet. Prova com “Na terra como no céu”
   (capa real da Gabi Sampaio) em `qa-shots/tutorial-capa.mjs` TUDO OK
   (resposta real da API; navegador de teste sem saída direta).
+
+## Varredura completa 29/12/2026 (tarde)
+
+Escopo: introdução, menu, Novo projeto, Projetos salvos, Criar faixa/gravação, Modo ao vivo, Tutorial guiado, Pro, Configurações, mesa (onda/faixas/mixer), engrenagem (Edições, Tempo/Tom, EQ Geral/PAD/faixas, Saídas, Projeto), exportação e salvamento; celular/iPad/PC, retrato/paisagem, rotação com estado. Fotos em `~/workspace/qa-shots/varredura-2026-12-29/` (65 arquivos), sem erros de console e sem estouro horizontal nas 5 telas.
+
+Corrigidos (principalmente perda de dados): autosave não sobrescreve projeto ao carregar música do ao vivo nem ao abrir projeto salvo (id só troca após carga; falha mantém mesa); autosave suspenso com faixa carregando/importando; reimportar no ao vivo não apaga projeto vinculado; excluir cancela salvamento pendente e fila serial com geração; undo limpo ao trocar de conjunto e remoção restaurável; partes manuais por música; tom manual vinculado ao projeto; snapshot sanitizado ao aplicar; teto em offset/repeatUntil; áudios do projeto lidos por prefixo (sem getAll); gravação com contagem cancelável, trava de início, onerror e fallback de dispositivo; ao vivo pula música que falha, avanço por id e remoção apaga áudios órfãos; casamento música/projeto só por nome igual; PAD não volta tocando ao abrir; exemplo não se salva sozinho e saiu do menu principal (fica pelo tutorial); fallback roundRect; texto do Pro atualizado; renomear gravação com debounce; busca de capa pelo nome provada com rede real ("Na terra como no céu" — foto `qa-shots/capa-nome-real.png`).
+
+Validação: tsc limpo, 35 suítes / 315 testes, build OK. Selo: "Versão 2026.12.29 · varredura de erros, capa pelo nome e menu sem exemplo".
+
+Pendente de aparelho real: capa no iPad/celular do usuário, voz guia anunciando, pan no fone, pinça, gravação com placa, travada/ruído com as faixas dele. Pendente de código (não bloqueante): teto/cancelamento de exportação gigante, clique gerado pelo Master/retorno, identidade de faixa por nome de arquivo, quota do localStorage para capas da setlist.
+
+Segunda rodada (libs): clipEdit dividir/cortar sem sobrepor nem perder fade/"até o final", segmentos infinitos sem empilhar, motor tempo real sem eco após silêncio e busca WSOLA normalizada, importação robusta a concorrência inválida, WAV placeholder/float NaN, voz masculina não casa "female", loop/tap tempo seguros, repetições infinitas, PAD normalizado, clamps de fader, índices NaN, click2/drums01 fora da análise harmônica, exportação WAV validada.

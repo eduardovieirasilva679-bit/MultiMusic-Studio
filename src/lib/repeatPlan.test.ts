@@ -412,3 +412,45 @@ describe("play sem precisar de repetição (regressão)", () => {
     expect(decision.warning).toMatch(/não foi encontrada/);
   });
 });
+
+describe("sanitização do plano guardado", () => {
+  it("tempos enormes/negativos e ids repetidos são limitados", () => {
+    const plan = sanitizePersistedRepeatPlan({
+      enabled: true,
+      blocks: [
+        { id: "x", areaMode: "section", sectionStart: -10, sectionEnd: 1e9, manualStart: "999999", manualEnd: "abc", totalPasses: "3", passes: [] },
+        { id: "x", areaMode: "manual", manualStart: "10", manualEnd: "20", totalPasses: "2", passes: [] },
+      ],
+    });
+    expect(plan.blocks[0].sectionStart).toBe(0);
+    expect(plan.blocks[0].sectionEnd).toBe(4 * 60 * 60);
+    expect(plan.blocks[0].manualStart).toBe(String(4 * 60 * 60));
+    expect(plan.blocks[0].manualEnd).toBe("10");
+    expect(plan.blocks[0].id).not.toBe(plan.blocks[1].id);
+  });
+});
+
+describe("regressões QA rodada 2 — plano de repetições", () => {
+  it("infinito que não é o último bloco não gera Infinity", () => {
+    const block = (label: string, start: number, end: number, totalPasses: number) => ({
+      id: label, label, region: { start, end }, totalPasses,
+      patternLength: 1, passes: [null],
+    });
+    const program = buildRepeatProgram(
+      0, 64,
+      [block("verso", 8, 16, Infinity), block("refrao", 32, 40, 2)],
+      "continue"
+    );
+    expect(Number.isFinite(program.totalElapsed)).toBe(true);
+    expect(program.segments.every((s) => Number.isFinite(s.elapsedEnd))).toBe(true);
+    // O bloco depois do infinito continua alcançável.
+    expect(program.segments.some((s) => s.musicalStart === 32)).toBe(true);
+    // Infinito no último continua infinito.
+    const last = buildRepeatProgram(
+      0, 64,
+      [block("verso", 8, 16, 2), block("refrao", 32, 40, Infinity)],
+      "continue"
+    );
+    expect(last.totalElapsed).toBe(Infinity);
+  });
+});

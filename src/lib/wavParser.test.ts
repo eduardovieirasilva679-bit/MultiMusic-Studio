@@ -224,3 +224,39 @@ describe("parser WAV rápido", () => {
     expect(() => new Function(source)).not.toThrow();
   });
 });
+
+describe("regressões QA rodada 2 — WAV placeholder e float inválido", () => {
+  it("dataSize 0xFFFFFFFF (placeholder de gravador) lê até o fim do arquivo", () => {
+    const decoded = decodeWavArrayBuffer(
+      buildWav({
+        samples: [0.5, -0.5, 0.25, -0.25],
+        declaredDataBytes: 0xffffffff,
+      })
+    );
+    expect(decoded.frames).toBe(2);
+    expect(decoded.channels[0][0]).toBeCloseTo(0.5, 6);
+    expect(decoded.channels[1][1]).toBeCloseTo(-0.25, 6);
+  });
+
+  it("float NaN/Infinity viram silêncio, valores bons ficam", () => {
+    const decoded = decodeWavArrayBuffer(
+      buildWav({
+        format: 3,
+        bits: 32,
+        channels: 1,
+        samples: [0.5, Number.NaN, Infinity, -Infinity, -0.25],
+      })
+    );
+    expect(Array.from(decoded.channels[0])).toEqual([0.5, 0, 0, 0, -0.25]);
+    const decoded64 = decodeWavArrayBuffer(
+      buildWav({
+        format: 3,
+        bits: 64,
+        channels: 1,
+        samples: [Number.NaN, 0.25],
+      })
+    );
+    expect(Array.from(decoded64.channels[0])).toEqual([0, 0.25]);
+    expect(decoded.peaks.every(Number.isFinite)).toBe(true);
+  });
+});

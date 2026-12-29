@@ -5,6 +5,8 @@ import {
   LIVE_LIBRARY_FULL_MESSAGE,
   liveLibraryOverLimit,
   MAX_LIVE_LIBRARY_SONGS,
+  isLiveOnlyStorageId,
+  liveOnlyStorageId,
   loadedIndexAfterChange,
   moveItem,
   nextSongIndex,
@@ -163,5 +165,65 @@ describe("biblioteca usa os áudios do projeto salvo", () => {
         projects
       )?.id
     ).toBe("p1");
+  });
+});
+
+describe("casamento seguro com projeto salvo", () => {
+  const projects = [
+    {
+      id: "p1",
+      name: "Na terra como no céu",
+      audioSaved: true,
+      snapshot: { tracks: [{ fileName: "BGV.wav" }, { fileName: "BASS.wav" }, { fileName: "CLICK.wav" }] },
+    },
+  ];
+  it("nome só parecido (prefixo) não casa", () => {
+    expect(
+      findStoredProjectForSong(
+        { name: "Na terra como no ceu gabi", fileNames: [], projectId: null },
+        projects
+      )
+    ).toBeNull();
+    expect(
+      findStoredProjectForSong(
+        { name: "Na terra", fileNames: [], projectId: null },
+        projects
+      )
+    ).toBeNull();
+  });
+  it("arquivos quase iguais não casam; conjunto exato casa", () => {
+    expect(
+      findStoredProjectForSong(
+        { name: "Outra", fileNames: ["BGV.wav", "BASS.wav"], projectId: null },
+        projects
+      )
+    ).toBeNull();
+    expect(
+      findStoredProjectForSong(
+        { name: "Outra", fileNames: ["click.wav", "BGV.wav", "BASS.wav"], projectId: null },
+        projects
+      )?.id
+    ).toBe("p1");
+  });
+  it("persistir música do ao vivo nunca usa o id de projeto real", () => {
+    expect(liveOnlyStorageId({ id: "s1", projectId: "projeto-real" })).toBe("aovivo-s1");
+    expect(liveOnlyStorageId({ id: "s1", projectId: null })).toBe("aovivo-s1");
+    expect(liveOnlyStorageId({ id: "s2", projectId: "aovivo-s1" })).toBe("aovivo-s1");
+    expect(isLiveOnlyStorageId("aovivo-s1")).toBe(true);
+    expect(isLiveOnlyStorageId("projeto-real")).toBe(false);
+  });
+});
+
+describe("regressões QA rodada 2 — setlist índices NaN", () => {
+  it("índice NaN não remove nem aponta para NaN", () => {
+    expect(moveItem(["a", "b", "c"], Number.NaN, 2)).toEqual(["a", "b", "c"]);
+    expect(moveItem(["a", "b", "c"], 0, Number.NaN)).toEqual(["a", "b", "c"]);
+    expect(nextSongIndex(Number.NaN, 3)).toBeNull();
+    expect(previousSongIndex(Number.NaN)).toBeNull();
+    expect(isLastSong(Number.NaN, 3)).toBe(false);
+    expect(
+      loadedIndexAfterChange([{ id: "x" }, { id: "y" }], null, Number.NaN)
+    ).toBe(0);
+    expect(canAddToLiveLibrary(Number.NaN)).toBe(false);
   });
 });

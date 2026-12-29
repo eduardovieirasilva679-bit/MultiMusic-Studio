@@ -87,3 +87,25 @@ describe("pad que acompanha o tom", () => {
     expect(sanitizePadSettings({ padType: "shimmer" }).padType).toBe("shimmer");
   });
 });
+
+describe("regressões QA rodada 2 — pad", () => {
+  it("ganho normalizado: soma 1 em todos os tipos", () => {
+    for (const option of PAD_TYPE_OPTIONS) {
+      for (const mode of ["maior", "menor"] as const) {
+        const voices = padVoices(mode, option.id);
+        const sum = voices.reduce((acc, v) => acc + Math.abs(v.gain), 0);
+        expect(sum).toBeCloseTo(1, 6);
+        expect(Math.max(...voices.map((v) => v.gain))).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("NaN não vira frequência nem impulso quebrado", () => {
+    expect(Number.isFinite(padRootFrequency(Number.NaN))).toBe(true);
+    expect(Number.isFinite(padVoiceFrequency(Number.NaN, Number.NaN))).toBe(true);
+    const [l, r] = shimmerImpulse(Number.NaN, Number.NaN, Number.NaN);
+    expect(l.length).toBeGreaterThan(0);
+    expect(r.length).toBe(l.length);
+    expect(Array.from(l.slice(0, 100)).every(Number.isFinite)).toBe(true);
+  });
+});
