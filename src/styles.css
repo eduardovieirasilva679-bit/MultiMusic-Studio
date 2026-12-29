@@ -8212,11 +8212,12 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 }
 .channel-buttons-single { grid-template-columns: 1fr; }
 .channel-buttons .toggle-rpt { grid-column: 1 / -1; }
-/* EQ maior na página EQ: gráfico em cima ocupando a largura,
-   faders FREQ/Q/GAIN (e do compressor) embaixo, grandes. */
+/* EQ na página EQ: gráfico mais estreito (menos alto) e mais largo,
+   ocupando a largura toda; faders FREQ/Q/GAIN inteiros embaixo,
+   sem cortar no transporte. */
 .fx-panel-embedded .fx-stage { flex-direction: column; }
 .fx-panel-embedded .fx-graph {
-  width: 100%; height: min(52dvh, 540px); min-height: 360px;
+  width: 100%; height: min(28dvh, 260px); min-height: 190px;
 }
 .fx-panel-embedded .fx-rail {
   width: 100%; justify-content: space-around; padding: 10px 8px;
@@ -8227,7 +8228,7 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   font-size: calc(13px * var(--font-scale));
 }
 .fx-panel-embedded .fx-vfader input[type="range"] {
-  height: 190px; width: 44px;
+  height: 92px; width: 44px;
 }
 .fx-panel-embedded .fx-meters { width: 100%; justify-content: space-around; }
 .fx-panel-embedded .fx-meter-col { flex: 1 1 0; }
@@ -8236,9 +8237,9 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 .fx-panel-embedded .fx-band-chip { min-height: 44px; padding: 6px 14px; }
 @media (orientation: landscape) and (max-height: 500px) {
   .fx-panel-embedded .fx-graph {
-    height: calc(100dvh - 150px); min-height: 230px;
+    height: min(42dvh, 240px); min-height: 160px;
   }
-  .fx-panel-embedded .fx-vfader input[type="range"] { height: 120px; }
+  .fx-panel-embedded .fx-vfader input[type="range"] { height: 90px; }
   .fx-panel-embedded .fx-meter-track { min-height: 70px; }
 }
 
@@ -8303,3 +8304,23 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 .tutorial-dots .tutorial-dot-on { background: var(--accent); }
 .tutorial-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .tutorial-actions .btn { min-height: 46px; }
+
+/* Seletor de PAD na mesa (Novo projeto): setinha ao lado do PAD abre
+   painel compacto com tipo, tom livre/acompanhar e volume. */
+.stage-btn-pad-pick { min-width: 26px; padding: 0 2px; font-size: 15px; }
+.pad-desk-picker {
+  display: grid; gap: 8px; padding: 10px;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--panel-2); max-height: 46dvh; overflow-y: auto;
+}
+.pad-desk-picker-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.pad-desk-picker-foot {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.pad-desk-picker-foot input[type="range"] { flex: 1 1 120px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .pad-desk-picker { max-height: 62dvh; }
+  .stage-btn-pad-pick { min-width: 22px; }
+}

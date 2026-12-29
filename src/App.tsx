@@ -2205,6 +2205,8 @@ export default function App() {
       return sanitizePadSettings(null);
     }
   });
+  /* Seletor de PAD aberto na mesa (Novo projeto), sem ir em Criar faixa. */
+  const [padPickerOpen, setPadPickerOpen] = useState(false);
   /* Gravação de faixa em Criar faixa (microfone/fone/interface). */
   type TakeItem = StoredTake & { url: string; saved: boolean };
   const [takes, setTakes] = useState<TakeItem[]>([]);
@@ -12356,7 +12358,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · exemplo, tutorial e EQ maior
+                Versão 2026.12.29 · PAD no Novo projeto e EQ mais largo
               </p>
             </div>
           </div>
@@ -12844,6 +12846,16 @@ export default function App() {
                   PAD
                   <small>{keyLabelEn(padRootPc, padMode)}</small>
                 </button>
+                <button
+                  type="button"
+                  className={`stage-btn stage-btn-pad-pick${padPickerOpen ? " stage-btn-pad-on" : ""}`}
+                  aria-expanded={padPickerOpen}
+                  aria-label="Escolher o tipo de pad, o tom e o volume aqui no Novo projeto"
+                  title="Escolher o PAD"
+                  onClick={() => setPadPickerOpen((open) => !open)}
+                >
+                  ▾
+                </button>
                 <span className="stage-time" aria-hidden="true">
                   <strong>{formatTime(displayPosition)}</strong>
                   <small>
@@ -12861,6 +12873,52 @@ export default function App() {
                 </button>
               </div>
             </div>
+            {padPickerOpen && (
+              <section className="pad-desk-picker" aria-label="Escolher o PAD">
+                <div className="pad-desk-picker-head">
+                  <strong>
+                    🎹 PAD · {pad.enabled ? `ligado em ${padKeyLabel}` : "desligado"}
+                  </strong>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    aria-label="Fechar a escolha do PAD"
+                    onClick={() => setPadPickerOpen(false)}
+                  >
+                    ✕ Fechar
+                  </button>
+                </div>
+                {padControls()}
+                <div className="pad-desk-picker-foot">
+                  <label htmlFor="pad-desk-volume">
+                    Volume: {Math.round(Math.min(1, pad.volume) * 100)}%
+                  </label>
+                  <input
+                    id="pad-desk-volume"
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={Math.round(Math.min(1, pad.volume) * 100)}
+                    onChange={(e) =>
+                      setPad((old) => ({
+                        ...old,
+                        volume: Number(e.target.value) / 100,
+                        mute: false,
+                      }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className={`btn ${pad.enabled ? "btn-danger" : "btn-primary"}`}
+                    aria-pressed={pad.enabled}
+                    onClick={togglePad}
+                  >
+                    {pad.enabled ? "■ Desligar" : "▶ Ligar"}
+                  </button>
+                </div>
+              </section>
+            )}
             <section className="mixer-songline" aria-label="Faixas da música">
               <div className="mixer-songline-head">
                 {editUndoStack.length > 0 && (
