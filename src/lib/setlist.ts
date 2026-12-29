@@ -78,12 +78,14 @@ export function loadedIndexAfterChange(
   return Math.max(0, Math.min(songs.length - 1, previousIndex));
 }
 
-/* --- Persistência honesta: só a estrutura, nunca os WAV --- */
+/* --- Persistência da estrutura; os áudios moram no projeto salvo --- */
 
 export interface PersistedSong {
   name: string;
-  /** Nomes dos arquivos das faixas (os WAV não são salvos). */
+  /** Nomes dos arquivos das faixas. */
   fileNames: string[];
+  /** Projeto salvo de onde vieram os áudios (null = ainda sem vínculo). */
+  projectId?: string | null;
   /** URL da capa escolhida pela pessoa (só a referência, sem baixar). */
   coverUrl: string | null;
   /** true = capa escolhida/removida pela pessoa: não sobrescrever. */
@@ -123,11 +125,97 @@ export function sanitizePersistedSetlist(raw: unknown): PersistedSetlist {
               rawCover.length <= 600000
             ? rawCover
             : null;
-      songs.push({ name, fileNames, coverUrl, coverManual: song.coverManual === true });
+      songs.push({
+        name,
+        fileNames,
+        coverUrl,
+        coverManual: song.coverManual === true,
+        projectId:
+          typeof song.projectId === "string" && song.projectId
+            ? song.projectId.slice(0, 80)
+            : null,
+      });
     }
   }
   return {
     songs,
     transition: o.transition === "pausa-2s" ? "pausa-2s" : "imediata",
   };
+}
+
+/** Nome comparável: minúsculas, sem acento, espaços aparados. */
+export function normalizeSongName(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export interface StoredProjectLike {
+  id: string;
+  name: string;
+  audioSaved: boolean;
+  snapshot?: unknown;
+}
+
+function storedProjectFileNames(project: StoredProjectLike): string[] {
+  const snap = project.snapshot as
+    | { tracks?: { fileName?: unknown }[] }
+    | null
+    | undefined;
+  if (!snap || !Array.isArray(snap.tracks)) return [];
+  return snap.tracks
+    .map((t) => (typeof t?.fileName === "string" ? t.fileName : ""))
+    .filter(Boolean);
+}
+
+/**
+ * Acha o projeto salvo com os áudios desta música da biblioteca, para
+ * tocar no ao vivo SEM reimportar. Ordem: vínculo direto (projectId),
+ * mesmos arquivos (nomes das faixas), nome igual/parecido. Só vale
+ * projeto com áudios guardados de verdade.
+ */
+export function findStoredProjectForSong<T extends StoredProjectLike>(
+  song: { name: string; fileNames: string[]; projectId?: string | null },
+  projects: readonly T[]
+): T | null {
+  const withAudio = projects.filter((p) => p.audioSaved);
+  if (song.projectId) {
+    const linked = withAudio.find((p) => p.id === song.projectId);
+    if (linked) return linked;
+  }
+  const wanted = new Set(song.fileNames.map((f) => f.toLowerCase()));
+  if (wanted.size > 0) {
+    let best: T | null = null;
+    let bestScore = 0;
+    for (const project of withAudio) {
+      const files = storedProjectFileNames(project).map((f) =>
+        f.toLowerCase()
+      );
+      if (files.length === 0) continue;
+      const overlap = files.filter((f) => wanted.has(f)).length;
+      const score = overlap / Math.max(wanted.size, files.length);
+      if (overlap > 0 && score > bestScore) {
+        best = project;
+        bestScore = score;
+      }
+    }
+    // Mesmos arquivos (ou quase todos): é a mesma música.
+    if (best && bestScore >= 0.8) return best;
+  }
+  const wantedName = normalizeSongName(song.name);
+  if (wantedName.length >= 3) {
+    const byName = withAudio.find((p) => {
+      const name = normalizeSongName(p.name);
+      return (
+        name === wantedName ||
+        name.startsWith(wantedName) ||
+        wantedName.startsWith(name)
+      );
+    });
+    if (byName) return byName;
+  }
+  return null;
 }

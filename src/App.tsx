@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useCallback, useState } from "react";
 import type { CSSProperties } from "react";
 import {
   clamp,
@@ -168,6 +168,10 @@ import {
 } from "./lib/recordingLine";
 import { DEMO_BPM, DEMO_MARKERS, DEMO_NAME, demoTrackFiles } from "./lib/demoProject";
 import {
+  tutorialTopic,
+  type TutorialTopicId,
+} from "./lib/tutorialGuide";
+import {
   deleteRecording,
   deleteTake,
   loadAllRecordings,
@@ -206,6 +210,7 @@ import {
   trimClipStart,
 } from "./lib/clipEdit";
 import type { ClipEdit } from "./lib/clipEdit";
+import { moveTrackToIndex, reorderTargetIndex } from "./lib/trackOrder";
 import {
   clampSemitones,
   transformChannelsAsync,
@@ -273,6 +278,7 @@ import type {
 } from "./lib/repeatPlan";
 import {
   canAddToLiveLibrary,
+  findStoredProjectForSong,
   LIVE_LIBRARY_FULL_MESSAGE,
   liveLibraryOverLimit,
   loadedIndexAfterChange,
@@ -576,43 +582,83 @@ function createOutputRouter(
   delayR.delayTime.value = 0.0005;
   input.connect(splitter);
   splitter.connect(delayR, 1);
-  const leftGains: GainNode[] = [];
-  const rightDirect: GainNode[] = [];
-  const rightSummed: GainNode[] = [];
+  // Só os ganhos da rota vigente ficam conectados: no Principal
+  // (caso comum) são 2 ganhos por faixa, não 24 processando à toa
+  // em cada faixa longa. Trocar de rota conecta o caminho novo,
+  // cruza os ganhos com rampa e desconecta o velho depois.
+  type RouteEntry = {
+    node: GainNode;
+    source: AudioNode;
+    sourceChannel: number;
+    channel: number;
+    kind: "left" | "rightDirect" | "rightSummed";
+  };
+  const entries: RouteEntry[] = [];
   for (let channel = 0; channel < MAX_OUTPUT_CHANNELS; channel += 1) {
     const gl = context.createGain();
     const grd = context.createGain();
     const grs = context.createGain();
-    splitter.connect(gl, 0);
-    splitter.connect(grd, 1);
-    delayR.connect(grs);
-    gl.connect(output, 0, channel);
-    grd.connect(output, 0, channel);
-    grs.connect(output, 0, channel);
-    leftGains.push(gl);
-    rightDirect.push(grd);
-    rightSummed.push(grs);
+    gl.gain.value = 0;
+    grd.gain.value = 0;
+    grs.gain.value = 0;
+    entries.push(
+      { node: gl, source: splitter, sourceChannel: 0, channel, kind: "left" },
+      { node: grd, source: splitter, sourceChannel: 1, channel, kind: "rightDirect" },
+      { node: grs, source: delayR, sourceChannel: 0, channel, kind: "rightSummed" }
+    );
   }
+  const connected = new Set<RouteEntry>();
+  let routeToken = 0;
   const apply = (next: OutputRoute, max: number, atTime?: number) => {
     // Rota para canal que o aparelho não tem cai no Principal, sem
     // fingir saída inexistente (o painel avisa).
     const effective: OutputRoute =
       routeHighestChannel(next) >= Math.max(2, max) ? "principal" : next;
     const gains = routeGains(effective, MAX_OUTPUT_CHANNELS);
-    const set = (node: GainNode, target: number) => {
-      if (atTime === undefined) node.gain.value = target;
+    const targetOf = (entry: RouteEntry) =>
+      entry.kind === "left"
+        ? gains.left[entry.channel]
+        : entry.kind === "rightDirect"
+          ? effective === "principal"
+            ? gains.right[entry.channel]
+            : 0
+          : effective === "principal"
+            ? 0
+            : gains.right[entry.channel];
+    const needed = entries.filter((entry) => targetOf(entry) > 0);
+    const token = ++routeToken;
+    for (const entry of needed) {
+      if (!connected.has(entry)) {
+        entry.node.gain.cancelScheduledValues(atTime ?? context.currentTime);
+        entry.node.gain.value = 0;
+        entry.source.connect(entry.node, entry.sourceChannel);
+        entry.node.connect(output, 0, entry.channel);
+        connected.add(entry);
+      }
+    }
+    for (const entry of connected) {
+      const target = targetOf(entry);
+      if (atTime === undefined) entry.node.gain.value = target;
       else {
-        node.gain.cancelScheduledValues(atTime);
-        node.gain.setTargetAtTime(target, atTime, 0.02);
+        entry.node.gain.cancelScheduledValues(atTime);
+        entry.node.gain.setTargetAtTime(target, atTime, 0.02);
+      }
+    }
+    const stale = Array.from(connected).filter(
+      (entry) => !needed.includes(entry)
+    );
+    const dropStale = () => {
+      if (routeToken !== token) return;
+      for (const entry of stale) {
+        try {
+          entry.source.disconnect(entry.node, entry.sourceChannel);
+          entry.node.disconnect(output, 0, entry.channel);
+        } catch { /* já fora */ }
+        connected.delete(entry);
       }
     };
-    leftGains.forEach((node, channel) => set(node, gains.left[channel]));
-    rightDirect.forEach((node, channel) =>
-      set(node, effective === "principal" ? gains.right[channel] : 0)
-    );
-    rightSummed.forEach((node, channel) =>
-      set(node, effective === "principal" ? 0 : gains.right[channel])
-    );
+    if (atTime === undefined) dropStale();
+    else if (stale.length > 0) window.setTimeout(dropStale, 120);
   };
   apply(route, maxChannels);
   return { input, output, setRoute: apply };
@@ -668,8 +714,17 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
   tone.gain.value = 0;
   const makeup = discrete(context.createGain());
   const output = discrete(context.createGain());
-  let lastDrive = 0;
-  input.connect(hpf);
+  // Bypass de verdade: sem nenhum efeito ligado (o caso comum, só
+  // as faixas tocando), o som passa direto entrada->saída e a
+  // cadeia de FX fica DESCONECTADA — biquads, compressor e o
+  // WaveShaper com oversample não processam nada. Antes, mesmo
+  // desligados, eles processavam cada faixa e pesavam no celular
+  // com muitas faixas longas (travada/ruído relatados). Ligar/
+  // desligar cruza os ganhos em ~30 ms para não dar clique.
+  const bypassGain = discrete(context.createGain());
+  const fxGain = discrete(context.createGain());
+  input.connect(bypassGain);
+  bypassGain.connect(output);
   hpf.connect(filters[0]);
   filters[0].connect(filters[1]);
   filters[1].connect(filters[2]);
@@ -678,7 +733,11 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
   comp.connect(color);
   color.connect(tone);
   tone.connect(makeup);
-  makeup.connect(output);
+  makeup.connect(fxGain);
+  fxGain.connect(output);
+  let lastDrive = 0;
+  let fxConnected = false;
+  let fxSwitchToken = 0;
   const apply = (next: ChannelFx, atTime?: number) => {
     const set = (param: AudioParam, target: number) => {
       if (atTime === undefined) param.value = target;
@@ -720,6 +779,46 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
         ? Math.pow(10, next.makeup / 20) * compColorCompensation(eff.drive)
         : 1
     );
+    const fxOn = next.eqEnabled || next.compEnabled || next.hpfEnabled;
+    const token = ++fxSwitchToken;
+    if (fxOn && !fxConnected) {
+      fxConnected = true;
+      if (atTime !== undefined) {
+        fxGain.gain.cancelScheduledValues(atTime);
+        fxGain.gain.setValueAtTime(0, atTime);
+        bypassGain.gain.cancelScheduledValues(atTime);
+        bypassGain.gain.setValueAtTime(1, atTime);
+      }
+      input.connect(hpf);
+      if (atTime === undefined) {
+        fxGain.gain.value = 1;
+        bypassGain.gain.value = 0;
+      } else {
+        fxGain.gain.setTargetAtTime(1, atTime, 0.015);
+        bypassGain.gain.setTargetAtTime(0, atTime, 0.015);
+      }
+    } else if (!fxOn && fxConnected) {
+      fxConnected = false;
+      if (atTime === undefined) {
+        fxGain.gain.value = 0;
+        bypassGain.gain.value = 1;
+        try { input.disconnect(hpf); } catch { /* já fora */ }
+      } else {
+        fxGain.gain.cancelScheduledValues(atTime);
+        fxGain.gain.setTargetAtTime(0, atTime, 0.015);
+        bypassGain.gain.cancelScheduledValues(atTime);
+        bypassGain.gain.setTargetAtTime(1, atTime, 0.015);
+        // Depois do crossfade, desconecta para parar de processar.
+        window.setTimeout(() => {
+          if (fxSwitchToken === token && !fxConnected) {
+            try { input.disconnect(hpf); } catch { /* já fora */ }
+          }
+        }, 120);
+      }
+    } else if (!fxConnected) {
+      fxGain.gain.value = 0;
+      bypassGain.gain.value = 1;
+    }
   };
   apply(fx);
   return {
@@ -968,7 +1067,7 @@ function readRepeatPlan(): PersistedRepeatPlan {
 type ThemeId = "yamaha" | "ui24" | "x32" | "classico" | "roxo" | "vermelho" | "rosa" | "turquesa" | "preto" | "cinza" | "branco";
 type FontSizeId = "pequena" | "normal" | "grande" | "muito-grande";
 type TabId = "mixer" | "linha-do-tempo" | "tempo" | "eq" | "projeto" | "saidas";
-type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa" | "aovivo";
+type ScreenId = "intro" | "menu" | "salvos" | "criar" | "pro" | "configuracoes" | "mesa" | "aovivo" | "tutorial";
 
 /** Música da setlist: conjunto de faixas de áudio, como um projeto. */
 type LiveSong = {
@@ -981,6 +1080,8 @@ type LiveSong = {
   memoryBytes: number | null;
   /** Estrutura restaurada sem os áudios: precisa reimportar. */
   needsImport: boolean;
+  /** Projeto salvo com os áudios guardados desta música. */
+  projectId: string | null;
   /** URL da capa (automática pelo nome ou escolhida pela pessoa). */
   coverUrl: string | null;
   /** true = pessoa escolheu/removeu: automática não sobrescreve. */
@@ -1353,8 +1454,10 @@ function MenuIcon({ id }: { id: MenuIconId }) {
   );
 }
 
-/** Medidor vertical de LEDs do canal (nível real via AnalyserNode). */
-function LedMeter({ value, label }: { value: number; label: string }) {
+/** Medidor vertical de LEDs do canal (nível real via AnalyserNode).
+ *  Memoizado: com muitas faixas tocando, só redesenha o medidor que
+ *  mudou de segmento, não os 24 LEDs de todos os canais a cada tique. */
+const LedMeter = memo(function LedMeter({ value, label }: { value: number; label: string }) {
   const amount = clamp(value, 0, 1);
   const segments = 24;
   return (
@@ -1367,7 +1470,58 @@ function LedMeter({ value, label }: { value: number; label: string }) {
       })}
     </div>
   );
-}
+});
+
+/**
+ * Barras de onda de uma pista, memoizadas: são dezenas de elementos
+ * por faixa e o tique do play (10x/s) só muda quantas já tocaram.
+ * Sem isso, 13 faixas longas redesenhavam ~900 barras a cada tique
+ * e a thread principal saturava no celular (travada no som).
+ */
+const LanePeaks = memo(function LanePeaks(props: {
+  peaks: number[];
+  peakStart: number;
+  peakEnd: number;
+  bars: number;
+  color: string;
+  spanStart: number;
+  spanLength: number;
+  duration: number;
+  repeatUntil: number;
+  patternLength: number;
+  playedBars: number;
+}) {
+  const lanePeaks = props.peaks.slice(props.peakStart, props.peakEnd);
+  return (
+    <span className="clip-peaks" aria-hidden="true">
+      {Array.from({ length: props.bars }).map((_, i) => {
+        const phase =
+          props.repeatUntil > 0 && props.patternLength > 0
+            ? (((i / props.bars) * props.spanLength) % props.patternLength) /
+              props.patternLength
+            : i / props.bars;
+        const peak =
+          lanePeaks.length > 0
+            ? lanePeaks[
+                Math.min(lanePeaks.length - 1, Math.floor(phase * lanePeaks.length))
+              ] ?? 0
+            : 0;
+        const played = i < props.playedBars;
+        return (
+          <span
+            key={i}
+            className={played ? "mixer-track-bar-played" : undefined}
+            style={{
+              height: `${Math.max(10, Math.round(Math.sqrt(peak) * 100))}%`,
+              background: props.color,
+              opacity: played ? 1 : 0.45,
+            }}
+          />
+        );
+      })}
+    </span>
+  );
+});
 
 interface FaderProps {
   /** Volume linear 0..1 (o mesmo do motor de áudio). */
@@ -2027,6 +2181,14 @@ export default function App() {
   const [deskMenuOpen, setDeskMenuOpen] = useState(false);
   // Tutorial passo a passo (null = fechado) e projeto de exemplo.
   const [tutorialStep, setTutorialStep] = useState<number | null>(null);
+  const [tutorialTopicId, setTutorialTopicId] =
+    useState<TutorialTopicId>("exemplo");
+  const [tutorialRect, setTutorialRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   // Orientação atual: o gráfico do EQ maior redesenha ao girar.
   const [, setOrientationTick] = useState(0);
   useEffect(() => {
@@ -2098,7 +2260,8 @@ export default function App() {
   };
   useEffect(() => {
     syncLaneScroll();
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, tracks.length]);
   const laneManualScrollAt = useRef(0);
   const laneProgrammaticScroll = useRef(false);
   // Pinça com dois dedos nas pistas + rolagem manual com um dedo.
@@ -2130,6 +2293,9 @@ export default function App() {
   // Tocar numa faixa abre duplicar/excluir na barra do play; RPT só no canal de baixo
   // ocupando a largura da pista.
   const [laneActionTrackId, setLaneActionTrackId] = useState<string | null>(null);
+  // Faixa sendo reordenada (pistas de cima ou mixer de baixo): o
+  // destaque aparece nas duas superfícies, que leem a mesma ordem.
+  const [reorderDragId, setReorderDragId] = useState<string | null>(null);
   // Modo explícito de edição da faixa, escolhido na barra do play:
   // MOVER (arrastar o bloco movimenta) ou CORTAR (alças nas bordas).
   const [laneEditMode, setLaneEditMode] = useState<{
@@ -2212,8 +2378,20 @@ export default function App() {
       return sanitizeChannelFx(null);
     }
   });
+  const [padFx, setPadFx] = useState<ChannelFx>(() => {
+    try {
+      return sanitizeChannelFx(
+        JSON.parse(localStorage.getItem("multimusic-pad-fx") ?? "null")
+      );
+    } catch {
+      return sanitizeChannelFx(null);
+    }
+  });
   const [fxPanel, setFxPanel] = useState<
-    { kind: "track"; trackId: string } | { kind: "master" } | null
+    | { kind: "track"; trackId: string }
+    | { kind: "master" }
+    | { kind: "pad" }
+    | null
   >(null);
   const [fxReduction, setFxReduction] = useState(0);
   const [fxTab, setFxTab] = useState<"eq" | "comp">("eq");
@@ -2221,8 +2399,51 @@ export default function App() {
   const [fxDragTarget, setFxDragTarget] = useState<"hpf" | number | null>(
     null
   );
+  /* Tamanho REAL da caixa dos gráficos de EQ/COMP: o desenho usa
+     essas medidas (1 unidade = 1 px), então o ponto T e os pontos
+     das bandas ficam redondos em celular, iPad e computador, em
+     retrato e paisagem. Antes o desenho tinha proporção fixa e o
+     preserveAspectRatio="none" esticava os círculos em oval nas
+     telas largas (foto do iPad paisagem). */
+  const [fxGraphSize, setFxGraphSize] = useState<{
+    eq: { w: number; h: number };
+    comp: { w: number; h: number };
+  }>({ eq: { w: 0, h: 0 }, comp: { w: 0, h: 0 } });
+  const fxEqSvgRef = useRef<SVGSVGElement | null>(null);
+  const fxCompSvgRef = useRef<SVGSVGElement | null>(null);
+  const measureFxGraphs = useCallback(() => {
+    const read = (el: SVGSVGElement | null) =>
+      el && el.clientWidth > 40 && el.clientHeight > 40
+        ? { w: Math.round(el.clientWidth), h: Math.round(el.clientHeight) }
+        : null;
+    const eq = read(fxEqSvgRef.current);
+    const comp = read(fxCompSvgRef.current);
+    if (!eq && !comp) return;
+    setFxGraphSize((old) => {
+      const next = {
+        eq: eq ?? old.eq,
+        comp: comp ?? old.comp,
+      };
+      return next.eq.w === old.eq.w &&
+        next.eq.h === old.eq.h &&
+        next.comp.w === old.comp.w &&
+        next.comp.h === old.comp.h
+        ? old
+        : next;
+    });
+  }, []);
+  useEffect(() => {
+    window.addEventListener("resize", measureFxGraphs);
+    window.addEventListener("orientationchange", measureFxGraphs);
+    return () => {
+      window.removeEventListener("resize", measureFxGraphs);
+      window.removeEventListener("orientationchange", measureFxGraphs);
+    };
+  }, [measureFxGraphs]);
   const masterFxRef = useRef(masterFx);
   masterFxRef.current = masterFx;
+  const padFxRef = useRef(padFx);
+  padFxRef.current = padFx;
   const masterFxChainRef = useRef<FxChain | null>(null);
   const fxForTrack = (track: Track): ChannelFx =>
     fxByTrack[track.sourceName] ?? DEFAULT_CHANNEL_FX;
@@ -2367,6 +2588,8 @@ export default function App() {
   }, [manualSongKey]);
   const padNodes = useRef<{
     graph: PadGraph;
+    fx: FxChain;
+    analyser: AnalyserNode;
     channelGain: GainNode;
     pan: PanChain;
     output: OutputRouter;
@@ -2507,6 +2730,12 @@ export default function App() {
     };
   }, []);
   const voiceUnavailableWarned = useRef(false);
+  /* Fala da voz guia: guardar a utterance viva até terminar (no iOS
+     ela pode ser coletada e a fala some), e vigiar se a fala
+     realmente começou — se o aparelho bloquear, avisar claro. */
+  const guideUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const guideSpeechTimerRef = useRef<number | null>(null);
+  const guideSpeechFailedWarned = useRef(false);
   useEffect(() => {
     try {
       localStorage.setItem(VOICE_GUIDE_KEY, JSON.stringify(voiceGuide));
@@ -2552,6 +2781,7 @@ export default function App() {
       duration: null,
       memoryBytes: null,
       needsImport: true,
+      projectId: song.projectId ?? null,
       coverUrl: song.coverUrl,
       coverManual: song.coverManual,
       coverAutoName: song.coverUrl && !song.coverManual ? song.name : null,
@@ -2667,6 +2897,7 @@ export default function App() {
     outputRoutes,
     fxByTrack,
     masterFx,
+    padFx,
     pad,
     tempo: {
       originalBpm: Number(originalBpmInput) || initialTempo.originalBpm,
@@ -2819,6 +3050,7 @@ export default function App() {
     routes: outputRoutes,
     fx: fxByTrack,
     masterFx,
+    padFx,
     pad,
     tempo: [originalBpmInput, targetBpm, semitones, beatsPerBar, subdivision, clickEnabled, clickVolume],
     tracks: tracks.map((t) => [
@@ -2905,6 +3137,7 @@ export default function App() {
     if (snap.outputRoutes) setOutputRoutes(snap.outputRoutes);
     if (snap.fxByTrack) setFxByTrack(sanitizeFxMap(snap.fxByTrack));
     if (snap.masterFx) setMasterFx(sanitizeChannelFx(snap.masterFx));
+    setPadFx(sanitizeChannelFx((snap as { padFx?: unknown }).padFx ?? null));
     if (snap.pad) setPad(snap.pad);
     if (snap.tempo) {
       setOriginalBpmInput(String(snap.tempo.originalBpm));
@@ -3087,7 +3320,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scrubRef = useRef<number | null>(null);
   const displayPositionRef = useRef(0);
-  const meterBuffer = useRef<Float32Array>(new Float32Array(2048));
+  const meterBuffer = useRef<Float32Array>(new Float32Array(512));
   const planTimer = useRef<number | null>(null);
   const planSchedule = useRef<{ pb: Playback; nextTransition: number } | null>(
     null
@@ -3662,9 +3895,9 @@ export default function App() {
     songs: liveSongs,
   };
 
-  // Persiste só a estrutura da setlist (nomes das músicas e dos
-  // arquivos) e a transição. Os áudios não são salvos: ao reabrir, cada
-  // música pede para reimportar os arquivos dela.
+  // Persiste a estrutura da setlist e o vínculo com o projeto salvo.
+  // Os áudios moram no projeto salvo (IndexedDB): ao reabrir, a
+  // biblioteca recupera deles sem pedir reimportação.
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -3675,6 +3908,7 @@ export default function App() {
             fileNames: song.fileNames,
             coverUrl: song.coverUrl,
             coverManual: song.coverManual,
+            projectId: song.projectId,
           })),
           transition: liveTransition,
         })
@@ -3926,15 +4160,20 @@ export default function App() {
       }
       return;
     }
+    const synth = window.speechSynthesis;
     const utterance = new SpeechSynthesisUtterance(spoken);
     utterance.lang = "pt-BR";
     const deviceKind = kind === "masculina" ? "masculina" : "feminina";
-    const choice = pickVoiceByKind(
-      window.speechSynthesis.getVoices(),
-      deviceKind
-    );
-    const voice = choice.voice ?? pickPortugueseVoice(window.speechSynthesis.getVoices());
-    if (voice) utterance.voice = voice as SpeechSynthesisVoice;
+    const voices = synth.getVoices();
+    const choice = pickVoiceByKind(voices, deviceKind);
+    const voice = choice.voice ?? pickPortugueseVoice(voices);
+    if (voice) {
+      try {
+        utterance.voice = voice as SpeechSynthesisVoice;
+      } catch {
+        /* voz recusada pelo aparelho: fala com a padrão, sem calar */
+      }
+    }
     // Regra da voz guia: altura e velocidade da fala sempre naturais,
     // mesmo com o quadrado de tom/BPM marcado para as outras faixas.
     const natural = guideVoiceTransform({
@@ -3946,9 +4185,62 @@ export default function App() {
     // A voz sintetizada do aparelho aceita no máximo 1; o ganho acima
     // de 0 dB vale para a voz gravada e para as faixas.
     utterance.volume = Math.min(1, settings.volume);
-    // Cancela a fala anterior para nunca enfileirar anúncios atrasados.
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utterance);
+    let started = false;
+    const warnIfBlocked = () => {
+      if (started || guideSpeechFailedWarned.current) return;
+      guideSpeechFailedWarned.current = true;
+      showStatus(
+        "info",
+        `A voz do aparelho não falou “${spoken}” (o iPad/navegador pode bloquear a fala durante a música). Toque em ▶ Ouvir em Edições do projeto para liberar, ou grave a sua voz em MINHA VOZ — a gravação toca sempre, sem depender da voz do aparelho.`
+      );
+    };
+    utterance.onstart = () => {
+      started = true;
+      guideSpeechFailedWarned.current = false;
+    };
+    utterance.onend = () => {
+      if (guideUtteranceRef.current === utterance) {
+        guideUtteranceRef.current = null;
+      }
+      // No iPad a fala pode interromper a sessão de áudio e pausar
+      // as faixas no corte da parte: retomar o contexto ao terminar.
+      const context = audioContext.current;
+      if (context && context.state !== "running" && playingRef.current) {
+        void context.resume().catch(() => undefined);
+      }
+    };
+    utterance.onerror = (event) => {
+      if (event.error !== "interrupted" && event.error !== "canceled") {
+        warnIfBlocked();
+      }
+    };
+    // Guardar viva até o fim (coleta no iOS calava a fala).
+    guideUtteranceRef.current = utterance;
+    if (guideSpeechTimerRef.current !== null) {
+      window.clearTimeout(guideSpeechTimerRef.current);
+      guideSpeechTimerRef.current = null;
+    }
+    const speakNow = () => {
+      try {
+        if (synth.paused) synth.resume();
+      } catch {
+        /* segue para o speak */
+      }
+      synth.speak(utterance);
+      // Se em 1,2 s a fala nem começou nem está na fila, o aparelho
+      // bloqueou: avisar em vez de ficar mudo sem explicação.
+      window.setTimeout(() => {
+        if (!started && !synth.speaking && !synth.pending) warnIfBlocked();
+      }, 1200);
+    };
+    if (synth.speaking || synth.pending) {
+      // Cancelar e falar no mesmo instante cala a fala no iOS:
+      // cancela a anterior e espera um respiro antes de falar.
+      synth.cancel();
+      guideSpeechTimerRef.current = window.setTimeout(speakNow, 90);
+    } else {
+      speakNow();
+    }
   };
 
   const speakSectionIfGuideOn = (name: string, markerId?: string) => {
@@ -4698,6 +4990,30 @@ export default function App() {
     }
   };
 
+  /* iPad/iOS: a fala só é liberada depois de um toque da pessoa.
+     Se a voz guia já veio ligada de outra sessão, o primeiro toque
+     em qualquer lugar libera a fala (utterance muda, volume 0),
+     para o anúncio durante a música não nascer bloqueado. */
+  const guideSpeechPrimed = useRef(false);
+  useEffect(() => {
+    const prime = () => {
+      if (guideSpeechPrimed.current) return;
+      if (!voiceGuideRef.current.enabled) return;
+      if (!("speechSynthesis" in window)) return;
+      guideSpeechPrimed.current = true;
+      try {
+        const unlock = new SpeechSynthesisUtterance(" ");
+        unlock.volume = 0;
+        unlock.lang = "pt-BR";
+        window.speechSynthesis.speak(unlock);
+      } catch {
+        /* sem fala neste aparelho: o aviso aparece ao anunciar */
+      }
+    };
+    window.addEventListener("pointerdown", prime);
+    return () => window.removeEventListener("pointerdown", prime);
+  }, []);
+
   const toggleVoiceGuide = (enabled: boolean) => {
     setVoiceGuide((old) => ({ ...old, enabled }));
     lastAnnouncedSectionId.current = null;
@@ -4817,7 +5133,7 @@ export default function App() {
       configureMasterChannels(context, master, detected);
       master.gain.value = volumeMaster;
       const analyser = context.createAnalyser();
-      analyser.fftSize = 2048;
+      analyser.fftSize = 512;
       // Analyser fora da série: master vai direto ao destino e o
       // medidor escuta de lado (com ganho 0 para ser processado).
       // Assim nenhum nó de medição pode derrubar um canal do som.
@@ -5068,6 +5384,17 @@ export default function App() {
     inputInfo?.measuredLatencyMs ?? null
   );
   useEffect(() => {
+    try {
+      localStorage.setItem("multimusic-pad-fx", JSON.stringify(padFx));
+    } catch {
+      /* sem armazenamento: EQ do PAD vale nesta sessão */
+    }
+    const context = audioContext.current;
+    if (context && padNodes.current) {
+      padNodes.current.fx.setFx(padFx, context.currentTime);
+    }
+  }, [padFx]);
+  useEffect(() => {
     if (!pad.enabled) {
       const nodes = padNodes.current;
       if (nodes && audioContext.current) {
@@ -5095,17 +5422,22 @@ export default function App() {
         nodes.graph.stop(now + 1.4);
       }
       const channelGain = context.createGain();
+      const fx = createFxChain(context, padFxRef.current);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 512;
       const pan = createPanChain(context, pad.pan, 2);
       const output = createOutputRouter(
         context,
         outputRoutesRef.current[PAD_ROUTE_KEY] ?? "principal",
         maxOutputChannelsRef.current
       );
-      channelGain.connect(pan.input);
+      channelGain.connect(fx.input);
+      fx.output.connect(pan.input);
+      fx.output.connect(analyser);
       pan.output.connect(output.input);
       output.output.connect(masterGainRef.current ?? context.destination);
       const graph = buildPadGraph(context, padRootPc, padMode, channelGain, pad.padType);
-      nodes = { graph, channelGain, pan, output, mode: padMode, padType: pad.padType };
+      nodes = { graph, fx, analyser, channelGain, pan, output, mode: padMode, padType: pad.padType };
       padNodes.current = nodes;
     }
     // Tom resultante mudou (ex.: Lá -> Sol): frequências deslizam
@@ -5602,6 +5934,12 @@ export default function App() {
     const pb = playback.current;
     const context = audioContext.current;
     if (!pb || !context) return;
+    // iPad: a fala da voz guia (ou outra interrupção da sessão de
+    // áudio) pode suspender o contexto bem no corte da parte e a
+    // música "para". Retomar na hora, sem a pessoa precisar tocar.
+    if (context.state !== "running") {
+      void context.resume().catch(() => undefined);
+    }
     const elapsedMusical = (context.currentTime - pb.ctxStart) * pb.rate;
     if (Number.isFinite(pb.wall) && elapsedMusical >= pb.wall) {
       finishPlayback();
@@ -5659,18 +5997,34 @@ export default function App() {
     const clips: Record<string, boolean> = {};
     const now = performance.now();
     nodes.current.forEach((n, id) => {
-      meters[id] = rmsLevel(n.analyser);
+      // Quantizado nos 24 segmentos do LED: valor igual não
+      // redesenha o canal inteiro a cada tique.
+      meters[id] = Math.round(rmsLevel(n.analyser) * 24) / 24;
       if (peakLevel() >= 0.999) clipHoldRef.current[id] = now + 1000;
       clips[id] = (clipHoldRef.current[id] ?? 0) > now;
     });
-    setTrackMeters(meters);
-    setTrackClips(clips);
-    setMasterMeter(rmsLevel(masterAnalyserRef.current));
+    setTrackMeters((old) =>
+      Object.keys(meters).length === Object.keys(old).length &&
+      Object.entries(meters).every(([id, v]) => old[id] === v)
+        ? old
+        : meters
+    );
+    setTrackClips((old) =>
+      Object.keys(clips).length === Object.keys(old).length &&
+      Object.entries(clips).every(([id, v]) => old[id] === v)
+        ? old
+        : clips
+    );
+    setMasterMeter(
+      Math.round(rmsLevel(masterAnalyserRef.current) * 24) / 24
+    );
     if (fxPanel) {
       const chain =
         fxPanel.kind === "master"
           ? masterFxChainRef.current
-          : nodes.current.get(fxPanel.trackId)?.fx ?? null;
+          : fxPanel.kind === "pad"
+            ? padNodes.current?.fx ?? null
+            : nodes.current.get(fxPanel.trackId)?.fx ?? null;
       setFxReduction(chain ? chain.reductionDb() : 0);
     }
     if (peakLevel() >= 0.999) clipHoldRef.current.master = now + 1000;
@@ -5714,6 +6068,93 @@ export default function App() {
       fadeOut: edit.fadeOut,
       repeatUntil: edit.repeatUntil ?? 0,
     });
+  };
+
+  /**
+   * Reordenar faixas: uma ordem só para as pistas de cima e o mixer
+   * de baixo. Quem cair na posição 1 vira a principal (selo
+   * acompanha); edição/EQ/saídas/repetições são por faixa, então
+   * nada muda no som — nem precisa reiniciar o play.
+   */
+  const reorderTrackTo = (trackId: string, targetIndex: number): boolean => {
+    const current = tracksRefEarly.current;
+    const from = current.findIndex((t) => t.id === trackId);
+    if (from < 0) return false;
+    const next = moveTrackToIndex(current, trackId, targetIndex);
+    if (next.every((t, i) => t.id === current[i].id)) return false;
+    setTracks(next);
+    return true;
+  };
+  const finishReorder = (track: Track, startIndex: number) => {
+    setReorderDragId(null);
+    const endIndex = tracksRefEarly.current.findIndex((t) => t.id === track.id);
+    if (endIndex < 0 || endIndex === startIndex) return;
+    showStatus(
+      "success",
+      endIndex === 0
+        ? `“${track.name}” agora é a faixa 1, a principal.`
+        : `“${track.name}” agora é a faixa ${endIndex + 1}.`
+    );
+  };
+  /**
+   * Arrasto de reordenação a partir das pistas (vertical) ou do
+   * mixer (horizontal): mede os centros das outras faixas a cada
+   * movimento e reordena ao vivo, então a outra superfície reflete
+   * na hora. `measure` devolve os centros na ordem atual.
+   */
+  const startReorderDrag = (
+    e: React.PointerEvent,
+    track: Track,
+    axis: "x" | "y",
+    measure: (pointer: number) => { id: string; center: number }[]
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startIndex = tracksRefEarly.current.findIndex((t) => t.id === track.id);
+    let undoPushed = false;
+    let moved = false;
+    laneDragActive.current = true;
+    setReorderDragId(track.id);
+    const move = (ev: PointerEvent) => {
+      const pointer = axis === "y" ? ev.clientY : ev.clientX;
+      const others = measure(pointer)
+        .filter((m) => m.id !== track.id)
+        .map((m) => m.center);
+      if (others.length === 0) return;
+      const target = reorderTargetIndex(others, pointer);
+      const before = tracksRefEarly.current.findIndex((t) => t.id === track.id);
+      if (target === before) return;
+      if (!undoPushed) {
+        pushEditUndo();
+        undoPushed = true;
+      }
+      if (reorderTrackTo(track.id, target)) {
+        moved = true;
+        try { navigator.vibrate?.(8); } catch { /* sem vibração */ }
+      }
+    };
+    const cleanup = () => {
+      laneDragActive.current = false;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (cancelLaneDragRef.current === cancel) cancelLaneDragRef.current = null;
+    };
+    const up = () => {
+      cleanup();
+      if (moved) finishReorder(track, startIndex);
+      else setReorderDragId(null);
+    };
+    // Pinça começando no meio: volta para a ordem de antes.
+    const cancel = () => {
+      cleanup();
+      reorderTrackTo(track.id, startIndex);
+      setReorderDragId(null);
+    };
+    cancelLaneDragRef.current = cancel;
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
 
   /**
@@ -6565,8 +7006,12 @@ export default function App() {
       if (id !== keepId) preloadCache.current.delete(id);
     });
     if (nextIdx === null) return;
-    const next = songs[nextIdx];
-    if (next.needsImport || next.files.length === 0) return;
+    let next = songs[nextIdx];
+    if (next.needsImport || next.files.length === 0) {
+      await hydrateLiveSongs();
+      next = liveRef.current.songs[nextIdx];
+      if (!next || next.needsImport || next.files.length === 0) return;
+    }
     if (preloadCache.current.has(next.id)) return;
     const currentMemory = tracksRef.current.reduce(
       (sum, t) => sum + t.memoryBytes,
@@ -6621,13 +7066,85 @@ export default function App() {
     }
   };
 
+  /* Biblioteca do ao vivo usa os áudios do projeto salvo: música
+     restaurada sem arquivos procura o projeto com os áudios
+     guardados (vínculo, mesmos arquivos ou mesmo nome) e carrega
+     deles. Reimportar só se realmente não houver áudio guardado. */
+  const liveHydratingRef = useRef<Promise<void> | null>(null);
+  const hydrateLiveSongs = (): Promise<void> => {
+    if (liveHydratingRef.current) return liveHydratingRef.current;
+    const run = (async () => {
+      const pending = liveRef.current.songs.filter(
+        (song) => song.needsImport || song.files.length === 0
+      );
+      if (pending.length === 0) return;
+      let projects: StoredProjectMeta[] = [];
+      try {
+        projects = await listStoredProjects(true);
+      } catch {
+        return;
+      }
+      for (const song of pending) {
+        const match = findStoredProjectForSong(song, projects);
+        if (!match) continue;
+        try {
+          const files = await loadStoredProjectAudios(match.id);
+          if (files.length === 0) continue;
+          setLiveSongs((old) =>
+            old.map((s) =>
+              s.id === song.id
+                ? {
+                    ...s,
+                    files,
+                    fileNames: files.map((f) => f.name),
+                    needsImport: false,
+                    projectId: match.id,
+                  }
+                : s
+            )
+          );
+          liveRef.current.songs = liveRef.current.songs.map((s) =>
+            s.id === song.id
+              ? {
+                  ...s,
+                  files,
+                  fileNames: files.map((f) => f.name),
+                  needsImport: false,
+                  projectId: match.id,
+                }
+              : s
+          );
+        } catch {
+          /* sem áudio guardado acessível: segue pedindo reimportar */
+        }
+      }
+    })();
+    liveHydratingRef.current = run.finally(() => {
+      liveHydratingRef.current = null;
+    });
+    return liveHydratingRef.current;
+  };
+  useEffect(() => {
+    if (screen === "aovivo") {
+      // Nova chance para a capa automática (ex.: estava sem internet).
+      coverAttempts.current.clear();
+      void hydrateLiveSongs();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen]);
+
   const loadSong = async (
     index: number,
     autoplay: boolean,
     reason?: string
   ): Promise<boolean> => {
-    const song = liveRef.current.songs[index];
+    let song = liveRef.current.songs[index];
     if (!song) return false;
+    if (song.needsImport || song.files.length === 0) {
+      await hydrateLiveSongs();
+      song = liveRef.current.songs[index];
+      if (!song) return false;
+    }
     if (song.needsImport || song.files.length === 0) {
       showStatus(
         "error",
@@ -6798,6 +7315,43 @@ export default function App() {
     return { valid, report, duration, memory };
   };
 
+  /* Guarda os áudios da música da biblioteca no aparelho (registro
+     só do ao vivo, fora da lista de Projetos salvos), para reabrir e
+     tocar sem reimportar. Se não couber, avisa sem perder a música. */
+  const persistLiveSongAudios = async (song: LiveSong, files: File[]) => {
+    const storageId = song.projectId ?? `aovivo-${song.id}`;
+    try {
+      await saveStoredProjectAudios(
+        storageId,
+        files.map((f) => ({ name: f.name, blob: f }))
+      );
+      await saveStoredProjectMeta({
+        id: storageId,
+        name: song.name,
+        coverUrl: song.coverUrl,
+        coverManual: song.coverManual,
+        savedAt: Date.now(),
+        audioBytes: totalAudioBytes(files),
+        audioSaved: true,
+        trackCount: files.length,
+        snapshot: {
+          tracks: files.map((f) => ({ fileName: f.name })),
+        },
+        liveOnly: true,
+      });
+      setLiveSongs((old) =>
+        old.map((s) =>
+          s.id === song.id ? { ...s, projectId: storageId } : s
+        )
+      );
+    } catch {
+      showStatus(
+        "info",
+        `Não coube guardar os áudios de “${song.name}” neste aparelho: nesta sessão toca normal, mas ao reabrir pode pedir reimportar.`
+      );
+    }
+  };
+
   const handleSongFiles = async (files: FileList | null) => {
     const action = pendingSongFiles.current;
     pendingSongFiles.current = null;
@@ -6832,11 +7386,13 @@ export default function App() {
           duration: measured.duration,
           memoryBytes: measured.memory,
           needsImport: false,
+          projectId: null,
           coverUrl: null,
           coverManual: false,
           coverAutoName: null,
         };
         setLiveSongs((old) => [...old, song]);
+        void persistLiveSongAudios(song, measured.valid);
         showStatus(
           "success",
           `“${song.name}” entrou na biblioteca de arquivos prontos com ${measured.valid.length} faixa(s) (${formatTime(measured.duration)}). Renomeie na lista se quiser.${measured.report.length ? ` ${measured.report.join(" ")}` : ""}`
@@ -6856,6 +7412,10 @@ export default function App() {
               : s
           )
         );
+        const reimported = liveRef.current.songs.find(
+          (s) => s.id === action.id
+        );
+        if (reimported) void persistLiveSongAudios(reimported, measured.valid);
         preloadCache.current.delete(action.id);
         showStatus(
           "success",
@@ -7132,7 +7692,9 @@ export default function App() {
       const padGain = offline.createGain();
       padGain.gain.value = pad.mute ? 0 : pad.volume;
       const padPan = createPanChain(offline, pad.pan, 2);
-      padGain.connect(padPan.input);
+      const padFxChain = createFxChain(offline, padFx);
+      padGain.connect(padFxChain.input);
+      padFxChain.output.connect(padPan.input);
       padPan.output.connect(master);
       const graph = buildPadGraph(offline, padRootPc, padMode, padGain, pad.padType);
       const fade = Math.min(1.2, seconds / 4);
@@ -7384,7 +7946,15 @@ export default function App() {
     const hasSolo =
       tracks.some((t) => t.solo && !t.mute) ||
       (voiceGuide.enabled && voiceGuide.solo && !voiceGuide.mute);
-    const ctxStart = context.currentTime + (useRealtime ? 0.03 : 0.05);
+    // Folga proporcional ao nº de faixas: montar a cadeia de cada
+    // uma leva tempo no celular; sem folga, as últimas faixas
+    // nasciam atrasadas em relação às primeiras (ruído/flam no
+    // começo do play). Com a folga, todas começam juntas.
+    const startLead = Math.min(
+      0.3,
+      (useRealtime ? 0.05 : 0.07) + tracks.length * 0.012
+    );
+    const ctxStart = context.currentTime + startLead;
     if (useRealtime) {
       setStretching(null);
       setStretchError(null);
@@ -7410,7 +7980,7 @@ export default function App() {
       const gain = context.createGain();
       const pan = createPanChain(context, track.pan, buffer.numberOfChannels);
       const analyser = context.createAnalyser();
-      analyser.fftSize = 2048;
+      analyser.fftSize = 512;
       const audible = !track.mute && (!hasSolo || track.solo);
       gain.gain.value = audible ? track.volume : 0;
       const output = createOutputRouter(
@@ -8363,7 +8933,7 @@ export default function App() {
     }
   };
 
-  const commitSeek = (value: number) => {
+  const commitSeek = (value: number, opts?: { play?: boolean }) => {
     scrubRef.current = null;
     setScrub(null);
     if (tracks.length === 0) return;
@@ -8378,10 +8948,19 @@ export default function App() {
     const section = sectionAtPosition(sortedMarkers, value);
     if (section) {
       lastAnnouncedSectionId.current = section.id;
+      // Já falou aqui: o anúncio durante a música não repete a mesma
+      // parte ao começar a tocar nela.
+      const ann = announcementsRef.current.find(
+        (a) => a.markerId === section.id
+      );
+      if (ann) spokenAnnouncementIds.current.add(ann.id);
       speakSectionIfGuideOn(section.name, section.id);
     }
-    if (playing) {
-      void playAudio(value, `Posição alterada para ${formatTime(value)}.`);
+    if (playing || opts?.play) {
+      // Clicar numa parte pula para lá E toca até o fim da música
+      // (repetições programadas continuam valendo), sem parar no
+      // próximo corte.
+      void playAudio(value, `Tocando a partir de ${formatTime(value)} até o fim.`);
     } else {
       setPosition(value);
       showStatus(
@@ -8514,7 +9093,7 @@ export default function App() {
         : what === "cut-start"
           ? principal
             ? normalizeClipEdit(
-                { ...clip, offset: 0, trimStart: clip.trimStart + delta },
+                { ...clip, trimStart: clip.trimStart + delta },
                 current.duration
               )
             : trimClipStart(clip, delta, current.duration)
@@ -8935,7 +9514,7 @@ export default function App() {
                 ...song,
                 name: cleanName,
                 coverUrl,
-                coverManual: true,
+                coverManual,
                 coverAutoName: null,
               }
             : song
@@ -9043,6 +9622,54 @@ export default function App() {
       );
   };
 
+  // Capa do álbum automática ao nomear o projeto: digitou o nome da
+  // música, busca sozinho (sem precisar tocar em "Buscar capa").
+  // Capa escolhida da galeria/pronta (manual) nunca é sobrescrita.
+  const sheetCoverAttempt = useRef<string>("");
+  useEffect(() => {
+    if (!projectSheet || projectSheet.coverManual) return;
+    const name = projectSheet.name.trim();
+    if (
+      name.length < 3 ||
+      name === "Meu projeto" ||
+      sheetCoverAttempt.current === name
+    )
+      return;
+    const timer = window.setTimeout(() => {
+      sheetCoverAttempt.current = name;
+      fetch(coverSearchUrl(name))
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error("rede"))))
+        .then((raw) => {
+          const options = parseCoverResults(raw);
+          if (options.length === 0) {
+            showStatus(
+              "info",
+              `Nenhuma capa encontrada para “${name}”. A capa gerada pelo nome continua valendo; confira o nome (vale “música – artista”).`
+            );
+            return;
+          }
+          setProjectSheet((old) =>
+            old && !old.coverManual && old.name.trim() === name
+              ? { ...old, coverUrl: options[0].coverUrl, coverManual: true }
+              : old
+          );
+          showStatus(
+            "success",
+            `Capa encontrada pelo nome: ${options[0].trackName} — ${options[0].artistName}.`
+          );
+        })
+        .catch(() => {
+          sheetCoverAttempt.current = "";
+          showStatus(
+            "info",
+            "Não consegui buscar a capa agora (sem internet?). A capa gerada pelo nome continua valendo."
+          );
+        });
+    }, 900);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectSheet?.name, projectSheet?.coverManual]);
+
   /** Leva o projeto atual ao Modo ao vivo com o mesmo nome e capa. */
   const addProjectToLive = () => {
     if (tracks.length === 0) {
@@ -9062,11 +9689,24 @@ export default function App() {
       duration: duration > 0 ? duration : null,
       memoryBytes: tracks.reduce((sum, t) => sum + t.memoryBytes, 0),
       needsImport: false,
+      projectId: currentProjectId.current,
       coverUrl: projectCover ?? generateProjectCover(name),
-      coverManual: true,
+      // Capa gerada pelo nome não é escolha manual: a busca da capa
+      // do álbum pelo nome continua valendo no ao vivo.
+      coverManual: projectCoverManual,
       coverAutoName: null,
     };
     setLiveSongs((old) => [...old, song]);
+    // Garante os áudios guardados no projeto salvo: ao reabrir, o ao
+    // vivo toca sem reimportar.
+    void saveProjectNow(false).then(() => {
+      const pid = currentProjectId.current;
+      if (pid) {
+        setLiveSongs((old) =>
+          old.map((s) => (s.id === song.id ? { ...s, projectId: pid } : s))
+        );
+      }
+    });
     showStatus(
       "success",
       `“${name}” entrou no Modo ao vivo com o mesmo nome e a mesma capa.`
@@ -9194,7 +9834,8 @@ export default function App() {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, songView, tracks.length === 0]);
   // Linha estilo CapCut começando no canto esquerdo: a rolagem segue
   // a posição limitada entre 0 e (largura − tela) — linha do play do
   // canto ao centro, fixa no centro no meio, centro ao canto no fim.
@@ -9238,7 +9879,8 @@ export default function App() {
       laneScrollAnim.current = k < 1 ? requestAnimationFrame(step) : null;
     };
     laneScrollAnim.current = requestAnimationFrame(step);
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayPosition, duration, laneBaseWidth, laneZoomX, playing, tracks.length, laneEditMode]);
   const currentMusical = musicalPosition(
     displayPosition,
     originalBpm,
@@ -9286,8 +9928,11 @@ export default function App() {
         });
   // Onda principal da mesa (vista "onda"): soma dos picos das faixas
   // com resolução maior que a da página Edições do projeto.
-  const songPeaks =
-    tracks.length === 0 || duration <= 0
+  // Memoizado: 220 pontos x todas as faixas a cada tique do play
+  // era conta refeita 10x/s sem mudar nada entre um tique e outro.
+  const songPeaks = useMemo(
+    () =>
+      tracks.length === 0 || duration <= 0
       ? Array.from({ length: 220 }, () => 0)
       : Array.from({ length: 220 }, (_, i) => {
           const time = ((i + 0.5) / 220) * duration;
@@ -9307,7 +9952,9 @@ export default function App() {
               return t.peaks[idx] ?? 0;
             })
           );
-        });
+        }),
+    [tracks, duration]
+  );
   const songSections = sectionRanges(sortedMarkers, duration);
   const currentSection = currentSectionId(songSections, displayPosition);
   // Edição aberta (opções/modo) mostra as faixas: nada escondido.
@@ -9371,9 +10018,13 @@ export default function App() {
 
   // Canal escolhido na página EQ (mesmo estado do painel; sem
   // duplicar ajuste). Sem escolha válida, primeira faixa ou Master.
-  const eqSelection: { kind: "track"; trackId: string } | { kind: "master" } =
+  const eqSelection:
+    | { kind: "track"; trackId: string }
+    | { kind: "master" }
+    | { kind: "pad" } =
     fxPanel &&
     (fxPanel.kind === "master" ||
+      fxPanel.kind === "pad" ||
       tracks.some((t) => t.id === (fxPanel as { trackId: string }).trackId))
       ? fxPanel
       : tracks[0]
@@ -9396,7 +10047,7 @@ export default function App() {
     {
       id: "eq",
       label: "EQ",
-      description: "Equalizador e compressor de cada canal e do Master",
+      description: "Equalizador e compressor de cada canal, do PAD e do projeto geral",
     },
     {
       id: "saidas",
@@ -9473,6 +10124,66 @@ export default function App() {
     void openStoredProject(meta);
   };
 
+  /* Mandar projeto salvo direto para o Modo ao vivo, já com os
+     áudios guardados (sem reimportar), respeitando o máximo de 6. */
+  const sendSavedProjectToLive = async (meta: StoredProjectMeta) => {
+    if (!meta.audioSaved) {
+      showStatus(
+        "error",
+        `“${meta.name}” está sem áudios guardados neste aparelho, então não dá para mandar ao ao vivo ainda. Abra o projeto, importe as faixas e salve — aí ele entra no ao vivo sem reimportar.`
+      );
+      return;
+    }
+    if (liveSongs.some((song) => song.projectId === meta.id)) {
+      showStatus("info", `“${meta.name}” já está na biblioteca do Modo ao vivo.`);
+      setScreen("aovivo");
+      return;
+    }
+    if (!canAddToLiveLibrary(liveSongs.length)) {
+      showStatus(
+        "error",
+        `${LIVE_LIBRARY_FULL_MESSAGE} Remova uma música da biblioteca para mandar “${meta.name}”.`
+      );
+      return;
+    }
+    try {
+      const files = await loadStoredProjectAudios(meta.id);
+      if (files.length === 0) {
+        showStatus(
+          "error",
+          `Os áudios de “${meta.name}” não foram encontrados neste aparelho. Abra o projeto e salve de novo para mandar ao ao vivo.`
+        );
+        return;
+      }
+      const song: LiveSong = {
+        id: newId(),
+        name: meta.name,
+        files,
+        fileNames: files.map((f) => f.name),
+        duration: null,
+        memoryBytes: meta.audioBytes,
+        needsImport: false,
+        projectId: meta.id,
+        coverUrl: meta.coverUrl ?? generateProjectCover(meta.name),
+        coverManual: meta.coverManual,
+        coverAutoName: null,
+      };
+      setLiveSongs((old) =>
+        canAddToLiveLibrary(old.length) ? [...old, song] : old
+      );
+      showStatus(
+        "success",
+        `“${meta.name}” entrou no Modo ao vivo com os áudios guardados — sem reimportar.`
+      );
+      setScreen("aovivo");
+    } catch {
+      showStatus(
+        "error",
+        `Não consegui ler os áudios guardados de “${meta.name}” neste aparelho.`
+      );
+    }
+  };
+
   const startNewProjectFromMenu = () => {
     openNewProjectSheet();
   };
@@ -9506,21 +10217,161 @@ export default function App() {
       DEMO_MARKERS.map((m) => ({ id: newId(), name: m.name, time: m.time, end: m.end, manual: true }))
     );
     showStatus("success", "Projeto de exemplo pronto: aperte o play e mexa em tudo. Para voltar ao original, toque em ↺ Exemplo original.");
-    if (withTutorial) setTutorialStep(0);
+    if (withTutorial) {
+      setTutorialTopicId("exemplo");
+      setTutorialStep(0);
+    }
   };
 
-  const TUTORIAL_STEPS = [
-    { title: "Bem-vindo ao MultiMusic Studio", body: "Este é o projeto de exemplo: uma música com faixas separadas, já mixada. Vamos passar pelas funções principais em passos curtos.", where: "Botão ▶ play" },
-    { title: "Importar arquivos", body: "No seu projeto, toque em Importar arquivos e escolha os áudios (WAV, MP3, M4A, OGG...). Cada arquivo vira um canal da mesa.", where: "Importar arquivos, no topo" },
-    { title: "Play e partes da música", body: "A onda mostra as partes coloridas: Intro, Verso, Refrão, Ponte e Final. Toque numa parte para pular para ela, arraste para buscar.", where: "Onda da música, no meio" },
-    { title: "Mixer", body: "Embaixo ficam os canais: volume no fader, pan, MUTE, SOLO e RPT. O MASTER fica fixo à esquerda. Toque no número de dB para digitar o volume.", where: "Canais embaixo" },
-    { title: "Mover e cortar faixas", body: "Na vista Faixas, toque numa faixa: aparecem Mover, Cortar, Esticar, Dividir, Fade, Duplicar e Excluir na barra do play. Arraste o bloco e as bordas.", where: "Botão Faixas, acima da onda" },
-    { title: "BPM e tom", body: "Na engrenagem, Tempo/Tom muda a velocidade sem mudar o tom, e o tom pelo nome (Am, G, C...) sem mudar a velocidade. Cada um só vale com seu quadrado marcado.", where: "Engrenagem → Tempo/Tom" },
-    { title: "EQ e compressor", body: "Na engrenagem, a página EQ tem gráfico grande: arraste o ponto azul HPF para o corte de graves (20 Hz a 1 kHz), os pontos coloridos das bandas e ajuste FREQ, Q e GAIN nos faders embaixo. A aba COMP é o compressor: escolha o tipo (Limpo, Suave, Rápido, Válvula ou Cola) e ajuste threshold, ratio, attack e release.", where: "Engrenagem → EQ" },
-    { title: "Gravar em Criar faixa", body: "Gravar é em Criar faixa, no menu: contagem falada 1-2-3-4, linha com os picos do som, até 5 faixas de 7 minutos, ouvindo as faixas ou individual.", where: "Menu → Criar faixa" },
-    { title: "Salvar e Modo ao vivo", body: "O projeto salva com os áudios neste aparelho (automático ou manual nas Configurações). No Modo ao vivo, monte a sequência do show e uma música entra na outra sozinha.", where: "Menu → Modo ao vivo" },
-    { title: "Agora é com você", body: "Teste por você mesmo neste projeto de exemplo: mexa em tudo, sem travas. Se bagunçar, um toque em ↺ Exemplo original volta tudo ao começo.", where: "Botão Testar agora" },
-  ];
+
+  /* Tutorial interativo: menu igual ao principal para escolher onde
+     tem dúvida; ao escolher, guia dentro da página destacando o
+     elemento e avançando quando a pessoa toca nele de verdade.
+     Nunca apaga o projeto dela: Novo projeto/Exemplo só guiam na
+     mesa atual (exemplo só carrega se a mesa estiver vazia). */
+  const startTutorialTopic = (id: TutorialTopicId) => {
+    setTutorialTopicId(id);
+    setTutorialStep(0);
+    if (id === "novo") {
+      goToDesk("mixer");
+    } else if (id === "exemplo") {
+      if (tracks.length === 0) {
+        void openDemoProject(false);
+      } else {
+        goToDesk("mixer");
+      }
+    } else if (id === "salvos") {
+      refreshProjects();
+      setScreen("salvos");
+    } else if (id === "criar") {
+      setScreen("criar");
+    } else if (id === "aovivo") {
+      setScreen("aovivo");
+    } else if (id === "pro") {
+      setScreen("pro");
+    } else if (id === "configuracoes") {
+      setScreen("configuracoes");
+    } else {
+      const tab: TabId =
+        id === "edicoes"
+          ? "linha-do-tempo"
+          : id === "tempo"
+            ? "tempo"
+            : id === "eq"
+              ? "eq"
+              : id === "saidas"
+                ? "saidas"
+                : "projeto";
+      goToDesk(tab);
+      openDeskPage(tab);
+    }
+  };
+  const tutorialCurrent =
+    tutorialStep !== null
+      ? tutorialTopic(tutorialTopicId).steps[tutorialStep] ?? null
+      : null;
+  const findTutorialTarget = (): HTMLElement | null => {
+    if (!tutorialCurrent) return null;
+    const visible = (el: Element): el is HTMLElement => {
+      const r = (el as HTMLElement).getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    if (tutorialCurrent.sel) {
+      for (const el of Array.from(
+        document.querySelectorAll(tutorialCurrent.sel)
+      )) {
+        if (visible(el) && !el.closest(".tutorial-card")) return el;
+      }
+    }
+    if (tutorialCurrent.text) {
+      const wanted = tutorialCurrent.text.toLowerCase();
+      const candidates = Array.from(
+        document.querySelectorAll(
+          "button, label, h2, h3, [role='radio'], input, select"
+        )
+      ).filter(
+        (el) =>
+          visible(el) &&
+          !el.closest(".tutorial-card") &&
+          ((el.textContent || "") +
+            " " +
+            (el.getAttribute("aria-label") || ""))
+            .toLowerCase()
+            .includes(wanted)
+      ) as HTMLElement[];
+      candidates.sort(
+        (a, b) =>
+          a.getBoundingClientRect().width * a.getBoundingClientRect().height -
+          b.getBoundingClientRect().width * b.getBoundingClientRect().height
+      );
+      if (candidates[0]) return candidates[0];
+    }
+    return null;
+  };
+  // Destaque acompanha o elemento (rolagem, rotação, página nova).
+  useEffect(() => {
+    if (tutorialStep === null) {
+      setTutorialRect(null);
+      return;
+    }
+    let first = true;
+    const update = () => {
+      const el = findTutorialTarget();
+      if (!el) {
+        setTutorialRect(null);
+        return;
+      }
+      if (first) {
+        first = false;
+        const r = el.getBoundingClientRect();
+        if (r.top < 70 || r.bottom > window.innerHeight - 190) {
+          el.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      }
+      const r = el.getBoundingClientRect();
+      setTutorialRect((old) =>
+        old &&
+        Math.abs(old.left - r.left) < 1 &&
+        Math.abs(old.top - r.top) < 1 &&
+        Math.abs(old.width - r.width) < 1 &&
+        Math.abs(old.height - r.height) < 1
+          ? old
+          : { left: r.left, top: r.top, width: r.width, height: r.height }
+      );
+    };
+    update();
+    const timer = window.setInterval(update, 300);
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tutorialStep, tutorialTopicId, screen, activeTab]);
+  // Avança quando a pessoa toca no elemento destacado de verdade.
+  useEffect(() => {
+    if (tutorialStep === null || !tutorialCurrent) return;
+    if (tutorialCurrent.advanceOnTap === false) return;
+    const onClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || target.closest(".tutorial-card")) return;
+      const el = findTutorialTarget();
+      if (el && (el === target || el.contains(target))) {
+        window.setTimeout(() => {
+          setTutorialStep((old) => {
+            if (old === null) return null;
+            const total = tutorialTopic(tutorialTopicId).steps.length;
+            return old + 1 < total ? old + 1 : old;
+          });
+        }, 400);
+      }
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tutorialStep, tutorialTopicId, screen, activeTab]);
 
   /** Som curto de abertura, sintetizado e disparado pelo toque de entrar. */
   const playIntroSound = async () => {
@@ -9755,7 +10606,10 @@ export default function App() {
      FREQ/Q/GAIN embaixo do gráfico; compressor com gráfico de transferência
      azul, ponto de threshold arrastável, faders RATIO/ATTACK/
      RELEASE/GAIN e medidores IN/OUT/COMP. */
-  type FxSelection = { kind: "track"; trackId: string } | { kind: "master" };
+  type FxSelection =
+    | { kind: "track"; trackId: string }
+    | { kind: "master" }
+    | { kind: "pad" };
   const fxPanelRender = (selection: FxSelection | null, embedded = false) => {
     if (!selection) return null;
     const track =
@@ -9763,12 +10617,22 @@ export default function App() {
         ? tracks.find((t) => t.id === selection.trackId)
         : undefined;
     if (selection.kind === "track" && !track) return null;
-    const fx = track ? fxForTrack(track) : masterFx;
-    const title = track ? track.name : "MASTER";
+    const fx = track
+      ? fxForTrack(track)
+      : selection.kind === "pad"
+        ? padFx
+        : masterFx;
+    const title = track
+      ? track.name
+      : selection.kind === "pad"
+        ? "PAD"
+        : "Projeto geral (Master)";
     const band = fx.bands[fxBand];
     const update = (next: ChannelFx) => {
       if (track) {
         setFxByTrack((old) => ({ ...old, [track.sourceName]: next }));
+      } else if (selection.kind === "pad") {
+        setPadFx(next);
       } else {
         setMasterFx(next);
       }
@@ -9786,8 +10650,24 @@ export default function App() {
     // acompanha retrato/paisagem para não sobrar faixa vazia.
     const portrait =
       typeof window !== "undefined" && window.innerHeight >= window.innerWidth;
-    const W = embedded ? (portrait ? 680 : 960) : 640;
-    const H = embedded ? (portrait ? 512 : 220) : 440;
+    const W =
+      fxGraphSize.eq.w > 40
+        ? fxGraphSize.eq.w
+        : embedded
+          ? portrait
+            ? 680
+            : 960
+          : 640;
+    const H =
+      fxGraphSize.eq.h > 40
+        ? fxGraphSize.eq.h
+        : embedded
+          ? portrait
+            ? 512
+            : 220
+          : 440;
+    // Unidade de desenho: pontos/texto acompanham a largura real.
+    const u = Math.max(0.45, Math.min(0.85, W / 760));
     const freqToX = (freq: number) =>
       (Math.log2(freq / 20) / Math.log2(16000 / 20)) * W;
     const gainToY = (gain: number) => H / 2 - (gain / 15) * (H / 2 - 18);
@@ -9865,14 +10745,25 @@ export default function App() {
     // Compressor: desenho largo e menos alto, igual ao EQ, para o
     // ponto T não deformar (preserveAspectRatio="none" só estica
     // sem oval quando a proporção do desenho bate com a da caixa).
-    const CW = W;
-    const CH = embedded ? (portrait ? 400 : 286) : 340;
+    const CW = fxGraphSize.comp.w > 40 ? fxGraphSize.comp.w : W;
+    const CH =
+      fxGraphSize.comp.h > 40
+        ? fxGraphSize.comp.h
+        : embedded
+          ? portrait
+            ? 400
+            : 286
+          : 340;
+    const uc = Math.max(0.45, Math.min(0.85, CW / 760));
     const compX = (db: number) => ((db + 60) / 60) * CW;
     const compY = (db: number) => CH - ((db + 60) / 72) * CH;
-    const tCx = Math.max(26, Math.min(CW - 26, compX(fx.threshold)));
+    const tCx = Math.max(26 * uc, Math.min(CW - 26 * uc, compX(fx.threshold)));
     const tCy = Math.max(
-      26,
-      Math.min(CH - 26, compY(Math.max(-60, Math.min(12, compOut(fx.threshold)))))
+      26 * uc,
+      Math.min(
+        CH - 26 * uc,
+        compY(Math.max(-60, Math.min(12, compOut(fx.threshold))))
+      )
     );
     const compPts = Array.from({ length: 61 }, (_, i) => {
       const inputDb = -60 + i;
@@ -9893,7 +10784,13 @@ export default function App() {
     };
     const meterDb = (level: number) =>
       level > 0.0001 ? Math.max(-60, 20 * Math.log10(level)) : -60;
-    const inLevel = track ? trackMeters[track.id] || 0 : masterMeter;
+    const inLevel = track
+      ? trackMeters[track.id] || 0
+      : selection.kind === "pad"
+        ? pad.enabled
+          ? Math.min(1, pad.volume * 0.55)
+          : 0
+        : masterMeter;
     const inDb = meterDb(inLevel);
     const outDb = Math.max(
       -60,
@@ -10004,6 +10901,10 @@ export default function App() {
             <>
               <div className="fx-stage">
                 <svg
+                  ref={(el) => {
+                    fxEqSvgRef.current = el;
+                    if (el) requestAnimationFrame(measureFxGraphs);
+                  }}
                   className="fx-graph"
                   viewBox={`0 0 ${W} ${H}`}
                   preserveAspectRatio="none"
@@ -10023,7 +10924,7 @@ export default function App() {
                     (freq) => (
                       <g key={freq}>
                         <line x1={freqToX(freq)} y1="0" x2={freqToX(freq)} y2={H} className="fx-grid" />
-                        <text x={freqToX(freq) + 3} y={H - 6} className="fx-axis">
+                        <text x={freqToX(freq) + 3} y={H - 6} className="fx-axis" style={{ fontSize: 15 * u }}>
                           {formatFreq(freq)}
                         </text>
                       </g>
@@ -10032,7 +10933,7 @@ export default function App() {
                   {[15, 0, -15].map((db) => (
                     <g key={db}>
                       <line x1="0" y1={gainToY(db)} x2={W} y2={gainToY(db)} className={db === 0 ? "fx-zero" : "fx-grid"} />
-                      <text x="6" y={gainToY(db) - 4} className="fx-axis">
+                      <text x="6" y={gainToY(db) - 4} className="fx-axis" style={{ fontSize: 15 * u }}>
                         {db > 0 ? `+${db}` : db}
                       </text>
                     </g>
@@ -10047,7 +10948,7 @@ export default function App() {
                     />
                   )}
                   <path d={curveFill} className="fx-curve-fill" />
-                  <path d={curve} className="fx-curve-white" fill="none" />
+                  <path d={curve} className="fx-curve-white" fill="none" style={{ strokeWidth: 3.5 * u }} />
                   {fx.hpfEnabled && (
                     <line
                       x1={freqToX(fx.hpfFreq)}
@@ -10061,7 +10962,7 @@ export default function App() {
                     <circle
                       cx={freqToX(fx.hpfFreq)}
                       cy={gainToY(fx.hpfEnabled ? -3 : 0)}
-                      r="27"
+                      r={27 * u}
                       className={`fx-hpf-point${fx.hpfEnabled ? "" : " fx-hpf-point-off"}`}
                     />
                     <text
@@ -10069,6 +10970,7 @@ export default function App() {
                       y={gainToY(fx.hpfEnabled ? -3 : 0) + 5}
                       textAnchor="middle"
                       className="fx-hpf-num"
+                      style={{ fontSize: 16 * u }}
                     >
                       HPF
                     </text>
@@ -10078,7 +10980,7 @@ export default function App() {
                       <circle
                         cx={freqToX(b.freq)}
                         cy={gainToY(fx.eqEnabled ? b.gain : 0)}
-                        r={i === fxBand ? 29 : 24}
+                        r={(i === fxBand ? 29 : 24) * u}
                         className={`fx-point fx-band-${i}${i === fxBand ? " fx-point-on" : ""}`}
                       />
                       <text
@@ -10086,6 +10988,7 @@ export default function App() {
                         y={gainToY(fx.eqEnabled ? b.gain : 0) + 6}
                         textAnchor="middle"
                         className="fx-point-num"
+                        style={{ fontSize: 19 * u }}
                       >
                         {i + 1}
                       </text>
@@ -10262,6 +11165,10 @@ export default function App() {
               </p>
               <div className="fx-stage fx-stage-comp">
                 <svg
+                  ref={(el) => {
+                    fxCompSvgRef.current = el;
+                    if (el) requestAnimationFrame(measureFxGraphs);
+                  }}
                   className="fx-graph fx-graph-comp"
                   viewBox={`0 0 ${CW} ${CH}`}
                   preserveAspectRatio="none"
@@ -10278,18 +11185,18 @@ export default function App() {
                   {[-60, -40, -20, 0].map((db) => (
                     <g key={db}>
                       <line x1={compX(db)} y1="0" x2={compX(db)} y2={CH} className="fx-grid" />
-                      <text x={compX(db) + 3} y={CH - 6} className="fx-axis">
+                      <text x={compX(db) + 3} y={CH - 6} className="fx-axis" style={{ fontSize: 15 * uc }}>
                         {db}
                       </text>
                       <line x1="0" y1={compY(db)} x2={CW} y2={compY(db)} className="fx-grid" />
                     </g>
                   ))}
                   <path d={compFill} className="fx-comp-fill" />
-                  <path d={compCurve} className="fx-comp-line" fill="none" />
+                  <path d={compCurve} className="fx-comp-line" fill="none" style={{ strokeWidth: 3.5 * uc }} />
                   <circle
                     cx={tCx}
                     cy={tCy}
-                    r="24"
+                    r={24 * uc}
                     className="fx-threshold-point"
                   />
                   <text
@@ -10297,6 +11204,7 @@ export default function App() {
                     y={tCy + 6}
                     textAnchor="middle"
                     className="fx-point-num"
+                    style={{ fontSize: 19 * uc }}
                   >
                     T
                   </text>
@@ -10967,19 +11875,11 @@ export default function App() {
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
-              <button className="menu-card" onClick={() => void openDemoProject(true)}>
-                <MenuIcon id="continuar" />
+              <button className="menu-card" onClick={() => setScreen("criar")}>
+                <MenuIcon id="criar" />
                 <span>
-                  <strong>Projeto de exemplo</strong>
-                  <small>Música pronta para testar, com tutorial</small>
-                </span>
-                <span className="menu-arrow" aria-hidden="true">→</span>
-              </button>
-              <button className="menu-card" onClick={() => setTutorialStep(0)}>
-                <MenuIcon id="pro" />
-                <span>
-                  <strong>Tutorial</strong>
-                  <small>Passo a passo das funções principais</small>
+                  <strong>Criar faixa</strong>
+                  <small>Compasso, clique e gravar áudio</small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
@@ -10998,11 +11898,19 @@ export default function App() {
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
-              <button className="menu-card" onClick={() => setScreen("criar")}>
-                <MenuIcon id="criar" />
+              <button className="menu-card" onClick={() => void openDemoProject(true)}>
+                <MenuIcon id="continuar" />
                 <span>
-                  <strong>Criar faixa</strong>
-                  <small>Compasso, clique e gravar áudio</small>
+                  <strong>Projeto de exemplo</strong>
+                  <small>Música pronta para testar, com tutorial</small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+              <button className="menu-card" onClick={() => setScreen("tutorial")}>
+                <MenuIcon id="pro" />
+                <span>
+                  <strong>Tutorial</strong>
+                  <small>Passo a passo das funções principais</small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
@@ -11079,6 +11987,13 @@ export default function App() {
                           aria-label={`Abrir projeto ${meta.name} na mesa`}
                         >
                           ABRIR
+                        </button>
+                        <button
+                          className="btn btn-ghost"
+                          onClick={() => void sendSavedProjectToLive(meta)}
+                          aria-label={`Mandar projeto ${meta.name} para o Modo ao vivo, com os áudios guardados, sem reimportar`}
+                        >
+                          ▶ AO VIVO
                         </button>
                         <button
                           className="btn btn-danger"
@@ -11310,10 +12225,9 @@ export default function App() {
                 música tem suas faixas separadas, igual a um projeto. Para
                 não pesar no celular, só a música atual fica decodificada
                 na memória (a próxima é pré-carregada se couber; a anterior
-                é liberada). Os arquivos de áudio não são salvos neste aparelho:
-                a biblioteca guarda só os nomes das músicas e dos arquivos;
-                ao reabrir, cada música aparece salva aqui e pede para
-                reimportar os áudios dela antes de tocar.
+                é liberada). Os áudios ficam guardados neste aparelho
+                junto do projeto salvo: ao reabrir, cada música toca sem
+                reimportar. Reimportar só se não houver áudio guardado.
               </p>
               {!canAddToLiveLibrary(liveSongs.length) && (
                 <p className="warning-text live-library-full" role="alert">
@@ -11499,7 +12413,7 @@ export default function App() {
                               aria-label={`Trocar a capa de ${song.name}`}
                               onClick={() => openCoverPicker(song)}
                             >
-                              {song.coverUrl ? "TROCAR CAPA" : "BUSCAR CAPA"}
+                              BUSCAR CAPA PELO NOME
                             </button>
                             {song.coverUrl && (
                               <button
@@ -12211,44 +13125,160 @@ export default function App() {
         </section>
       )}
 
-      {tutorialStep !== null && (
-        <div className="tutorial-card" role="dialog" aria-label={`Tutorial, passo ${tutorialStep + 1} de ${TUTORIAL_STEPS.length}: ${TUTORIAL_STEPS[tutorialStep].title}`}>
-          <div className="tutorial-head">
-            <strong>{TUTORIAL_STEPS[tutorialStep].title}</strong>
-            <span className="muted">{tutorialStep + 1} de {TUTORIAL_STEPS.length}</span>
+      {screen === "tutorial" && (
+        <section className="screen menu-screen" aria-label="Tutorial">
+          <header className="screen-header menu-header">
+            <button
+              className="btn btn-ghost btn-small screen-back"
+              onClick={() => setScreen("menu")}
+              aria-label="Voltar ao menu principal"
+            >
+              ← MENU
+            </button>
+            <div className="brand" aria-hidden="true">
+              <span className="brand-mark">MM</span>
+              <span className="brand-text">
+                MULTIMUSIC <strong>STUDIO</strong>
+              </span>
+            </div>
+          </header>
+          <div className="screen-content menu-content">
+            <h1 id="screen-title-tutorial" className="screen-title" tabIndex={-1}>
+              Tutorial
+            </h1>
+            <p className="screen-subtitle">
+              Onde você tem dúvida? Toque numa página e eu guio você
+              dentro dela, tocando nas coisas de verdade. Seu projeto
+              não é apagado.
+            </p>
+            <nav className="menu-grid" aria-label="Escolher onde aprender">
+              {(["novo", "salvos", "aovivo", "criar"] as TutorialTopicId[]).map(
+                (id) => {
+                  const topic = tutorialTopic(id);
+                  return (
+                    <button
+                      key={topic.id}
+                      className="menu-card"
+                      onClick={() => startTutorialTopic(topic.id)}
+                      aria-label={`Aprender: ${topic.label}. ${topic.hint}`}
+                    >
+                      <MenuIcon
+                        id={
+                          topic.id === "novo"
+                            ? "novo"
+                            : topic.id === "salvos"
+                              ? "salvos"
+                              : topic.id === "aovivo"
+                                ? "aovivo"
+                                : "criar"
+                        }
+                      />
+                      <span>
+                        <strong>{topic.label}</strong>
+                        <small>{topic.hint}</small>
+                      </span>
+                      <span className="menu-arrow" aria-hidden="true">→</span>
+                    </button>
+                  );
+                }
+              )}
+            </nav>
           </div>
-          <p>{TUTORIAL_STEPS[tutorialStep].body}</p>
-          <p className="tutorial-where">👉 Toque em: <strong>{TUTORIAL_STEPS[tutorialStep].where}</strong></p>
-          <div className="tutorial-dots" aria-hidden="true">
-            {TUTORIAL_STEPS.map((_, i) => (
-              <span key={i} className={i === tutorialStep ? "tutorial-dot-on" : ""} />
-            ))}
-          </div>
-          <div className="tutorial-actions">
-            <button type="button" className="btn btn-ghost" onClick={() => setTutorialStep(null)}>Pular</button>
-            {tutorialStep > 0 && (
-              <button type="button" className="btn btn-ghost" onClick={() => setTutorialStep(tutorialStep - 1)}>← Voltar</button>
+        </section>
+      )}
+
+      {tutorialStep !== null && tutorialCurrent && (
+        <>
+          {tutorialRect && (
+            <div
+              className="tutorial-highlight"
+              aria-hidden="true"
+              style={{
+                left: tutorialRect.left - 6,
+                top: tutorialRect.top - 6,
+                width: tutorialRect.width + 12,
+                height: tutorialRect.height + 12,
+              }}
+            />
+          )}
+          <div
+            className="tutorial-card"
+            role="dialog"
+            aria-label={`Tutorial ${tutorialTopic(tutorialTopicId).label}, passo ${tutorialStep + 1} de ${tutorialTopic(tutorialTopicId).steps.length}: ${tutorialCurrent.title}`}
+          >
+            <div className="tutorial-head">
+              <strong>
+                {tutorialTopic(tutorialTopicId).label} · {tutorialCurrent.title}
+              </strong>
+              <span className="muted">
+                {tutorialStep + 1} de{" "}
+                {tutorialTopic(tutorialTopicId).steps.length}
+              </span>
+            </div>
+            <p>{tutorialCurrent.body}</p>
+            {tutorialCurrent.advanceOnTap !== false && (
+              <p className="tutorial-where">
+                👉 Toque no elemento destacado para avançar (ou use
+                Próximo).
+              </p>
             )}
-            {tutorialStep < TUTORIAL_STEPS.length - 1 ? (
-              <button type="button" className="btn btn-primary" onClick={() => setTutorialStep(tutorialStep + 1)}>Próximo →</button>
-            ) : (
-              <>
-                <button type="button" className="btn btn-ghost" onClick={() => void openDemoProject(false)}>↺ Exemplo original</button>
+            <div className="tutorial-dots" aria-hidden="true">
+              {tutorialTopic(tutorialTopicId).steps.map((_, i) => (
+                <span
+                  key={i}
+                  className={i === tutorialStep ? "tutorial-dot-on" : ""}
+                />
+              ))}
+            </div>
+            <div className="tutorial-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setTutorialStep(null)}
+                aria-label="Sair do tutorial sem apagar nada"
+              >
+                Sair
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setTutorialStep(null);
+                  setScreen("tutorial");
+                }}
+              >
+                Outra dúvida
+              </button>
+              {tutorialStep > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setTutorialStep(tutorialStep - 1)}
+                >
+                  ← Voltar
+                </button>
+              )}
+              {tutorialStep <
+              tutorialTopic(tutorialTopicId).steps.length - 1 ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setTutorialStep(tutorialStep + 1)}
+                >
+                  Pular passo →
+                </button>
+              ) : (
                 <button
                   type="button"
                   className="btn btn-primary btn-large"
-                  onClick={() => {
-                    setTutorialStep(null);
-                    if (tracks.length === 0) void openDemoProject(false);
-                    else goToDesk("mixer");
-                  }}
+                  onClick={() => setTutorialStep(null)}
                 >
-                  ▶ Testar agora
+                  ✓ Pronto, ficar aqui
                 </button>
-              </>
-            )}
+              )}
+            </div>
           </div>
-        </div>
+        </>
       )}
 
       {screen === "pro" && (
@@ -12578,7 +13608,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · tipos de compressor
+                Versão 2026.12.29 · tutorial guiado e capa pelo nome
               </p>
             </div>
           </div>
@@ -13507,7 +14537,7 @@ export default function App() {
                           (sec) => sec.id === tap.sectionId
                         );
                         if (section && Math.abs(e.clientX - tap.startX) < 8) {
-                          commitSeek(section.start);
+                          commitSeek(section.start, { play: true });
                         } else if (scrubRef.current !== null) {
                           commitSeek(scrubRef.current);
                         }
@@ -13723,7 +14753,6 @@ export default function App() {
                         track.duration > 0
                           ? Math.ceil((clip.trimEnd / track.duration) * track.peaks.length)
                           : 0;
-                      const lanePeaks = track.peaks.slice(peakStart, peakEnd);
                       const commit = () =>
                         commitClipEdit(
                           tracksRefEarly.current.find((t) => t.id === track.id) ?? track
@@ -13732,7 +14761,7 @@ export default function App() {
                         laneEditMode?.trackId === track.id ? laneEditMode.mode : null;
                       return (
                         <div
-                          className={`mixer-track-row${editModeHere ? ` lane-row-edit-${editModeHere}` : ""}`}
+                          className={`mixer-track-row${editModeHere ? ` lane-row-edit-${editModeHere}` : ""}${reorderDragId === track.id ? " lane-reorder-dragging" : ""}`}
                           key={track.id}
                           data-lane-track-id={track.id}
                         >
@@ -13772,28 +14801,85 @@ export default function App() {
                                   borderColor: track.color,
                                 }}
                                 onPointerDown={(e) => {
-                                  // Arrastar o bloco SEMPRE move a faixa
-                                  // (modos Mover/Cortar são só ajuda com
-                                  // ajuste fino/alças grandes, nunca
-                                  // pré-requisito para arrastar).
-                                  if (principal) {
-                                    if (editModeHere === "move") {
-                                      showStatus("info", "A faixa 1 é a principal, referência fixa: ela não se movimenta. Movimente as faixas abaixo dela.");
+                                  // Eixo decide o gesto, sem um roubar o
+                                  // outro: arrastar na HORIZONTAL move a
+                                  // faixa no tempo (sempre, sem modo
+                                  // antes); arrastar na VERTICAL muda a
+                                  // ordem das faixas (inclusive tirar a
+                                  // principal do topo). Toque curto
+                                  // continua abrindo as opções.
+                                  const blockEl = e.currentTarget as HTMLElement;
+                                  const startX = e.clientX;
+                                  const startY = e.clientY;
+                                  const decide = (ev: PointerEvent) => {
+                                    const dx = ev.clientX - startX;
+                                    const dy = ev.clientY - startY;
+                                    if (Math.hypot(dx, dy) < 10) return;
+                                    window.removeEventListener("pointermove", decide);
+                                    window.removeEventListener("pointerup", giveUp);
+                                    window.removeEventListener("pointercancel", giveUp);
+                                    laneTap.current = null;
+                                    cancelLaneLongPress();
+                                    const fake = {
+                                      currentTarget: blockEl,
+                                      clientX: startX,
+                                      clientY: startY,
+                                      preventDefault: () => {},
+                                      stopPropagation: () => {},
+                                    } as unknown as React.PointerEvent;
+                                    if (Math.abs(dy) > Math.abs(dx)) {
+                                      const lanesEl = blockEl.closest<HTMLElement>(".mixer-track-lanes");
+                                      startReorderDrag(fake, track, "y", (pointer) => {
+                                        if (lanesEl) {
+                                          const rect = lanesEl.getBoundingClientRect();
+                                          if (pointer < rect.top + 36) lanesEl.scrollTop -= 14;
+                                          else if (pointer > rect.bottom - 36) lanesEl.scrollTop += 14;
+                                        }
+                                        return Array.from(
+                                          lanesEl?.querySelectorAll<HTMLElement>("[data-lane-track-id]") ?? []
+                                        ).map((row) => {
+                                          const r = row.getBoundingClientRect();
+                                          return { id: row.dataset.laneTrackId ?? "", center: r.top + r.height / 2 };
+                                        });
+                                      });
+                                      return;
                                     }
-                                    return;
-                                  }
-                                  const startClip = clipOf(track);
-                                  pushEditUndo();
-                                  startLaneDrag(
-                                    e,
-                                    (delta) => applyClipEdit(track, moveClip(startClip, delta)),
-                                    commit
-                                  );
+                                    if (principal) {
+                                      if (editModeHere === "move") {
+                                        showStatus("info", "A faixa 1 é a principal, referência fixa: ela não se movimenta no tempo. Arraste para cima/baixo para mudar a ordem.");
+                                      }
+                                      return;
+                                    }
+                                    const startClip = clipOf(track);
+                                    pushEditUndo();
+                                    startLaneDrag(
+                                      fake,
+                                      (delta) => applyClipEdit(track, moveClip(startClip, delta)),
+                                      commit
+                                    );
+                                  };
+                                  const giveUp = () => {
+                                    window.removeEventListener("pointermove", decide);
+                                    window.removeEventListener("pointerup", giveUp);
+                                    window.removeEventListener("pointercancel", giveUp);
+                                  };
+                                  window.addEventListener("pointermove", decide);
+                                  window.addEventListener("pointerup", giveUp);
+                                  window.addEventListener("pointercancel", giveUp);
                                 }}
                                 onKeyDown={(e) => {
                                   if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
                                     e.preventDefault();
                                     openLaneActions(track.id);
+                                    return;
+                                  }
+                                  if ((e.ctrlKey || e.metaKey) && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                                    e.preventDefault();
+                                    const target = index + (e.key === "ArrowUp" ? -1 : 1);
+                                    pushEditUndo();
+                                    if (reorderTrackTo(track.id, target)) {
+                                      finishReorder(track, index);
+                                    }
                                     return;
                                   }
                                   const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -13806,7 +14892,7 @@ export default function App() {
                                   pushEditUndo();
                                   const next = e.shiftKey
                                     ? principal
-                                      ? normalizeClipEdit({ ...clip, offset: 0, trimStart: clip.trimStart + step }, track.duration)
+                                      ? normalizeClipEdit({ ...clip, trimStart: clip.trimStart + step }, track.duration)
                                       : trimClipStart(clip, step, track.duration)
                                     : e.altKey
                                       ? trimClipEnd(clip, step, track.duration)
@@ -13821,11 +14907,11 @@ export default function App() {
                             role="button"
                             tabIndex={0}
                             aria-haspopup="menu"
-                            aria-label={`Faixa ${index + 1}, ${track.name}. Toque para opções na barra do play, ou pressione Enter.`}
+                            aria-label={`Faixa ${index + 1}, ${track.name}. Toque para opções na barra do play, arraste para cima ou para baixo para mudar a ordem, ou pressione Enter.`}
                             style={{
                               background: `linear-gradient(180deg, ${track.color}, ${track.color}dd)`,
                             }}
-                            title={principal ? "Faixa principal: referência fixa, não se movimenta. Toque para opções na barra do play." : `${track.name}. Toque para opções na barra do play.`}
+                            title={principal ? "Faixa principal: fixa no tempo. Arraste para cima/baixo para mudar a ordem; toque para opções." : `${track.name}. Arraste para cima/baixo para mudar a ordem; toque para opções.`}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" || e.key === " " || e.key === "ContextMenu") {
                                 e.preventDefault();
@@ -13834,6 +14920,7 @@ export default function App() {
                             }}
                             onContextMenu={(e) => { e.preventDefault(); openLaneActions(track.id); }}
                           >
+                            <span className="track-reorder-grip" aria-hidden="true">⠿</span>
                             {index + 1} {track.name}
                             {track.loading ? " ⏳" : ""}
                             {principal && (
@@ -13872,38 +14959,30 @@ export default function App() {
                                           editModeHere === "stretch"
                                             ? stretchClipStart(startClip, delta, track.duration)
                                             : principal
-                                              ? normalizeClipEdit({ ...startClip, offset: 0, trimStart: startClip.trimStart + delta / startClip.stretch }, track.duration)
+                                              ? normalizeClipEdit({ ...startClip, trimStart: startClip.trimStart + delta / startClip.stretch }, track.duration)
                                               : trimClipStart(startClip, delta, track.duration)
                                         ),
                                       commit
                                     );
                                   }}
                                 />
-                                <span className="clip-peaks" aria-hidden="true">
-                                  {Array.from({ length: bars }).map((_, i) => {
-                                    const patternLength = clipBaseLength(clip);
-                                    const phase =
-                                      (clip.repeatUntil ?? 0) > 0 && patternLength > 0
-                                        ? (((i / bars) * span.length) % patternLength) / patternLength
-                                        : i / bars;
-                                    const peak =
-                                      lanePeaks.length > 0
-                                        ? lanePeaks[Math.min(lanePeaks.length - 1, Math.floor(phase * lanePeaks.length))] ?? 0
-                                        : 0;
-                                    const barPos = duration > 0 ? (span.start + (i / bars) * span.length) / duration : 0;
-                                    return (
-                                      <span
-                                        key={i}
-                                        className={barPos <= progress ? "mixer-track-bar-played" : undefined}
-                                        style={{
-                                          height: `${Math.max(10, Math.round(Math.sqrt(peak) * 100))}%`,
-                                          background: track.color,
-                                          opacity: barPos <= progress ? 1 : 0.45,
-                                        }}
-                                      />
-                                    );
-                                  })}
-                                </span>
+                                <LanePeaks
+                                  peaks={track.peaks}
+                                  peakStart={peakStart}
+                                  peakEnd={peakEnd}
+                                  bars={bars}
+                                  color={track.color}
+                                  spanStart={span.start}
+                                  spanLength={span.length}
+                                  duration={duration}
+                                  repeatUntil={clip.repeatUntil ?? 0}
+                                  patternLength={clipBaseLength(clip)}
+                                  playedBars={
+                                    span.length > 0 && duration > 0
+                                      ? Math.max(0, Math.min(bars, Math.floor(((progress * duration - span.start) / span.length) * bars) + 1))
+                                      : 0
+                                  }
+                                />
                                 {clip.fadeIn > 0 && span.length > 0 && (
                                   <span
                                     className="clip-fade clip-fade-in"
@@ -14608,7 +15687,8 @@ export default function App() {
                   return (
                     <article
                       key={track.id}
-                      className={`channel-strip${track.loading ? " channel-loading" : ""}${selectedChannelId === track.id ? " channel-selected" : ""}`}
+                      data-channel-track-id={track.id}
+                      className={`channel-strip${track.loading ? " channel-loading" : ""}${selectedChannelId === track.id ? " channel-selected" : ""}${reorderDragId === track.id ? " channel-reorder-dragging" : ""}`}
                       aria-busy={track.loading || undefined}
                       onPointerDownCapture={() => setSelectedChannelId(track.id)}
                       onFocusCapture={() => setSelectedChannelId(track.id)}
@@ -14671,6 +15751,40 @@ export default function App() {
                       <div
                         className="scribble channel-name-below"
                       >
+                        <span
+                          className="track-reorder-grip channel-reorder-grip"
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`Mudar a ordem da faixa ${track.name}: arraste para os lados, ou use as setas`}
+                          title="Arraste para os lados para mudar a ordem das faixas"
+                          onPointerDown={(e) => {
+                            const gripEl = e.currentTarget as HTMLElement;
+                            const bankEl = gripEl.closest<HTMLElement>(".channel-bank");
+                            startReorderDrag(e, track, "x", (pointer) => {
+                              if (bankEl) {
+                                const rect = bankEl.getBoundingClientRect();
+                                if (pointer < rect.left + 40) bankEl.scrollLeft -= 16;
+                                else if (pointer > rect.right - 40) bankEl.scrollLeft += 16;
+                              }
+                              return Array.from(
+                                bankEl?.querySelectorAll<HTMLElement>("[data-channel-track-id]") ?? []
+                              ).map((ch) => {
+                                const r = ch.getBoundingClientRect();
+                                return { id: ch.dataset.channelTrackId ?? "", center: r.left + r.width / 2 };
+                              });
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                            e.preventDefault();
+                            pushEditUndo();
+                            if (reorderTrackTo(track.id, index + (e.key === "ArrowLeft" ? -1 : 1))) {
+                              finishReorder(track, index);
+                            }
+                          }}
+                        >
+                          ⠿
+                        </span>
                         <span className="channel-number">{index + 1}</span>
                         <label className="sr-only" htmlFor={`track-name-${track.id}`}>
                           Nome da faixa {index + 1}
@@ -15038,8 +16152,8 @@ export default function App() {
                           ["minha", "🎙 MINHA VOZ"],
                         ] as [VoiceKind, string][]
                       ).map(([kind, label]) => (
+                        <div key={kind} className="voice-kind-option">
                         <button
-                          key={kind}
                           type="button"
                           role="radio"
                           aria-checked={voiceGuide.voiceKind === kind}
@@ -15068,6 +16182,35 @@ export default function App() {
                         >
                           {label}
                         </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-small voice-kind-listen"
+                          aria-label={`Ouvir exemplo da voz ${kind === "minha" ? "gravada por você" : kind}, sem escolher e sem tocar a música`}
+                          onClick={() => {
+                            voiceUnavailableWarned.current = false;
+                            guideSpeechFailedWarned.current = false;
+                            if (kind === "minha") {
+                              const keys = Object.keys(recordings);
+                              const key =
+                                keys.find((k) => k === "parte:refrão") ??
+                                keys.find((k) => k === "parte:verso") ??
+                                keys[0];
+                              if (key) {
+                                void playRecording(key, voiceGuide.volume);
+                              } else {
+                                showStatus(
+                                  "info",
+                                  "Você ainda não gravou a sua voz. Escolha MINHA VOZ e toque num bloco de anúncio abaixo para gravar “Refrão”, “Verso” e as outras partes."
+                                );
+                              }
+                            } else {
+                              speakGuide("Refrão. Verso.", true, { kind });
+                            }
+                          }}
+                        >
+                          ▶ Ouvir
+                        </button>
+                        </div>
                       ))}
                     </div>
                     {(() => {
@@ -16718,20 +17861,35 @@ export default function App() {
                 <h2>EQ</h2>
                 <strong className="accent-text">
                   {eqSelection.kind === "master"
-                    ? "MASTER"
-                    : tracks.find((t) => t.id === eqSelection.trackId)?.name}
+                    ? "Projeto geral (Master)"
+                    : eqSelection.kind === "pad"
+                      ? "PAD"
+                      : tracks.find((t) => t.id === eqSelection.trackId)?.name}
                 </strong>
               </div>
               <p className="muted">
                 Escolha o canal e ajuste o equalizador e o compressor
                 ouvindo a música tocar — o transporte continua embaixo.
-                Vale ao vivo, na exportação e no projeto salvo.
+                “Projeto geral” vale para a música toda; o PAD tem EQ e
+                compressor próprios. Vale ao vivo, na exportação e no
+                projeto salvo.
               </p>
               <div
                 className="eq-channel-list"
                 role="radiogroup"
                 aria-label="Escolher o canal do EQ"
               >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={eqSelection.kind === "master"}
+                  aria-label="Projeto geral (Master): equalizador e compressor da música toda"
+                  className={`eq-channel-chip eq-channel-master${eqSelection.kind === "master" ? " eq-channel-chip-on" : ""}`}
+                  onClick={() => setFxPanel({ kind: "master" })}
+                >
+                  ★ Projeto geral (Master)
+                  {isFxActive(masterFx) ? <small> · FX ligado</small> : null}
+                </button>
                 {tracks.map((track, index) => {
                   const selected =
                     eqSelection.kind === "track" &&
@@ -16761,19 +17919,20 @@ export default function App() {
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={eqSelection.kind === "master"}
-                  className={`eq-channel-chip eq-channel-master${eqSelection.kind === "master" ? " eq-channel-chip-on" : ""}`}
-                  onClick={() => setFxPanel({ kind: "master" })}
+                  aria-checked={eqSelection.kind === "pad"}
+                  aria-label="PAD: equalizador e compressor próprios do pad"
+                  className={`eq-channel-chip eq-channel-pad${eqSelection.kind === "pad" ? " eq-channel-chip-on" : ""}`}
+                  onClick={() => setFxPanel({ kind: "pad" })}
                 >
-                  MASTER
-                  {isFxActive(masterFx) ? <small> · FX ligado</small> : null}
+                  PAD
+                  {isFxActive(padFx) ? <small> · FX ligado</small> : null}
                 </button>
               </div>
               {tracks.length === 0 && (
                 <p className="muted">
                   Sem faixas ainda: você já pode ajustar o EQ e o
-                  compressor do Master. Importe as faixas no mixer e
-                  cada canal aparece aqui.
+                  compressor do projeto geral e do PAD. Importe as
+                  faixas no mixer e cada canal aparece aqui.
                 </p>
               )}
               {fxPanelRender(eqSelection, true)}
@@ -17383,6 +18542,13 @@ export default function App() {
                             aria-label={`Abrir projeto ${meta.name}`}
                           >
                             ABRIR
+                          </button>
+                          <button
+                            className="btn btn-ghost btn-small"
+                            onClick={() => void sendSavedProjectToLive(meta)}
+                            aria-label={`Mandar projeto ${meta.name} para o Modo ao vivo, com os áudios guardados, sem reimportar`}
+                          >
+                            ▶ AO VIVO
                           </button>
                           <button
                             className="btn btn-danger btn-small"

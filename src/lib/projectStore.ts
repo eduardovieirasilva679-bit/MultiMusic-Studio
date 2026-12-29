@@ -18,6 +18,8 @@ export type StoredProjectMeta = {
   trackCount: number;
   /** Snapshot completo do projeto (mixagem, edições, partes…). */
   snapshot: unknown;
+  /** true = áudios guardados só para a biblioteca do ao vivo. */
+  liveOnly?: boolean;
 };
 
 export type StoredProjectAudio = {
@@ -132,7 +134,9 @@ export async function saveStoredProjectAudios(
   }
 }
 
-export async function listStoredProjects(): Promise<StoredProjectMeta[]> {
+export async function listStoredProjects(
+  includeLiveOnly = false
+): Promise<StoredProjectMeta[]> {
   const db = await openDb();
   try {
     const all = await new Promise<StoredProjectMeta[]>((resolve, reject) => {
@@ -145,7 +149,11 @@ export async function listStoredProjects(): Promise<StoredProjectMeta[]> {
     });
     return sortStoredProjects(
       (all ?? []).filter(
-        (p) => p && typeof p.id === "string" && typeof p.name === "string"
+        (p) =>
+          p &&
+          typeof p.id === "string" &&
+          typeof p.name === "string" &&
+          (includeLiveOnly || !p.liveOnly)
       )
     );
   } finally {

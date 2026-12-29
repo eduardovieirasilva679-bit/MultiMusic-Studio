@@ -1,5 +1,6 @@
 import {
   canAddToLiveLibrary,
+  findStoredProjectForSong,
   isLastSong,
   LIVE_LIBRARY_FULL_MESSAGE,
   liveLibraryOverLimit,
@@ -97,12 +98,70 @@ describe("persistência da estrutura (sem os WAV)", () => {
         fileNames: ["teclado.wav", "baixo.wav"],
         coverUrl: null,
         coverManual: false,
+        projectId: null,
       },
-      { name: "Música", fileNames: [], coverUrl: null, coverManual: false },
+      {
+        name: "Música",
+        fileNames: [],
+        coverUrl: null,
+        coverManual: false,
+        projectId: null,
+      },
     ]);
     expect(sanitizePersistedSetlist(null)).toEqual({
       songs: [],
       transition: "imediata",
     });
+  });
+});
+
+describe("biblioteca usa os áudios do projeto salvo", () => {
+  const projects = [
+    {
+      id: "p1",
+      name: "Na terra como no céu",
+      audioSaved: true,
+      snapshot: {
+        tracks: [
+          { fileName: "BGV.wav" },
+          { fileName: "BASS.wav" },
+          { fileName: "CLICK.wav" },
+        ],
+      },
+    },
+    { id: "p2", name: "Outra", audioSaved: false, snapshot: null },
+  ];
+  it("casa pelos mesmos arquivos mesmo com nome diferente", () => {
+    const found = findStoredProjectForSong(
+      {
+        name: "Na terra como no ceu gabi",
+        fileNames: ["BGV.wav", "BASS.wav", "CLICK.wav"],
+        projectId: null,
+      },
+      projects
+    );
+    expect(found?.id).toBe("p1");
+  });
+  it("vínculo direto vence e sem áudio guardado não casa", () => {
+    expect(
+      findStoredProjectForSong(
+        { name: "X", fileNames: [], projectId: "p1" },
+        projects
+      )?.id
+    ).toBe("p1");
+    expect(
+      findStoredProjectForSong(
+        { name: "Outra", fileNames: [], projectId: "p2" },
+        projects
+      )
+    ).toBeNull();
+  });
+  it("casa pelo nome sem acento", () => {
+    expect(
+      findStoredProjectForSong(
+        { name: "na terra como no ceu", fileNames: [], projectId: null },
+        projects
+      )?.id
+    ).toBe("p1");
   });
 });

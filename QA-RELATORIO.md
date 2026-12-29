@@ -1967,3 +1967,92 @@ de teste e capa. Fotos `qa-shots/salvamento-cartao-*.png`,
   `comp-tipos-seletor-retrato.png` e `comp-tipos-seletor-paisagem.png`.
   Suíte completa 31 suítes/285 testes. Selo: "Versão 2026.12.29 ·
   tipos de compressor". Nada confirmado ainda no aparelho do usuário.
+
+## Ordem das faixas + travada/ruído + Projeto geral/PAD no EQ — 29/12/2026
+- Ordem: `qa-shots/ordem-faixas.mjs` TUDO OK (arrastar nas pistas
+  reflete no mixer e vice-versa, Teclado virou principal com selo,
+  toque curto abre opções, horizontal move no tempo sem reordenar,
+  paisagem sem estouro). Fotos `ordem-antes-retrato.png`,
+  `ordem-depois-retrato.png`, `ordem-depois-paisagem.png`.
+  `trackOrder.test.ts` 5/5.
+- Travada/ruído só com faixas tocando, sem efeito: medição
+  `qa-shots/audio-glitch.mjs` (13 faixas estéreo de 120 s, vista
+  Faixas, play 15 s + rolagem, CPU limitada 4×). Antes: script
+  3.959 ms, tarefa total 7.184 ms, quadro p95 33,2 ms, tarefas
+  longas 204/80/52 ms. Depois (bypass real de FX desligado,
+  roteador enxuto, analysers 512, medidores quantizados/memoizados,
+  `LanePeaks` memoizado, `songPeaks` memoizado, efeitos com
+  dependências, worklet sem alocação por quadro): script ~1.785 ms
+  (−55%), tarefa ~5.839 ms, p95 16,8 ms. Restam 2 tarefas longas
+  ~195 ms sob CPU 4× (início do play e rolagem brusca); folga de
+  início proporcional às faixas evita flam/ruído no começo. Não
+  confirmado no aparelho do usuário.
+- Projeto geral/PAD/T redondo: `qa-shots/eq-geral-pad.mjs` TUDO OK
+  com 12 faixas no iPad paisagem (1180×820, igual à foto do
+  usuário): chip "★ Projeto geral (Master)" primeiro, PAD último,
+  comp do geral e EQ do PAD guardados separados; ponto T medido
+  40,8×40,8 (razão 1,000) no iPad paisagem/retrato e 21,6×21,6 no
+  celular, sem estouro. Fotos `eq-geral-ipad-paisagem.png`,
+  `eq-pad-ipad-paisagem.png`, `eq-pad-ipad-retrato.png`,
+  `eq-pad-celular.png`. Selo: "Versão 2026.12.29 · ordem das
+  faixas, Projeto geral e PAD no EQ". Somente local, sem push.
+
+- Suíte completa: 32 suítes/290 testes. Regressões `eq-hpf.mjs` e `comp-tipos.mjs` TUDO OK após bypass/roteador. Build JS `main.cc3f4fc5.js`, CSS `main.ed9a55cb.css`.
+
+## Partes/voz guia/ao vivo sem reimportar — 29/12/2026
+- `qa-shots/parte-voz-guia.mjs` TUDO OK (fala instrumentada, iPad
+  paisagem, projeto de exemplo): ▶ Ouvir nas 3 vozes sem trocar a
+  escolha nem tocar a música; minha voz sem gravação avisa claro;
+  clicar na Intro já toca, atravessa 8 s e 16 s sem parar e anuncia
+  "Verso" e "Refrão" ao entrar. Fotos `voz-guia-ouvir-ipad.png`,
+  `parte-continua-voz.png`. Causas tratadas p/ iOS: cancel+speak no
+  mesmo instante, utterance coletada, síntese pausada, falta de
+  desbloqueio por gesto e interrupção da sessão de áudio no corte
+  (contexto retoma no tick e no fim da fala). Se bloquear, aviso
+  claro + alternativa MINHA VOZ. Não confirmado no iPad do usuário.
+- `qa-shots/aovivo-sem-reimportar.mjs` TUDO OK: importar 4 faixas,
+  salvar, Projetos salvos ▶ AO VIVO, recarregar (fechar/abrir),
+  Modo ao vivo tocou (posição 3 s) sem reimportar; música antiga
+  sem vínculo ("Na terra como no ceu gabi", mesmos arquivos) casou
+  com o projeto salvo e tocou sem reimportar. Fotos
+  `aovivo-mandado-salvos.png`, `aovivo-tocando-sem-reimportar.png`.
+  `setlist.test.ts` 11/11 (casamento por vínculo/arquivos/nome).
+  Selo: "Versão 2026.12.29 · partes, voz guia e ao vivo sem
+  reimportar". Somente local, sem push.
+
+- Menu: `qa-shots/menu-ordem.mjs` TUDO OK no iPad paisagem — Continuar no topo e cartões em Novo projeto, Projetos salvos, Criar faixa, Modo ao vivo, Projeto de exemplo, Tutorial, Conhecer MultiMusic Pro, Configurações. Foto `menu-ordem-ipad.png`.
+
+
+## 2026-12-29 — tutorial guiado, capa pelo nome, ordem, travada, EQ geral/PAD, partes/voz, ao vivo
+
+Selo: “Versão 2026.12.29 · tutorial guiado e capa pelo nome” (local, sem push).
+
+- Ordem das faixas arrastando nas pistas (vertical) e pela alça ⠿ no
+  mixer; mesma ordem nos dois, faixa 1 principal acompanha, desfazer,
+  teclado, projeto salvo. Prova `qa-shots/ordem-faixas.mjs` TUDO OK.
+- Travada/ruído só tocando sem efeito: bypass real de FX desligado,
+  roteador de saída só com ganhos da rota, analysers 512, medidores
+  quantizados/memoizados, worklet sem alocação por quadro. Medição
+  13 faixas/120 s CPU 4×: script 3.959→~1.785 ms, p95 33,2→16,8 ms.
+  Restam 2 tarefas ~195 ms sob CPU 4×; aparelho real não confirmado.
+- EQ/comp “★ Projeto geral (Master)” em destaque + chip PAD com
+  EQ/comp próprios; gráficos nas medidas reais (ponto T redondo no
+  iPad, razão 1,000). Prova `qa-shots/eq-geral-pad.mjs` TUDO OK.
+- Clicar numa parte pula e continua até o fim; voz guia iOS robusta
+  (sem cancel colado, watchdog com aviso, desbloqueio no toque) e
+  botão ▶ Ouvir em cada voz. Prova `qa-shots/parte-voz-guia.mjs` OK.
+- Ao vivo usa áudios do projeto salvo sem reimportar (vínculo/mesmos
+  arquivos/nome), botão ▶ AO VIVO em Projetos salvos (máx. 6).
+  Prova `qa-shots/aovivo-sem-reimportar.mjs` TUDO OK.
+- Menu: Novo, Salvos, Criar, Ao vivo, Exemplo, Tutorial, Pro,
+  Configurações (Continuar no topo). Prova `qa-shots/menu-ordem.mjs`.
+- Tutorial interativo: segundo menu só com Novo Projeto, Projetos
+  salvos, Modo ao vivo, Criar faixa (nessa ordem); guia dentro da
+  página com destaque, tocar no elemento avança, pular/sair/outra
+  dúvida, sem apagar projeto.
+- Capa do álbum pelo nome: busca automática ao nomear o projeto
+  (iTunes country=BR), capa gerada não bloqueia mais a busca no ao
+  vivo, botão BUSCAR CAPA PELO NOME na biblioteca, aviso claro
+  quando não acha/sem internet. Prova com “Na terra como no céu”
+  (capa real da Gabi Sampaio) em `qa-shots/tutorial-capa.mjs` TUDO OK
+  (resposta real da API; navegador de teste sem saída direta).

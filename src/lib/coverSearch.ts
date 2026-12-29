@@ -25,7 +25,7 @@ export function coverSearchTerm(songName: string): string {
 
 export function coverSearchUrl(songName: string, limit = 6): string {
   const term = encodeURIComponent(coverSearchTerm(songName));
-  return `https://itunes.apple.com/search?term=${term}&media=music&entity=song&limit=${limit}`;
+  return `https://itunes.apple.com/search?term=${term}&media=music&entity=song&limit=${limit}&country=BR&lang=pt_br`;
 }
 
 /** artworkUrl100 -> versão maior (600x600) quando o padrão bate. */

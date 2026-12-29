@@ -91,6 +91,14 @@ export class RealtimeStretchEngine {
    *  construtor para a leitura não calcular sin/cos por amostra. */
   private sincTable: Float32Array;
   private queue: Float32Array[];
+  /** Referência da busca WSOLA, pré-alocada: nada de alocar no
+   *  caminho de áudio (era um Float32Array novo a cada quadro). */
+  private refBuffer = new Float32Array(384);
+  private searchStages: [number, number, number][] = [
+    [512, 16, 2],
+    [16, 4, 2],
+    [4, 1, 1],
+  ];
   private queuePos = 0;
   private queueLength = 0;
   private firstFrame = true;
@@ -324,7 +332,7 @@ export class RealtimeStretchEngine {
     // caminho offline que preservou o fundamental do grave).
     let offset = 0;
     if (!this.firstFrame) {
-      const ref = new Float32Array(384);
+      const ref = this.refBuffer;
       let energyRef = 0;
       for (let i = 0; i < 384; i++) {
         const sum = this.windowSum[i];
@@ -335,17 +343,13 @@ export class RealtimeStretchEngine {
       if (energyRef > 1e-12) {
         let bestOffset = 0;
         let bestScore = -Infinity;
-        const stages = [
-          { range: 512, step: 16, sampleStep: 2 },
-          { range: 16, step: 4, sampleStep: 2 },
-          { range: 4, step: 1, sampleStep: 1 },
-        ];
+        const stages = this.searchStages;
         let center = 0;
-        for (const stage of stages) {
+        for (const [range, step, sampleStep] of stages) {
           for (
-            let candidate = center - stage.range;
-            candidate <= center + stage.range;
-            candidate += stage.step
+            let candidate = center - range;
+            candidate <= center + range;
+            candidate += step
           ) {
             if (candidate < -512 || candidate > 512)
               continue;
@@ -354,7 +358,7 @@ export class RealtimeStretchEngine {
             // Caminho rápido da correlação: interpolação linear basta
             // para alinhar a fase e custa uma fração da cúbica — é o
             // laço mais quente do motor em tempo real.
-            for (let i = 0; i < 384; i += stage.sampleStep) {
+            for (let i = 0; i < 384; i += sampleStep) {
               let pos = start + i * pitchFactor;
               if (seg.infinite) {
                 const length = segEnd - segStart;

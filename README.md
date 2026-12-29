@@ -877,3 +877,86 @@ escolhem o tipo correspondente. Tipo guardado por canal/Master
 (`compType` em `src/lib/channelFx.ts`; projeto antigo abre em
 Limpo), vale ao vivo, na exportação e no projeto salvo.
 Selo: "Versão 2026.12.29 · tipos de compressor".
+
+## Ordem das faixas, Projeto geral e PAD no EQ (2026-12-29)
+- **Ordem das faixas**: arrastar a faixa para cima/baixo nas pistas
+  (vertical; horizontal continua movendo no tempo) ou arrastar o
+  canal para os lados pela alça ⠿ do mixer reordena. É uma ordem só:
+  pistas e mixer refletem na hora. Quem cai na posição 1 vira a
+  faixa principal (selo acompanha, aviso na tela); desfazer volta.
+  Teclado: Ctrl/Cmd+↑/↓ nas pistas, ←/→ na alça do mixer. A ordem
+  vai no projeto salvo/automático. `src/lib/trackOrder.ts`.
+- **Projeto geral (Master)**: na página EQ, primeiro chip, destacado
+  com ★ — EQ e compressor da música toda (é o Master de sempre,
+  agora fácil de achar), ao vivo, na exportação e no projeto salvo.
+- **PAD no EQ**: chip PAD com EQ e compressor próprios do pad
+  (inclui HPF e tipos de compressor), ao vivo, na exportação (com o
+  PAD ligado) e no projeto salvo (`padFx`).
+- **Ponto T redondo em qualquer tela**: os gráficos de EQ/COMP
+  desenham nas medidas reais da caixa (1 unidade = 1 px); antes a
+  proporção fixa esticava os círculos em oval no iPad paisagem.
+- **Som sem travada (caminho básico)**: FX desligado agora é bypass
+  de verdade (cadeia desconectada, não processa), roteador de saída
+  só conecta os ganhos da rota em uso, medidores menores e
+  quantizados, pistas memoizadas e folga de início proporcional ao
+  nº de faixas para todas começarem juntas.
+Selo: "Versão 2026.12.29 · ordem das faixas, Projeto geral e PAD no EQ".
+
+## Partes, voz guia e ao vivo sem reimportar (2026-12-29)
+- Clicar numa parte (onda colorida) pula para lá **e toca até o fim**
+  da música, atravessando os próximos cortes; repetições programadas
+  continuam valendo. Em Edições do projeto o ▶ do marcador já fazia
+  isso. Se a fala da voz guia interromper a sessão de áudio no iPad
+  bem no corte, o contexto retoma sozinho e a música não para.
+- **Voz guia no iPad**: fala robusta para iOS — sem `cancel()` colado
+  no `speak()` (calava a fala), utterance guardada viva, `resume()`
+  se pausada, desbloqueio no primeiro toque, e aviso claro se o
+  aparelho bloquear, indicando gravar a própria voz (MINHA VOZ toca
+  sempre). Botão **▶ Ouvir** em cada voz (feminina/masculina/minha)
+  em Edições do projeto, falando “Refrão. Verso.” sem escolher e
+  sem tocar a música.
+- **Modo ao vivo sem reimportar**: a biblioteca usa os áudios do
+  projeto salvo (vínculo direto, mesmos arquivos ou mesmo nome);
+  música adicionada direto no ao vivo também guarda os áudios no
+  aparelho. Reimportar só se realmente não houver áudio guardado.
+  Em **Projetos salvos**, botão **▶ AO VIVO** em cada projeto manda
+  direto para a biblioteca (máximo 6, aviso claro se cheio ou sem
+  áudios guardados).
+Selo: "Versão 2026.12.29 · partes, voz guia e ao vivo sem reimportar".
+
+Menu principal na ordem pedida (2026-12-29): Novo projeto, Projetos salvos, Criar faixa, Modo ao vivo, Projeto de exemplo, Tutorial, Conhecer MultiMusic Pro, Configurações; Continuar projeto atual continua no topo quando há faixas.
+
+
+## 2026-12-29 — tutorial guiado, capa pelo nome, ordem, travada, EQ geral/PAD, partes/voz, ao vivo
+
+Selo: “Versão 2026.12.29 · tutorial guiado e capa pelo nome” (local, sem push).
+
+- Ordem das faixas arrastando nas pistas (vertical) e pela alça ⠿ no
+  mixer; mesma ordem nos dois, faixa 1 principal acompanha, desfazer,
+  teclado, projeto salvo. Prova `qa-shots/ordem-faixas.mjs` TUDO OK.
+- Travada/ruído só tocando sem efeito: bypass real de FX desligado,
+  roteador de saída só com ganhos da rota, analysers 512, medidores
+  quantizados/memoizados, worklet sem alocação por quadro. Medição
+  13 faixas/120 s CPU 4×: script 3.959→~1.785 ms, p95 33,2→16,8 ms.
+  Restam 2 tarefas ~195 ms sob CPU 4×; aparelho real não confirmado.
+- EQ/comp “★ Projeto geral (Master)” em destaque + chip PAD com
+  EQ/comp próprios; gráficos nas medidas reais (ponto T redondo no
+  iPad, razão 1,000). Prova `qa-shots/eq-geral-pad.mjs` TUDO OK.
+- Clicar numa parte pula e continua até o fim; voz guia iOS robusta
+  (sem cancel colado, watchdog com aviso, desbloqueio no toque) e
+  botão ▶ Ouvir em cada voz. Prova `qa-shots/parte-voz-guia.mjs` OK.
+- Ao vivo usa áudios do projeto salvo sem reimportar (vínculo/mesmos
+  arquivos/nome), botão ▶ AO VIVO em Projetos salvos (máx. 6).
+  Prova `qa-shots/aovivo-sem-reimportar.mjs` TUDO OK.
+- Menu: Novo, Salvos, Criar, Ao vivo, Exemplo, Tutorial, Pro,
+  Configurações (Continuar no topo). Prova `qa-shots/menu-ordem.mjs`.
+- Tutorial interativo: segundo menu só com Novo Projeto, Projetos
+  salvos, Modo ao vivo, Criar faixa (nessa ordem); guia dentro da
+  página com destaque, tocar no elemento avança, pular/sair/outra
+  dúvida, sem apagar projeto.
+- Capa do álbum pelo nome: busca automática ao nomear o projeto
+  (iTunes country=BR), capa gerada não bloqueia mais a busca no ao
+  vivo, botão BUSCAR CAPA PELO NOME na biblioteca, aviso claro
+  quando não acha/sem internet. Prova com “Na terra como no céu”
+  (capa real da Gabi Sampaio) em `qa-shots/tutorial-capa.mjs` TUDO OK
+  (resposta real da API; navegador de teste sem saída direta).
