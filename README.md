@@ -860,3 +860,20 @@ sem deformar, ponto T redondo sempre dentro do gráfico e faders
 RATIO/ATTACK/RELEASE/GAIN e medidores IN/OUT/COMP inteiros embaixo
 (retrato) ou ao lado (paisagem compacta), sem rolagem escondendo.
 Selo: "Versão 2026.12.29 · compressor corrigido".
+
+## Tipos de compressor (2026-12-29)
+Na aba COMP, seletor de tipo de compressor com cartões e mini-curva
+de cada caráter, nomes próprios simples (sem marca/modelo): **Limpo**
+(preciso, sem coloração), **Suave** (óptico: ataque macio, joelho
+largo de 30 dB, voz natural), **Rápido** (punch: attack bem rápido,
+joelho estreito, presença — bateria/percussão), **Válvula** (quente:
+saturação leve normalizada sem estourar + graves cheios) e **Cola**
+(master/bus: ataque lento, ratio contido até 4, junta a mix). Cada
+tipo muda de verdade joelho (knee), attack/release efetivos, curva
+do gráfico (joelho macio) e coloração leve (saturação + tom), por
+cima dos faders da pessoa; a descrição mostra o ataque/release
+efetivos. Presets atuais continuam (Suave/Voz/Bateria/Cola) e já
+escolhem o tipo correspondente. Tipo guardado por canal/Master
+(`compType` em `src/lib/channelFx.ts`; projeto antigo abre em
+Limpo), vale ao vivo, na exportação e no projeto salvo.
+Selo: "Versão 2026.12.29 · tipos de compressor".

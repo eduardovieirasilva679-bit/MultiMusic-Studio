@@ -123,6 +123,12 @@ import {
 import type { VoiceKind } from "./lib/voiceGuide";
 import {
   COMP_PRESETS,
+  COMP_TYPES,
+  compColorCompensation,
+  compColorCurve,
+  compTransferDb,
+  compTypeSpec,
+  effectiveCompParams,
   DEFAULT_CHANNEL_FX,
   EQ_BAND_LABELS,
   EQ_BAND_TYPES,
@@ -616,8 +622,10 @@ function createOutputRouter(
  * EQ paramétrico de 4 bandas + compressor de um canal, estilo mesa
  * digital: entrada -> corte de graves (HPF, passa-altas) ->
  * graves/médios-graves/médios-agudos/agudos
- * (BiquadFilter) -> compressor (DynamicsCompressor) -> ganho de
- * saída. Desligado = transparente (ganhos 0, ratio 1). Canais em
+ * (BiquadFilter) -> compressor (DynamicsCompressor, com o caráter
+ * do tipo: joelho, attack/release efetivos) -> coloração leve do
+ * tipo (saturação suave + tom) -> ganho de saída. Desligado =
+ * transparente (ganhos 0, ratio 1, sem coloração). Canais em
  * "discrete" para não misturar saídas extras da interface.
  */
 type FxChain = {
@@ -647,16 +655,29 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
     return filter;
   });
   const comp = discrete(context.createDynamicsCompressor());
-  comp.knee.value = 12;
+  comp.knee.value = 8;
+  const color = discrete(context.createWaveShaper());
+  try {
+    color.oversample = "2x";
+  } catch {
+    /* sem oversample no aparelho: segue sem */
+  }
+  color.curve = compColorCurve(0);
+  const tone = discrete(context.createBiquadFilter());
+  tone.type = "highshelf";
+  tone.gain.value = 0;
   const makeup = discrete(context.createGain());
   const output = discrete(context.createGain());
+  let lastDrive = 0;
   input.connect(hpf);
   hpf.connect(filters[0]);
   filters[0].connect(filters[1]);
   filters[1].connect(filters[2]);
   filters[2].connect(filters[3]);
   filters[3].connect(comp);
-  comp.connect(makeup);
+  comp.connect(color);
+  color.connect(tone);
+  tone.connect(makeup);
   makeup.connect(output);
   const apply = (next: ChannelFx, atTime?: number) => {
     const set = (param: AudioParam, target: number) => {
@@ -677,13 +698,27 @@ function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
       set(filter.gain, next.eqEnabled ? band.gain : 0);
       set(filter.Q, band.q);
     });
-    set(comp.threshold, next.compEnabled ? next.threshold : 0);
-    set(comp.ratio, next.compEnabled ? next.ratio : 1);
-    set(comp.attack, next.attack);
-    set(comp.release, next.release);
+    const eff = effectiveCompParams(next);
+    set(comp.threshold, next.compEnabled ? eff.threshold : 0);
+    set(comp.ratio, next.compEnabled ? eff.ratio : 1);
+    set(comp.knee, eff.knee);
+    set(comp.attack, eff.attack);
+    set(comp.release, eff.release);
+    // Coloração leve do tipo, só com o compressor ligado: saturação
+    // suave normalizada (pico ~0,98, sem estourar) + tom leve.
+    const drive = next.compEnabled ? eff.drive : 0;
+    if (drive !== lastDrive) {
+      color.curve = compColorCurve(drive);
+      lastDrive = drive;
+    }
+    tone.type = eff.toneType;
+    set(tone.frequency, eff.toneFreq);
+    set(tone.gain, next.compEnabled ? eff.toneGain : 0);
     set(
       makeup.gain,
-      next.compEnabled ? Math.pow(10, next.makeup / 20) : 1
+      next.compEnabled
+        ? Math.pow(10, next.makeup / 20) * compColorCompensation(eff.drive)
+        : 1
     );
   };
   apply(fx);
@@ -9481,7 +9516,7 @@ export default function App() {
     { title: "Mixer", body: "Embaixo ficam os canais: volume no fader, pan, MUTE, SOLO e RPT. O MASTER fica fixo à esquerda. Toque no número de dB para digitar o volume.", where: "Canais embaixo" },
     { title: "Mover e cortar faixas", body: "Na vista Faixas, toque numa faixa: aparecem Mover, Cortar, Esticar, Dividir, Fade, Duplicar e Excluir na barra do play. Arraste o bloco e as bordas.", where: "Botão Faixas, acima da onda" },
     { title: "BPM e tom", body: "Na engrenagem, Tempo/Tom muda a velocidade sem mudar o tom, e o tom pelo nome (Am, G, C...) sem mudar a velocidade. Cada um só vale com seu quadrado marcado.", where: "Engrenagem → Tempo/Tom" },
-    { title: "EQ e compressor", body: "Na engrenagem, a página EQ tem gráfico grande: arraste o ponto azul HPF para o corte de graves (20 Hz a 1 kHz), os pontos coloridos das bandas e ajuste FREQ, Q e GAIN nos faders embaixo. A aba COMP é o compressor.", where: "Engrenagem → EQ" },
+    { title: "EQ e compressor", body: "Na engrenagem, a página EQ tem gráfico grande: arraste o ponto azul HPF para o corte de graves (20 Hz a 1 kHz), os pontos coloridos das bandas e ajuste FREQ, Q e GAIN nos faders embaixo. A aba COMP é o compressor: escolha o tipo (Limpo, Suave, Rápido, Válvula ou Cola) e ajuste threshold, ratio, attack e release.", where: "Engrenagem → EQ" },
     { title: "Gravar em Criar faixa", body: "Gravar é em Criar faixa, no menu: contagem falada 1-2-3-4, linha com os picos do som, até 5 faixas de 7 minutos, ouvindo as faixas ou individual.", where: "Menu → Criar faixa" },
     { title: "Salvar e Modo ao vivo", body: "O projeto salva com os áudios neste aparelho (automático ou manual nas Configurações). No Modo ao vivo, monte a sequência do show e uma música entra na outra sozinha.", where: "Menu → Modo ao vivo" },
     { title: "Agora é com você", body: "Teste por você mesmo neste projeto de exemplo: mexa em tudo, sem travas. Se bagunçar, um toque em ↺ Exemplo original volta tudo ao começo.", where: "Botão Testar agora" },
@@ -9826,13 +9861,7 @@ export default function App() {
     };
     // Transferência do compressor: entrada -60..0 dB (x), saída
     // -60..+12 dB (y).
-    const compOut = (inputDb: number) =>
-      !fx.compEnabled
-        ? inputDb
-        : (inputDb <= fx.threshold
-            ? inputDb
-            : fx.threshold + (inputDb - fx.threshold) / fx.ratio) +
-          fx.makeup;
+    const compOut = (inputDb: number) => compTransferDb(fx, inputDb);
     // Compressor: desenho largo e menos alto, igual ao EQ, para o
     // ponto T não deformar (preserveAspectRatio="none" só estica
     // sem oval quando a proporção do desenho bate com a da caixa).
@@ -10182,6 +10211,55 @@ export default function App() {
             </>
           ) : (
             <>
+              <div
+                className="fx-comp-types"
+                role="radiogroup"
+                aria-label={`Tipo de compressor de ${title}`}
+              >
+                {COMP_TYPES.map((spec) => {
+                  const mini = Array.from({ length: 25 }, (_, i) => {
+                    const inputDb = -60 + (i / 24) * 60;
+                    const out = compTransferDb(
+                      { ...fx, compEnabled: true, compType: spec.id, makeup: 0 },
+                      inputDb
+                    );
+                    const x = (i / 24) * 48;
+                    const y = 28 - ((Math.max(-60, Math.min(0, out)) + 60) / 60) * 28;
+                    return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+                  }).join(" ");
+                  const on = fx.compType === spec.id;
+                  return (
+                    <button
+                      key={spec.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      aria-label={`Compressor ${spec.label} (${spec.sub}): ${spec.desc}`}
+                      className={`fx-comp-type${on ? " fx-comp-type-on" : ""}`}
+                      style={{ ["--comp-color" as string]: spec.color }}
+                      onClick={() =>
+                        update({ ...fx, compEnabled: true, compType: spec.id })
+                      }
+                    >
+                      <svg viewBox="0 0 48 28" aria-hidden="true">
+                        <path d={mini} fill="none" />
+                      </svg>
+                      <strong>{spec.label}</strong>
+                      <small>{spec.sub}</small>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="fx-comp-type-desc" aria-live="polite">
+                <strong>
+                  {compTypeSpec(fx.compType).label} ·{" "}
+                  {compTypeSpec(fx.compType).sub}
+                </strong>{" "}
+                — {compTypeSpec(fx.compType).desc} Ataque efetivo{" "}
+                {Math.round(effectiveCompParams(fx).attack * 1000)} ms,
+                release {Math.round(effectiveCompParams(fx).release * 1000)}{" "}
+                ms.
+              </p>
               <div className="fx-stage fx-stage-comp">
                 <svg
                   className="fx-graph fx-graph-comp"
@@ -10323,6 +10401,7 @@ export default function App() {
                       update({
                         ...fx,
                         compEnabled: true,
+                        compType: preset.compType,
                         threshold: preset.threshold,
                         ratio: preset.ratio,
                         attack: preset.attack,
@@ -12499,7 +12578,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · compressor corrigido
+                Versão 2026.12.29 · tipos de compressor
               </p>
             </div>
           </div>

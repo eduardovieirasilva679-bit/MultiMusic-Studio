@@ -1933,3 +1933,37 @@ de teste e capa. Fotos `qa-shots/salvamento-cartao-*.png`,
   sem estouro horizontal. Fotos `comp-corrigido-retrato.png` e
   `comp-corrigido-paisagem.png`. Selo: "Versão 2026.12.29 ·
   compressor corrigido". Nada confirmado ainda no aparelho do usuário.
+
+## Tipos de compressor — 29/12/2026
+- Pedido do usuário: vários tipos de compressor como opção, todos,
+  com nome alterado por direitos autorais — nada de marca/modelo/
+  visual copiado no app. Seletor na aba COMP com 5 cartões (mini-
+  curva própria de cada caráter): **Limpo** (preciso, joelho 8 dB,
+  sem coloração), **Suave** (óptico: joelho 30 dB, attack ×3,5,
+  release ×1,8, agudos −0,8 dB), **Rápido** (punch: joelho 4 dB,
+  attack ×0,15, release ×0,55, presença +1 dB), **Válvula**
+  (quente: joelho 24 dB, saturação tanh normalizada pico ~0,98 +
+  graves +1 dB) e **Cola** (master/bus: joelho 18 dB, attack ×3,
+  release ×2, ratio contido até 4). Gráfico usa a curva com joelho
+  macio do tipo (`compTransferDb`); cadeia ao vivo/exportação usa
+  `effectiveCompParams` + WaveShaper de coloração + tom leve, só
+  com o compressor ligado (desligado = transparente). Presets
+  Suave/Voz/Bateria/Cola continuam e escolhem o tipo junto.
+  `compType` guardado por faixa/Master e no projeto salvo; antigo
+  sem o campo abre em Limpo. Tutorial menciona os tipos.
+- Testes focados `channelFx.test.ts` 11/11 (5 tipos/nomes, antigo =
+  Limpo, attack/release/joelho/ratio efetivos diferentes, joelho
+  largo reduz antes do threshold, coloração sem estourar).
+- `qa-shots/comp-tipos.mjs` — TUDO OK: seletor com os 5 tipos
+  (nomes próprios, sem marca/modelo), Válvula escolhida liga e
+  guarda por faixa, paisagem sem estouro. Exportação da mixagem com
+  faixa sintética em rajadas (100 Hz forte/fraco, threshold −24,
+  ratio 4, attack 10 ms, release 250 ms, gain 0) medida no WAV:
+  RMS da entrada da rajada Rápido 0,2495 < Suave 0,3824 (attack de
+  verdade); harmônico 300/100 Hz Válvula 0,138 contra Limpo 0,003
+  (coloração de verdade); picos Limpo/Suave/Rápido/Válvula =
+  0,482/0,664/0,385/0,547, nenhum estoura (compensação de nível da
+  coloração). Preset Cola continua e escolhe o tipo Cola. Fotos
+  `comp-tipos-seletor-retrato.png` e `comp-tipos-seletor-paisagem.png`.
+  Suíte completa 31 suítes/285 testes. Selo: "Versão 2026.12.29 ·
+  tipos de compressor". Nada confirmado ainda no aparelho do usuário.

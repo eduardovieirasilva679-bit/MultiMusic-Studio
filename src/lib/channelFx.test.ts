@@ -1,5 +1,10 @@
 import {
   COMP_PRESETS,
+  COMP_TYPES,
+  compColorCompensation,
+  compColorCurve,
+  compTransferDb,
+  effectiveCompParams,
   EQ_PRESETS,
   eqResponseDb,
   hpfResponseDb,
@@ -109,5 +114,86 @@ describe("corte de graves (HPF)", () => {
     expect(voz?.hpfEnabled).toBe(true);
     expect(limpar?.hpfFreq).toBe(100);
     expect(plano?.hpfEnabled).toBe(false);
+  });
+});
+
+describe("tipos de compressor", () => {
+  const base = {
+    compEnabled: true,
+    threshold: -18,
+    ratio: 4,
+    attack: 0.01,
+    release: 0.25,
+    makeup: 0,
+  };
+
+  it("cinco tipos com nomes simples; antigo/lixo abre em Limpo", () => {
+    expect(COMP_TYPES.map((t) => `${t.label} ${t.sub}`)).toEqual([
+      "Limpo preciso",
+      "Suave óptico",
+      "Rápido punch",
+      "Válvula quente",
+      "Cola master/bus",
+    ]);
+    expect(sanitizeChannelFx({ compEnabled: true }).compType).toBe("limpo");
+    expect(sanitizeChannelFx({ compType: "xyz" }).compType).toBe("limpo");
+    expect(sanitizeChannelFx({ compType: "valvula" }).compType).toBe("valvula");
+    for (const preset of COMP_PRESETS) {
+      expect(COMP_TYPES.some((t) => t.id === preset.compType)).toBe(true);
+    }
+  });
+
+  it("cada tipo muda attack/release/joelho/ratio de verdade", () => {
+    const eff = (compType: string) =>
+      effectiveCompParams(sanitizeChannelFx({ ...base, compType }));
+    const limpo = eff("limpo");
+    const suave = eff("suave");
+    const rapido = eff("rapido");
+    const valvula = eff("valvula");
+    const cola = eff("cola");
+    expect(limpo.attack).toBeCloseTo(0.01);
+    expect(suave.attack).toBeGreaterThan(limpo.attack * 3);
+    expect(rapido.attack).toBeLessThan(limpo.attack / 3);
+    expect(rapido.release).toBeLessThan(limpo.release);
+    expect(cola.release).toBeGreaterThan(limpo.release);
+    expect(suave.knee).toBeGreaterThan(limpo.knee);
+    expect(rapido.knee).toBeLessThan(limpo.knee);
+    // Cola contém o ratio mesmo com o fader alto.
+    expect(cola.ratio).toBeLessThanOrEqual(4);
+    expect(eff("limpo").ratio).toBe(4);
+    expect(valvula.drive).toBeGreaterThan(suave.drive);
+    expect(limpo.drive).toBe(0);
+    expect(limpo.toneGain).toBe(0);
+  });
+
+  it("curva: joelho largo do Suave já reduz antes do threshold", () => {
+    const suave = sanitizeChannelFx({ ...base, compType: "suave" });
+    const rapido = sanitizeChannelFx({ ...base, compType: "rapido" });
+    // 6 dB abaixo do threshold: Suave (joelho 30) já segura um pouco,
+    // Rápido (joelho 4) ainda passa quase tudo.
+    expect(compTransferDb(suave, -24)).toBeLessThan(-24.3);
+    expect(compTransferDb(rapido, -24)).toBeGreaterThan(-24.05);
+    // Bem acima, os dois comprimem; desligado é identidade.
+    expect(compTransferDb(suave, 0)).toBeLessThan(-8);
+    expect(
+      compTransferDb(sanitizeChannelFx({ compType: "valvula" }), -6)
+    ).toBe(-6);
+  });
+
+  it("coloração leve sem estourar: Limpo identidade, Válvula satura", () => {
+    const limpo = compColorCurve(0);
+    expect(limpo[0]).toBe(-1);
+    expect(limpo[limpo.length - 1]).toBe(1);
+    const valvula = compColorCurve(0.65);
+    const peak = Math.max(...Array.from(valvula, (v) => Math.abs(v)));
+    expect(peak).toBeLessThanOrEqual(0.98);
+    // Meio da curva sobe (harmônicos/saturação), zero continua zero.
+    const mid = valvula[Math.floor(valvula.length * 0.75)];
+    expect(mid).toBeGreaterThan(0.55);
+    expect(Math.abs(valvula[Math.floor(valvula.length / 2)])).toBeLessThan(0.01);
+    // Compensação: tipo com cor não vira salto de volume.
+    expect(compColorCompensation(0)).toBe(1);
+    expect(compColorCompensation(0.65)).toBeLessThan(0.65);
+    expect(compColorCompensation(0.65)).toBeGreaterThan(0.5);
   });
 });
