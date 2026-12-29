@@ -853,3 +853,10 @@ ao vivo, na exportação e no projeto salvo (`hpfEnabled`/`hpfFreq` em
 `src/lib/channelFx.ts`; projeto antigo sem o campo abre desligado).
 Presets Voz (80 Hz) e Limpar graves (100 Hz) já ligam o corte; Plano
 desliga. Selo: "Versão 2026.12.29 · corte de graves (HPF) no EQ".
+
+## Compressor corrigido (2026-12-29)
+Gráfico do COMP mais largo e menos alto igual ao EQ, de ponta a ponta
+sem deformar, ponto T redondo sempre dentro do gráfico e faders
+RATIO/ATTACK/RELEASE/GAIN e medidores IN/OUT/COMP inteiros embaixo
+(retrato) ou ao lado (paisagem compacta), sem rolagem escondendo.
+Selo: "Versão 2026.12.29 · compressor corrigido".

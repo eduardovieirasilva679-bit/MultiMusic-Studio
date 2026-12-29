@@ -9833,8 +9833,18 @@ export default function App() {
             ? inputDb
             : fx.threshold + (inputDb - fx.threshold) / fx.ratio) +
           fx.makeup;
-    const compX = (db: number) => ((db + 60) / 60) * W;
-    const compY = (db: number) => H - ((db + 60) / 72) * H;
+    // Compressor: desenho largo e menos alto, igual ao EQ, para o
+    // ponto T não deformar (preserveAspectRatio="none" só estica
+    // sem oval quando a proporção do desenho bate com a da caixa).
+    const CW = W;
+    const CH = embedded ? (portrait ? 400 : 286) : 340;
+    const compX = (db: number) => ((db + 60) / 60) * CW;
+    const compY = (db: number) => CH - ((db + 60) / 72) * CH;
+    const tCx = Math.max(26, Math.min(CW - 26, compX(fx.threshold)));
+    const tCy = Math.max(
+      26,
+      Math.min(CH - 26, compY(Math.max(-60, Math.min(12, compOut(fx.threshold)))))
+    );
     const compPts = Array.from({ length: 61 }, (_, i) => {
       const inputDb = -60 + i;
       return [compX(inputDb), compY(Math.max(-60, Math.min(12, compOut(inputDb))))] as const;
@@ -9843,12 +9853,12 @@ export default function App() {
       compPts
         .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
         .join(" ");
-    const compFill = `${compCurve} L${W},${H} L0,${H} Z`;
+    const compFill = `${compCurve} L${CW},${CH} L0,${CH} Z`;
     const dragThreshold = (event: React.PointerEvent<SVGSVGElement>) => {
       const rect = event.currentTarget.getBoundingClientRect();
-      const x = ((event.clientX - rect.left) / rect.width) * W;
+      const x = ((event.clientX - rect.left) / rect.width) * CW;
       const threshold = Math.round(
-        Math.max(-60, Math.min(0, (x / W) * 60 - 60))
+        Math.max(-60, Math.min(0, (x / CW) * 60 - 60))
       );
       update({ ...fx, compEnabled: true, threshold });
     };
@@ -10174,8 +10184,8 @@ export default function App() {
             <>
               <div className="fx-stage fx-stage-comp">
                 <svg
-                  className="fx-graph"
-                  viewBox={`0 0 ${W} ${H}`}
+                  className="fx-graph fx-graph-comp"
+                  viewBox={`0 0 ${CW} ${CH}`}
                   preserveAspectRatio="none"
                   role="img"
                   aria-label="Gráfico do compressor. Arraste o ponto T para ajustar o threshold."
@@ -10189,30 +10199,31 @@ export default function App() {
                 >
                   {[-60, -40, -20, 0].map((db) => (
                     <g key={db}>
-                      <line x1={compX(db)} y1="0" x2={compX(db)} y2={H} className="fx-grid" />
-                      <text x={compX(db) + 3} y={H - 6} className="fx-axis">
+                      <line x1={compX(db)} y1="0" x2={compX(db)} y2={CH} className="fx-grid" />
+                      <text x={compX(db) + 3} y={CH - 6} className="fx-axis">
                         {db}
                       </text>
-                      <line x1="0" y1={compY(db)} x2={W} y2={compY(db)} className="fx-grid" />
+                      <line x1="0" y1={compY(db)} x2={CW} y2={compY(db)} className="fx-grid" />
                     </g>
                   ))}
                   <path d={compFill} className="fx-comp-fill" />
                   <path d={compCurve} className="fx-comp-line" fill="none" />
                   <circle
-                    cx={compX(fx.threshold)}
-                    cy={compY(Math.max(-60, Math.min(12, compOut(fx.threshold))))}
+                    cx={tCx}
+                    cy={tCy}
                     r="24"
                     className="fx-threshold-point"
                   />
                   <text
-                    x={compX(fx.threshold)}
-                    y={compY(Math.max(-60, Math.min(12, compOut(fx.threshold)))) + 6}
+                    x={tCx}
+                    y={tCy + 6}
                     textAnchor="middle"
                     className="fx-point-num"
                   >
                     T
                   </text>
                 </svg>
+                <div className="fx-comp-controls">
                 <div className="fx-meters" aria-label="Medidores do compressor">
                   {meterBar("IN", inDb, 0, "fx-meter-in")}
                   {meterBar("OUT", outDb, 12, "fx-meter-out")}
@@ -10265,6 +10276,7 @@ export default function App() {
                     `Ganho de saída do compressor de ${title}`,
                     "fx-vfader-gain"
                   )}
+                </div>
                 </div>
               </div>
               <div
@@ -12487,7 +12499,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · corte de graves (HPF) no EQ
+                Versão 2026.12.29 · compressor corrigido
               </p>
             </div>
           </div>

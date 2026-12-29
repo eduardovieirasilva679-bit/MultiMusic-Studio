@@ -8342,3 +8342,60 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .pad-desk-picker { max-height: 62dvh; }
   .stage-btn-pad-pick { min-width: 22px; }
 }
+
+/* Compressor corrigido (foto do aparelho): gráfico largo e menos
+   alto igual ao EQ, de ponta a ponta, ponto T redondo dentro do
+   gráfico e faders/medidores inteiros embaixo, sem rolagem
+   escondendo. O gráfico não cresce com a página (flex: none). */
+.fx-comp-controls { display: flex; gap: 8px; align-items: stretch; min-width: 0; }
+.fx-comp-controls .fx-rail { flex: 1 1 auto; justify-content: space-around; }
+.fx-graph-comp { flex: none; width: 100%; }
+.fx-panel-embedded .fx-stage-comp { flex-direction: column; }
+.fx-panel-embedded .fx-graph-comp {
+  height: min(24dvh, 210px); min-height: 170px;
+}
+.fx-panel-embedded .fx-comp-controls { width: 100%; }
+.fx-panel-embedded .fx-comp-controls .fx-meters {
+  width: auto; flex: 0 0 auto; justify-content: center; padding: 8px 6px;
+}
+.fx-panel-embedded .fx-comp-controls .fx-meter-col { flex: none; }
+.fx-panel-embedded .fx-comp-controls .fx-meter-track {
+  min-height: 74px; width: 16px;
+}
+.fx-panel-embedded .fx-comp-controls .fx-rail {
+  width: auto; padding: 8px 4px;
+}
+.fx-panel-embedded .fx-comp-controls .fx-vfader { min-width: 52px; }
+.fx-panel-embedded .fx-comp-controls .fx-vfader strong { min-width: 52px; }
+.fx-panel-embedded .fx-comp-controls .fx-vfader input[type="range"] {
+  height: 74px; width: 36px;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .fx-panel-embedded .fx-graph-comp {
+    height: min(34dvh, 160px); min-height: 130px;
+  }
+  .fx-panel-embedded .fx-comp-controls .fx-vfader input[type="range"] {
+    height: 60px;
+  }
+  .fx-panel-embedded .fx-comp-controls .fx-meter-track { min-height: 60px; }
+}
+.fx-panel-embedded .fx-stage-comp .fx-graph-comp {
+  flex: 0 0 auto; flex-basis: auto; align-self: stretch;
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .fx-panel-embedded .fx-stage-comp { flex-direction: row; align-items: stretch; }
+  .fx-panel-embedded .fx-stage-comp .fx-graph-comp {
+    flex: 1 1 auto; width: auto; height: 150px; min-height: 150px;
+  }
+  .fx-panel-embedded .fx-comp-controls { flex: 0 0 400px; width: 400px; }
+}
+@media (orientation: landscape) and (max-height: 500px) {
+  .eq-page-card { gap: 6px; padding: 8px; }
+  .eq-page-card > p.muted { display: none; }
+  .eq-page-card .eq-channel-chip { min-height: 32px; padding: 3px 10px; }
+  .fx-panel-embedded { padding: 8px; gap: 6px; }
+  .fx-panel-embedded .fx-tab { min-height: 36px; }
+  .fx-panel-embedded .fx-stage-comp .fx-graph-comp {
+    height: 124px; min-height: 124px;
+  }
+}

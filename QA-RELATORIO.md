@@ -1921,3 +1921,15 @@ de teste e capa. Fotos `qa-shots/salvamento-cartao-*.png`,
 - Testes focados `channelFx.test.ts` 7/7 (faixa 20–1000, curva -3 dB
   no corte, presets). Selo: "Versão 2026.12.29 · corte de graves (HPF) no EQ". Build JS `main.bc810650.js`, CSS
   `main.55726b5e.css`. Nada confirmado ainda no aparelho do usuário.
+
+## Compressor corrigido (2026-12-29)
+- Causa: regra antiga `flex-basis: 100%` em coluna esticava o gráfico
+  do COMP na altura e o desenho retrato deformava o ponto T em oval.
+- Correção: desenho largo próprio do compressor, gráfico com altura
+  fixa (retrato 340×210, paisagem 459×124), ponto T limitado dentro
+  do gráfico e faders/medidores inteiros embaixo/ao lado.
+- Prova `comp-corrigido.mjs` TUDO OK: retrato T 24×25 dentro, faders
+  terminando em 842/915; paisagem T 23×20 dentro, faders em 372/412;
+  sem estouro horizontal. Fotos `comp-corrigido-retrato.png` e
+  `comp-corrigido-paisagem.png`. Selo: "Versão 2026.12.29 ·
+  compressor corrigido". Nada confirmado ainda no aparelho do usuário.
