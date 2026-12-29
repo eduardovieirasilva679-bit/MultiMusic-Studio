@@ -104,6 +104,8 @@ export type StoredTake = {
     beatsPerBar: number;
     subdivision: number;
   } | null;
+  /** Canal da placa escolhido e compensação de atraso aplicada. */
+  input?: { channel: string; compensationMs: number } | null;
 };
 
 const TAKES_DB_NAME = "multimusic-gravacoes";

@@ -789,3 +789,29 @@ tons maiores/menores, solto ou acompanhando. Cartão Salvamento nas
 Configurações com opções empilhadas limpas e indicador "Salvo" só
 quando gravou de verdade, com tamanho guardado visível. Selo final:
 "Versão 2026.12.29 · projeto salvo com áudios e gravação limpa".
+
+Placa de áudio, EQ e compressor (2026-12-29): em Criar faixa, painel
+PLACA / ENTRADA com escolha do dispositivo e do canal da placa
+(Entrada 1, Entrada 2, Estéreo 1+2 e mais canais quando o navegador
+entrega), nível ao vivo por canal, taxa de amostragem e latência
+estimada que o navegador informa (sem medida, a tela diz), monitoração
+da entrada no fone com volume (sem vazar para o arquivo limpo, com
+aviso de fone) e compensação de atraso automática pela latência
+medida + ajuste fino manual em ms, para a gravação cair alinhada ao
+usar no projeto. Gravar um canal só ou com compensação gera WAV já
+recortado/alinhado; estéreo sem compensação fica no formato leve do
+aparelho. Escolhas guardadas no aparelho (`src/lib/inputPanel.ts`).
+Botão FX em cada canal e no Master abre painel com abas EQ/COMP estilo mesa digital (gráfico grande escuro, pontos numerados arrastáveis, faders verticais FREQ/Q/GAIN e RATIO/ATTACK/RELEASE/GAIN, medidores IN/OUT/COMP) com EQ paramétrico de 4 bandas
+(graves, médios-graves, médios-agudos, agudos; frequência, ganho e Q
+por banda, curva arrastável, ligar/desligar, presets voz, violão,
+teclado, bateria e limpar graves) e compressor (threshold, ratio,
+attack, release, ganho de saída, medidor de redução ao vivo,
+ligar/desligar, presets suaves), estilo mesa digital com desenho
+próprio (`src/lib/channelFx.ts`). Vale ao vivo nos dois motores, na
+exportação e no projeto salvo, guardado por faixa; a gravação
+continua limpa no arquivo, o efeito é só do projeto. Galeria de
+capas prontas enxugada a pedido do usuário: saíram Violão e piano
+quente/roxo/preto e dourado, Mesa de faders, Acústico, Teclado e
+Bateria (11 capas); projeto que já usa capa removida continua com a
+imagem guardada dele, e pedir uma removida cai para a mais parecida.
+Selo: "Versão 2026.12.29 · placa, EQ e compressor".

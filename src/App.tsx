@@ -122,6 +122,31 @@ import {
 } from "./lib/voiceGuide";
 import type { VoiceKind } from "./lib/voiceGuide";
 import {
+  COMP_PRESETS,
+  DEFAULT_CHANNEL_FX,
+  EQ_BAND_LABELS,
+  EQ_BAND_TYPES,
+  EQ_PRESETS,
+  eqResponseDb,
+  formatFreq,
+  isFxActive,
+  sanitizeChannelFx,
+  sanitizeFxMap,
+} from "./lib/channelFx";
+import type { ChannelFx } from "./lib/channelFx";
+import {
+  applyLatencyCompensation,
+  channelIndices,
+  channelOptions,
+  channelSelectionLabel,
+  estimateLatencyMs,
+  sanitizeInputPanel,
+  selectChannels,
+  takeNeedsProcessing,
+  totalCompensationMs,
+} from "./lib/inputPanel";
+import type { InputPanelSettings } from "./lib/inputPanel";
+import {
   deleteRecording,
   deleteTake,
   loadAllRecordings,
@@ -570,6 +595,80 @@ function createOutputRouter(
   return { input, output, setRoute: apply };
 }
 
+/**
+ * EQ paramétrico de 4 bandas + compressor de um canal, estilo mesa
+ * digital: entrada -> graves/médios-graves/médios-agudos/agudos
+ * (BiquadFilter) -> compressor (DynamicsCompressor) -> ganho de
+ * saída. Desligado = transparente (ganhos 0, ratio 1). Canais em
+ * "discrete" para não misturar saídas extras da interface.
+ */
+type FxChain = {
+  input: GainNode;
+  output: GainNode;
+  setFx: (fx: ChannelFx, atTime?: number) => void;
+  reductionDb: () => number;
+};
+
+function createFxChain(context: BaseAudioContext, fx: ChannelFx): FxChain {
+  const discrete = <T extends AudioNode>(node: T): T => {
+    try {
+      node.channelCountMode = "max";
+      node.channelInterpretation = "discrete";
+    } catch {
+      /* segue no padrão do aparelho */
+    }
+    return node;
+  };
+  const input = discrete(context.createGain());
+  const filters = EQ_BAND_TYPES.map((type) => {
+    const filter = discrete(context.createBiquadFilter());
+    filter.type = type;
+    return filter;
+  });
+  const comp = discrete(context.createDynamicsCompressor());
+  comp.knee.value = 12;
+  const makeup = discrete(context.createGain());
+  const output = discrete(context.createGain());
+  input.connect(filters[0]);
+  filters[0].connect(filters[1]);
+  filters[1].connect(filters[2]);
+  filters[2].connect(filters[3]);
+  filters[3].connect(comp);
+  comp.connect(makeup);
+  makeup.connect(output);
+  const apply = (next: ChannelFx, atTime?: number) => {
+    const set = (param: AudioParam, target: number) => {
+      if (atTime === undefined) param.value = target;
+      else {
+        param.cancelScheduledValues(atTime);
+        param.setTargetAtTime(target, atTime, 0.02);
+      }
+    };
+    filters.forEach((filter, i) => {
+      const band = next.bands[i];
+      set(filter.frequency, band.freq);
+      set(filter.gain, next.eqEnabled ? band.gain : 0);
+      set(filter.Q, band.q);
+    });
+    set(comp.threshold, next.compEnabled ? next.threshold : 0);
+    set(comp.ratio, next.compEnabled ? next.ratio : 1);
+    set(comp.attack, next.attack);
+    set(comp.release, next.release);
+    set(
+      makeup.gain,
+      next.compEnabled ? Math.pow(10, next.makeup / 20) : 1
+    );
+  };
+  apply(fx);
+  return {
+    input,
+    output,
+    setFx: apply,
+    reductionDb: () =>
+      typeof comp.reduction === "number" ? comp.reduction : 0,
+  };
+}
+
 type PadGraph = {
   envelope: GainNode;
   voices: { osc: OscillatorNode; semitones: number }[];
@@ -648,6 +747,7 @@ type TrackNodes = {
   /** Ganho do plano de repetições (faixas da passagem), antes do volume. */
   planGain: GainNode;
   gain: GainNode;
+  fx: FxChain;
   pan: PanChain;
   output: OutputRouter;
   analyser: AnalyserNode;
@@ -1905,6 +2005,55 @@ export default function App() {
   const maxOutputChannelsRef = useRef(2);
   const routeForTrack = (track: Track): OutputRoute =>
     outputRoutes[track.sourceName] ?? "principal";
+  /* EQ + compressor por canal, guardados por nome de arquivo (volta
+     ao reimportar e no projeto salvo) e também no Master. */
+  const [fxByTrack, setFxByTrack] = useState<Record<string, ChannelFx>>(() => {
+    try {
+      return sanitizeFxMap(
+        JSON.parse(localStorage.getItem("multimusic-channel-fx") ?? "null")
+      );
+    } catch {
+      return {};
+    }
+  });
+  const [masterFx, setMasterFx] = useState<ChannelFx>(() => {
+    try {
+      return sanitizeChannelFx(
+        JSON.parse(localStorage.getItem("multimusic-master-fx") ?? "null")
+      );
+    } catch {
+      return sanitizeChannelFx(null);
+    }
+  });
+  const [fxPanel, setFxPanel] = useState<
+    { kind: "track"; trackId: string } | { kind: "master" } | null
+  >(null);
+  const [fxReduction, setFxReduction] = useState(0);
+  const [fxTab, setFxTab] = useState<"eq" | "comp">("eq");
+  const [fxBand, setFxBand] = useState(0);
+  const masterFxRef = useRef(masterFx);
+  masterFxRef.current = masterFx;
+  const masterFxChainRef = useRef<FxChain | null>(null);
+  const fxForTrack = (track: Track): ChannelFx =>
+    fxByTrack[track.sourceName] ?? DEFAULT_CHANNEL_FX;
+  useEffect(() => {
+    try {
+      localStorage.setItem("multimusic-channel-fx", JSON.stringify(fxByTrack));
+    } catch {
+      /* sem armazenamento: FX vale nesta sessão */
+    }
+  }, [fxByTrack]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("multimusic-master-fx", JSON.stringify(masterFx));
+    } catch {
+      /* sem armazenamento: FX do master vale nesta sessão */
+    }
+    const context = audioContext.current;
+    if (context && masterFxChainRef.current) {
+      masterFxChainRef.current.setFx(masterFx, context.currentTime);
+    }
+  }, [masterFx]);
   // Toque na onda principal: curto numa parte pula para ela; arrastar
   // busca a posição (scrub), como arrastar a linha do tempo.
   const [pad, setPad] = useState<PadSettings>(() => {
@@ -1923,12 +2072,42 @@ export default function App() {
     "parado" | "contagem" | "gravando" | "pausado"
   >("parado");
   const [takeSeconds, setTakeSeconds] = useState(0);
-  const [takeLevel, setTakeLevel] = useState(0);
+  const [takeLevels, setTakeLevels] = useState<number[]>([]);
   const [takeCountBeat, setTakeCountBeat] = useState(0);
-  const [takeCountIn, setTakeCountIn] = useState(true);
-  const [takeCleanAudio, setTakeCleanAudio] = useState(false);
+  /* Painel de entrada (placa/interface no computador, microfone ou
+     fone no celular): escolhas guardadas neste aparelho. */
+  const [inputPanel, setInputPanel] = useState<InputPanelSettings>(() => {
+    try {
+      return sanitizeInputPanel(
+        JSON.parse(localStorage.getItem("multimusic-input-panel") ?? "null")
+      );
+    } catch {
+      return sanitizeInputPanel(null);
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("multimusic-input-panel", JSON.stringify(inputPanel));
+    } catch {
+      /* sem armazenamento: vale na sessão */
+    }
+  }, [inputPanel]);
   const [inputDevices, setInputDevices] = useState<MediaDeviceInfo[]>([]);
-  const [inputDeviceId, setInputDeviceId] = useState("");
+  const [inputTestOn, setInputTestOn] = useState(false);
+  const [inputInfo, setInputInfo] = useState<{
+    sampleRate: number;
+    trackSampleRate: number | null;
+    channels: number | null;
+    measuredLatencyMs: number | null;
+    deviceLabel: string;
+  } | null>(null);
+  const inputTestStreamRef = useRef<MediaStream | null>(null);
+  const inputGraphCleanupRef = useRef<(() => void) | null>(null);
+  const inputMonitorGainRef = useRef<GainNode | null>(null);
+  const takeProcessRef = useRef<{ channel: string; compensationMs: number }>({
+    channel: "1+2",
+    compensationMs: 0,
+  });
   const [takeName, setTakeName] = useState("");
   const takeRecorderRef = useRef<MediaRecorder | null>(null);
   const takeStreamRef = useRef<MediaStream | null>(null);
@@ -2280,6 +2459,8 @@ export default function App() {
     repeatFinish,
     repeatBlocks: repeatBlocks.map(({ linkedId, ...rest }) => rest),
     outputRoutes,
+    fxByTrack,
+    masterFx,
     pad,
     tempo: {
       originalBpm: Number(originalBpmInput) || initialTempo.originalBpm,
@@ -2430,6 +2611,8 @@ export default function App() {
     repeatFinish,
     blocks: repeatBlocks,
     routes: outputRoutes,
+    fx: fxByTrack,
+    masterFx,
     pad,
     tempo: [originalBpmInput, targetBpm, semitones, beatsPerBar, subdivision, clickEnabled, clickVolume],
     tracks: tracks.map((t) => [
@@ -2514,6 +2697,8 @@ export default function App() {
       setRepeatBlocks(snap.repeatBlocks.map((b) => ({ ...b, linkedId: null })));
     }
     if (snap.outputRoutes) setOutputRoutes(snap.outputRoutes);
+    if (snap.fxByTrack) setFxByTrack(sanitizeFxMap(snap.fxByTrack));
+    if (snap.masterFx) setMasterFx(sanitizeChannelFx(snap.masterFx));
     if (snap.pad) setPad(snap.pad);
     if (snap.tempo) {
       setOriginalBpmInput(String(snap.tempo.originalBpm));
@@ -3667,8 +3852,188 @@ export default function App() {
       cancelAnimationFrame(takeLevelRafRef.current);
       takeLevelRafRef.current = null;
     }
-    setTakeLevel(0);
+    setTakeLevels([]);
+    inputGraphCleanupRef.current?.();
+    inputGraphCleanupRef.current = null;
+    inputMonitorGainRef.current = null;
   };
+
+  /* Restrições da entrada: pede os canais da placa (ideal, sem
+     travar quem só tem microfone mono) e só liga limpeza de
+     eco/ruído/ganho se a pessoa pedir — processamento ligado
+     costuma derrubar a placa para mono e estragar o timbre. */
+  const inputConstraints = (): MediaTrackConstraints => ({
+    ...(inputPanel.deviceId
+      ? { deviceId: { exact: inputPanel.deviceId } }
+      : {}),
+    echoCancellation: inputPanel.cleanAudio,
+    noiseSuppression: inputPanel.cleanAudio,
+    autoGainControl: inputPanel.cleanAudio,
+    channelCount: { ideal: 8 },
+  });
+
+  const readInputInfo = (stream?: MediaStream) => {
+    const ctx = getAudioContext();
+    const track = stream?.getAudioTracks()[0];
+    const settings = (track?.getSettings() ?? {}) as MediaTrackSettings & {
+      latency?: number;
+      channelCount?: number;
+    };
+    const info = {
+      sampleRate: ctx.sampleRate,
+      trackSampleRate:
+        typeof settings.sampleRate === "number" ? settings.sampleRate : null,
+      channels:
+        typeof settings.channelCount === "number"
+          ? Math.min(8, Math.max(1, settings.channelCount))
+          : stream
+            ? 1
+            : null,
+      measuredLatencyMs: estimateLatencyMs({
+        baseLatency: ctx.baseLatency,
+        outputLatency:
+          "outputLatency" in ctx
+            ? (ctx as AudioContext & { outputLatency?: number }).outputLatency
+            : null,
+        trackLatency: settings.latency ?? null,
+      }),
+      deviceLabel: track?.label ?? "",
+    };
+    setInputInfo(info);
+    return info;
+  };
+
+  /* Medidores por canal + monitoração da entrada no fone. O grafo
+     escuta de lado: o gravador recebe o stream puro, então PAD,
+     clique e a própria monitoração nunca vazam para o arquivo. */
+  const buildInputGraph = (stream: MediaStream) => {
+    stopTakeLevel();
+    try {
+      const ctx = getAudioContext();
+      void ctx.resume().catch(() => undefined);
+      const track = stream.getAudioTracks()[0];
+      const settings = (track?.getSettings() ?? {}) as MediaTrackSettings & {
+        channelCount?: number;
+      };
+      const channels = Math.min(
+        8,
+        Math.max(1, settings.channelCount ?? 2)
+      );
+      const source = ctx.createMediaStreamSource(stream);
+      source.channelCount = channels;
+      source.channelCountMode = "explicit";
+      source.channelInterpretation = "discrete";
+      const splitter = ctx.createChannelSplitter(channels);
+      source.connect(splitter);
+      const analysers: AnalyserNode[] = [];
+      for (let ch = 0; ch < channels; ch++) {
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        splitter.connect(analyser, ch);
+        analysers.push(analyser);
+      }
+      let monitorGain: GainNode | null = null;
+      if (inputPanel.monitorInput) {
+        const merger = ctx.createChannelMerger(2);
+        const indices = channelIndices(inputPanel.channel, channels);
+        indices.forEach((ch, i) => {
+          splitter.connect(merger, ch, indices.length === 1 ? 0 : i);
+          if (indices.length === 1) splitter.connect(merger, ch, 1);
+        });
+        monitorGain = ctx.createGain();
+        monitorGain.gain.value = inputPanel.monitorVolume;
+        merger.connect(monitorGain);
+        monitorGain.connect(ctx.destination);
+        inputMonitorGainRef.current = monitorGain;
+      }
+      const buf = new Float32Array(1024);
+      const tick = () => {
+        const levels = analysers.map((analyser) => {
+          analyser.getFloatTimeDomainData(buf);
+          let sum = 0;
+          for (const v of buf) sum += v * v;
+          return Math.min(1, Math.sqrt(sum / buf.length) * 3);
+        });
+        setTakeLevels(levels);
+        takeLevelRafRef.current = requestAnimationFrame(tick);
+      };
+      tick();
+      inputGraphCleanupRef.current = () => {
+        try { source.disconnect(); } catch { /* já desligado */ }
+        try { splitter.disconnect(); } catch { /* já desligado */ }
+        if (monitorGain) {
+          try { monitorGain.disconnect(); } catch { /* já desligado */ }
+        }
+      };
+    } catch {
+      /* sem medidor/monitoração: a gravação continua */
+    }
+  };
+
+  const stopInputTest = () => {
+    inputTestStreamRef.current?.getTracks().forEach((t) => t.stop());
+    inputTestStreamRef.current = null;
+    setInputTestOn(false);
+    stopTakeLevel();
+  };
+
+  const toggleInputTest = async () => {
+    if (inputTestOn) {
+      stopInputTest();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showStatus("error", "Este aparelho/navegador não libera entrada de áudio aqui.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: inputConstraints(),
+      });
+      inputTestStreamRef.current = stream;
+      setInputTestOn(true);
+      const info = readInputInfo(stream);
+      buildInputGraph(stream);
+      void refreshInputDevices();
+      showStatus(
+        "info",
+        `Entrada aberta: ${info.channels ?? "?"} canal(is) a ${Math.round(info.sampleRate / 100) / 10} kHz. Fale ou toque e veja o nível de cada canal; use fone se a monitoração estiver ligada.`
+      );
+    } catch {
+      showStatus(
+        "error",
+        "Entrada não liberada. Permita o microfone/placa e tente de novo."
+      );
+    }
+  };
+
+  // Trocar canal/monitoração com o teste aberto remonta o grafo na
+  // hora, sem reabrir a entrada.
+  useEffect(() => {
+    if (inputTestOn && inputTestStreamRef.current) {
+      buildInputGraph(inputTestStreamRef.current);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inputPanel.channel, inputPanel.monitorInput]);
+
+  useEffect(() => {
+    if (inputMonitorGainRef.current) {
+      inputMonitorGainRef.current.gain.value = inputPanel.monitorVolume;
+    }
+  }, [inputPanel.monitorVolume]);
+
+  // Ao entrar em Criar faixa, mostra taxa/latência do aparelho mesmo
+  // antes de abrir a entrada (canais só depois de testar/gravar).
+  useEffect(() => {
+    if (screen === "criar") {
+      try {
+        readInputInfo(inputTestStreamRef.current ?? undefined);
+      } catch {
+        /* sem contexto de áudio: o painel avisa */
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen]);
 
   const finishTakeRecording = async (blob: Blob, mimeType: string, seconds: number) => {
     if (blob.size === 0) {
@@ -3676,12 +4041,41 @@ export default function App() {
       return;
     }
     let duration = seconds;
+    let finalBlob = blob;
+    let finalMime = mimeType;
+    const process = takeProcessRef.current;
     try {
       const ctx = getAudioContext();
       const buffer = await ctx.decodeAudioData(await blob.arrayBuffer());
       if (buffer.duration > 0) duration = buffer.duration;
+      // Canal da placa + compensação de atraso: recorta só o canal
+      // escolhido (ex.: Entrada 2) e anda a gravação para alinhar
+      // com o que a pessoa ouviu. Estéreo 1+2 sem compensação fica
+      // no formato leve que o aparelho gerou.
+      if (
+        takeNeedsProcessing(
+          process.channel,
+          process.compensationMs,
+          buffer.numberOfChannels
+        )
+      ) {
+        const all = Array.from(
+          { length: buffer.numberOfChannels },
+          (_, ch) => buffer.getChannelData(ch)
+        );
+        const chosen = applyLatencyCompensation(
+          selectChannels(all, process.channel),
+          buffer.sampleRate,
+          process.compensationMs
+        );
+        finalBlob = new Blob([encodeWav(chosen, buffer.sampleRate)], {
+          type: "audio/wav",
+        });
+        finalMime = "audio/wav";
+        duration = chosen[0].length / buffer.sampleRate;
+      }
     } catch {
-      /* mantém o tempo medido no relógio da gravação */
+      /* mantém o arquivo e o tempo medido no relógio da gravação */
     }
     const replaceId = replaceTakeIdRef.current;
     replaceTakeIdRef.current = null;
@@ -3693,11 +4087,15 @@ export default function App() {
     const take: StoredTake = {
       id: existing?.id ?? newId(),
       name,
-      blob,
+      blob: finalBlob,
       duration,
-      mimeType,
+      mimeType: finalMime,
       createdAt: Date.now(),
       monitor: takeMonitorRef.current,
+      input: {
+        channel: process.channel,
+        compensationMs: process.compensationMs,
+      },
     };
     let saved = true;
     try {
@@ -3706,7 +4104,7 @@ export default function App() {
       saved = false;
     }
     setTakes((old) => {
-      const item = { ...take, url: URL.createObjectURL(blob), saved };
+      const item = { ...take, url: URL.createObjectURL(finalBlob), saved };
       if (existing) {
         const prev = old.find((t) => t.id === existing.id);
         if (prev) URL.revokeObjectURL(prev.url);
@@ -3718,7 +4116,7 @@ export default function App() {
     showStatus(
       saved ? "success" : "info",
       saved
-        ? `“${name}” gravada limpa, só o microfone (${formatTime(duration)}), e guardada neste aparelho. PAD e clique ficam como complemento, fora do arquivo.`
+        ? `“${name}” gravada limpa (${channelSelectionLabel(process.channel)}${process.compensationMs ? `, compensação de ${process.compensationMs} ms` : ""}, ${formatTime(duration)}), e guardada neste aparelho. PAD e clique ficam como complemento, fora do arquivo.`
         : `“${name}” gravada nesta sessão; este aparelho não deixou guardar, baixe ou use no projeto agora.`
     );
   };
@@ -3744,16 +4142,11 @@ export default function App() {
       beatsPerBar,
       subdivision,
     };
+    stopInputTest();
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          ...(inputDeviceId ? { deviceId: { exact: inputDeviceId } } : {}),
-          echoCancellation: takeCleanAudio || monitoring,
-          noiseSuppression: takeCleanAudio,
-          autoGainControl: takeCleanAudio,
-          channelCount: { ideal: 2 },
-        },
+        audio: inputConstraints(),
       });
     } catch {
       showStatus(
@@ -3765,26 +4158,15 @@ export default function App() {
     void refreshInputDevices();
     replaceTakeIdRef.current = replaceId;
     takeStreamRef.current = stream;
-    // Nível de entrada ao vivo.
-    try {
-      const ctx = getAudioContext();
-      void ctx.resume().catch(() => undefined);
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 2048;
-      source.connect(analyser);
-      const buf = new Float32Array(analyser.fftSize);
-      const tick = () => {
-        analyser.getFloatTimeDomainData(buf);
-        let sum = 0;
-        for (const v of buf) sum += v * v;
-        setTakeLevel(Math.min(1, Math.sqrt(sum / buf.length) * 3));
-        takeLevelRafRef.current = requestAnimationFrame(tick);
-      };
-      tick();
-    } catch {
-      /* sem medidor: a gravação continua */
-    }
+    // Taxa/latência reais desta abertura + compensação que vai
+    // alinhar a gravação ao usar no projeto.
+    const info = readInputInfo(stream);
+    takeProcessRef.current = {
+      channel: inputPanel.channel,
+      compensationMs: totalCompensationMs(inputPanel, info.measuredLatencyMs),
+    };
+    // Nível por canal + monitoração (escuta de lado, fora do arquivo).
+    buildInputGraph(stream);
     const begin = () => {
       const mimeCandidates = [
         "audio/mp4",
@@ -3845,7 +4227,7 @@ export default function App() {
           : "Gravando… toque em PAUSAR ou PARAR quando terminar."
       );
     };
-    if (takeCountIn) {
+    if (inputPanel.countIn) {
       setTakeState("contagem");
       const beatMs = 60000 / Math.max(30, originalBpm);
       const ctx = getAudioContext();
@@ -3913,6 +4295,7 @@ export default function App() {
         mimeType: take.mimeType,
         createdAt: take.createdAt,
         monitor: take.monitor ?? null,
+        input: take.input ?? null,
       }).catch(() => undefined);
     }
   };
@@ -3953,11 +4336,13 @@ export default function App() {
   };
 
   const addTakeToProject = async (take: TakeItem) => {
-    const ext = take.mimeType.includes("mp4")
-      ? "m4a"
-      : take.mimeType.includes("ogg")
-        ? "ogg"
-        : "webm";
+    const ext = take.mimeType.includes("wav")
+      ? "wav"
+      : take.mimeType.includes("mp4")
+        ? "m4a"
+        : take.mimeType.includes("ogg")
+          ? "ogg"
+          : "webm";
     const file = new File([take.blob], `${take.name.trim() || "Gravação"}.${ext}`, {
       type: take.mimeType || "audio/webm",
     });
@@ -4110,10 +4495,15 @@ export default function App() {
       // Assim nenhum nó de medição pode derrubar um canal do som.
       const analyserSink = context.createGain();
       analyserSink.gain.value = 0;
-      master.connect(context.destination);
-      master.connect(analyser);
+      // EQ + compressor do Master depois do fader, antes da saída;
+      // o medidor escuta depois do FX (o que realmente sai).
+      const masterFxChain = createFxChain(context, masterFxRef.current);
+      master.connect(masterFxChain.input);
+      masterFxChain.output.connect(context.destination);
+      masterFxChain.output.connect(analyser);
       analyser.connect(analyserSink);
       analyserSink.connect(context.destination);
+      masterFxChainRef.current = masterFxChain;
       audioContext.current = context;
       masterGainRef.current = master;
       masterAnalyserRef.current = analyser;
@@ -4297,6 +4687,7 @@ export default function App() {
         context.currentTime,
         0.02
       );
+      current.fx.setFx(fxForTrack(track), context.currentTime);
       current.pan.setPan(track.pan, context.currentTime);
       current.output.setRoute(
         routeForTrack(track),
@@ -4312,7 +4703,7 @@ export default function App() {
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tracks, voiceGuide, outputRoutes]);
+  }, [tracks, voiceGuide, outputRoutes, fxByTrack]);
 
   // PAD que acompanha o tom: sintetizado no aparelho, canal próprio,
   // fade suave de entrada/saída, funciona com a música parada (fundo
@@ -4339,6 +4730,15 @@ export default function App() {
     ? padBaseRoot
     : padBaseRoot + effectiveSemitones;
   const padKeyLabel = keyName(padRootPc, padMode);
+  const inputDetectedChannels = inputInfo?.channels ?? 2;
+  const inputSelectedIndices = channelIndices(
+    inputPanel.channel,
+    inputDetectedChannels
+  );
+  const inputCompensationMs = totalCompensationMs(
+    inputPanel,
+    inputInfo?.measuredLatencyMs ?? null
+  );
   useEffect(() => {
     if (!pad.enabled) {
       const nodes = padNodes.current;
@@ -4938,6 +5338,13 @@ export default function App() {
     setTrackMeters(meters);
     setTrackClips(clips);
     setMasterMeter(rmsLevel(masterAnalyserRef.current));
+    if (fxPanel) {
+      const chain =
+        fxPanel.kind === "master"
+          ? masterFxChainRef.current
+          : nodes.current.get(fxPanel.trackId)?.fx ?? null;
+      setFxReduction(chain ? chain.reductionDb() : 0);
+    }
     if (peakLevel() >= 0.999) clipHoldRef.current.master = now + 1000;
     setMasterClip((clipHoldRef.current.master ?? 0) > now);
   };
@@ -6213,7 +6620,13 @@ export default function App() {
     );
     const master = offline.createGain();
     master.gain.value = onlyTrackId ? 1 : volumeMaster;
-    master.connect(offline.destination);
+    if (onlyTrackId) {
+      master.connect(offline.destination);
+    } else {
+      const masterFxChain = createFxChain(offline, masterFx);
+      master.connect(masterFxChain.input);
+      masterFxChain.output.connect(offline.destination);
+    }
     const program = repeatUsable
       ? buildRepeatProgram(0, duration, orderedBlocks, repeatFinish)
       : null;
@@ -6244,9 +6657,11 @@ export default function App() {
         const audible =
           onlyTrackId !== null || (!track.mute && (!hasSolo || track.solo));
         gain.gain.value = audible ? track.volume : 0;
+        const fx = createFxChain(offline, fxForTrack(track));
         planGain.connect(fadeGain);
         fadeGain.connect(gain);
-        gain.connect(pan.input);
+        gain.connect(fx.input);
+        fx.output.connect(pan.input);
         pan.output.connect(master);
         const clip = clipOf(track);
         const clipEnd = clipSpan(clip).end;
@@ -6664,9 +7079,11 @@ export default function App() {
         routeForTrack(track),
         maxOutputChannelsRef.current
       );
+      const fx = createFxChain(context, fxForTrack(track));
       planGain.connect(fadeGain);
       fadeGain.connect(gain);
-      gain.connect(pan.input);
+      gain.connect(fx.input);
+      fx.output.connect(pan.input);
       // Pan -> roteador de saída -> master; o medidor da faixa
       // escuta de lado (ganho 0), fora da série do som.
       pan.output.connect(output.input);
@@ -6676,7 +7093,7 @@ export default function App() {
       pan.output.connect(analyser);
       analyser.connect(analyserSink);
       analyserSink.connect(masterGainRef.current!);
-      nodes.current.set(track.id, { planGain, gain, pan, output, analyser });
+      nodes.current.set(track.id, { planGain, gain, fx, pan, output, analyser });
 
       // A faixa repete um bloco se o RPT permite e ela alcança o fim
       // da área; quem não repete toca a música normalmente, sem o
@@ -8927,17 +9344,526 @@ export default function App() {
     );
   };
 
+  /* Painel FX estilo mesa digital (referência visual do usuário,
+     desenho próprio): abas EQ/COMP, gráfico grande escuro, EQ com
+     curva branca e pontos coloridos numerados arrastáveis e faders
+     FREQ/Q/GAIN à direita; compressor com gráfico de transferência
+     azul, ponto de threshold arrastável, faders RATIO/ATTACK/
+     RELEASE/GAIN e medidores IN/OUT/COMP. */
+  const fxPanelRender = () => {
+    if (!fxPanel) return null;
+    const track =
+      fxPanel.kind === "track"
+        ? tracks.find((t) => t.id === fxPanel.trackId)
+        : undefined;
+    if (fxPanel.kind === "track" && !track) return null;
+    const fx = track ? fxForTrack(track) : masterFx;
+    const title = track ? track.name : "MASTER";
+    const band = fx.bands[fxBand];
+    const update = (next: ChannelFx) => {
+      if (track) {
+        setFxByTrack((old) => ({ ...old, [track.sourceName]: next }));
+      } else {
+        setMasterFx(next);
+      }
+    };
+    const updateBand = (
+      index: number,
+      patch: Partial<ChannelFx["bands"][number]>
+    ) => {
+      const bands = fx.bands.map((b, i) =>
+        i === index ? { ...b, ...patch } : b
+      ) as ChannelFx["bands"];
+      update({ ...fx, eqEnabled: true, bands });
+    };
+    const W = 640;
+    const H = 300;
+    const freqToX = (freq: number) =>
+      (Math.log2(freq / 20) / Math.log2(16000 / 20)) * W;
+    const gainToY = (gain: number) => H / 2 - (gain / 15) * (H / 2 - 18);
+    const curvePts = Array.from({ length: 97 }, (_, i) => {
+      const freq = 20 * Math.pow(16000 / 20, i / 96);
+      const db = Math.max(
+        -15,
+        Math.min(15, eqResponseDb(fx.bands, freq, fx.eqEnabled))
+      );
+      return [freqToX(freq), gainToY(db)] as const;
+    });
+    const curve =
+      curvePts
+        .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
+        .join(" ");
+    const curveFill = `${curve} L${W},${gainToY(0)} L0,${gainToY(0)} Z`;
+    const dragEq = (event: React.PointerEvent<SVGSVGElement>) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) / rect.width) * W;
+      const y = ((event.clientY - rect.top) / rect.height) * H;
+      const freq =
+        20 * Math.pow(16000 / 20, Math.max(0, Math.min(1, x / W)));
+      const gain = Math.max(
+        -15,
+        Math.min(15, ((H / 2 - y) / (H / 2 - 18)) * 15)
+      );
+      let nearest = fxBand;
+      if (event.type === "pointerdown") {
+        let best = Infinity;
+        fx.bands.forEach((b, i) => {
+          const d = Math.abs(Math.log2(b.freq / freq));
+          if (d < best) {
+            best = d;
+            nearest = i;
+          }
+        });
+        setFxBand(nearest);
+      }
+      updateBand(nearest, {
+        freq: Math.round(freq),
+        gain: Math.round(gain * 10) / 10,
+      });
+    };
+    // Transferência do compressor: entrada -60..0 dB (x), saída
+    // -60..+12 dB (y).
+    const compOut = (inputDb: number) =>
+      !fx.compEnabled
+        ? inputDb
+        : (inputDb <= fx.threshold
+            ? inputDb
+            : fx.threshold + (inputDb - fx.threshold) / fx.ratio) +
+          fx.makeup;
+    const compX = (db: number) => ((db + 60) / 60) * W;
+    const compY = (db: number) => H - ((db + 60) / 72) * H;
+    const compPts = Array.from({ length: 61 }, (_, i) => {
+      const inputDb = -60 + i;
+      return [compX(inputDb), compY(Math.max(-60, Math.min(12, compOut(inputDb))))] as const;
+    });
+    const compCurve =
+      compPts
+        .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
+        .join(" ");
+    const compFill = `${compCurve} L${W},${H} L0,${H} Z`;
+    const dragThreshold = (event: React.PointerEvent<SVGSVGElement>) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const x = ((event.clientX - rect.left) / rect.width) * W;
+      const threshold = Math.round(
+        Math.max(-60, Math.min(0, (x / W) * 60 - 60))
+      );
+      update({ ...fx, compEnabled: true, threshold });
+    };
+    const meterDb = (level: number) =>
+      level > 0.0001 ? Math.max(-60, 20 * Math.log10(level)) : -60;
+    const inLevel = track ? trackMeters[track.id] || 0 : masterMeter;
+    const inDb = meterDb(inLevel);
+    const outDb = Math.max(
+      -60,
+      Math.min(12, inDb + (fx.compEnabled ? fxReduction + fx.makeup : 0))
+    );
+    const verticalFader = (
+      label: string,
+      valueLabel: string,
+      min: number,
+      max: number,
+      step: number,
+      value: number,
+      onChange: (value: number) => void,
+      aria: string,
+      colorClass = ""
+    ) => (
+      <label className={`fx-vfader ${colorClass}`}>
+        <span className="fx-vfader-label">{label}</span>
+        <strong>{valueLabel}</strong>
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          aria-label={aria}
+          onChange={(e) => onChange(Number(e.target.value))}
+        />
+      </label>
+    );
+    const meterBar = (label: string, db: number, maxDb: number, cls: string) => (
+      <div className="fx-meter-col" aria-label={`Medidor ${label}: ${Math.round(db)} dB`}>
+        <div className="fx-meter-track">
+          <span
+            className={`fx-meter-fill ${cls}`}
+            style={{
+              height: `${Math.max(0, Math.min(100, ((db + 60) / (maxDb + 60)) * 100))}%`,
+            }}
+          />
+        </div>
+        <span>{label}</span>
+      </div>
+    );
+    return (
+      <div className="color-picker-backdrop" onClick={() => setFxPanel(null)}>
+        <div
+          className="fx-panel"
+          role="dialog"
+          aria-label={`Equalizador e compressor de ${title}`}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setFxPanel(null);
+          }}
+        >
+          <div className="color-picker-head">
+            <strong>EQ + Compressor</strong>
+            <span className="muted">{title}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              onClick={() => setFxPanel(null)}
+              aria-label="Fechar o painel de EQ e compressor"
+            >
+              ✕
+            </button>
+          </div>
+          <div className="fx-tabs" role="tablist" aria-label="Equalizador ou compressor">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={fxTab === "eq"}
+              className={`fx-tab fx-tab-eq${fxTab === "eq" ? " fx-tab-on" : ""}`}
+              onClick={() => setFxTab("eq")}
+            >
+              EQ{fx.eqEnabled ? " ●" : ""}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={fxTab === "comp"}
+              className={`fx-tab fx-tab-comp${fxTab === "comp" ? " fx-tab-on" : ""}`}
+              onClick={() => setFxTab("comp")}
+            >
+              COMP{fx.compEnabled ? " ●" : ""}
+            </button>
+            {fxTab === "eq" ? (
+              <button
+                type="button"
+                className={`btn btn-small fx-bypass${fx.eqEnabled ? " btn-primary" : " btn-ghost"}`}
+                aria-pressed={fx.eqEnabled}
+                onClick={() => update({ ...fx, eqEnabled: !fx.eqEnabled })}
+              >
+                {fx.eqEnabled ? "EQ LIGADO" : "EQ DESLIGADO"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`btn btn-small fx-bypass${fx.compEnabled ? " btn-primary" : " btn-ghost"}`}
+                aria-pressed={fx.compEnabled}
+                onClick={() => update({ ...fx, compEnabled: !fx.compEnabled })}
+              >
+                {fx.compEnabled ? "COMP LIGADO" : "COMP DESLIGADO"}
+              </button>
+            )}
+          </div>
+          {fxTab === "eq" ? (
+            <>
+              <div className="fx-stage">
+                <svg
+                  className="fx-graph"
+                  viewBox={`0 0 ${W} ${H}`}
+                  role="img"
+                  aria-label="Curva do equalizador. Arraste os pontos numerados para ajustar cada banda."
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    dragEq(e);
+                  }}
+                  onPointerMove={(e) => {
+                    if (e.buttons > 0) dragEq(e);
+                  }}
+                >
+                  {[20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 16000].map(
+                    (freq) => (
+                      <g key={freq}>
+                        <line x1={freqToX(freq)} y1="0" x2={freqToX(freq)} y2={H} className="fx-grid" />
+                        <text x={freqToX(freq) + 3} y={H - 6} className="fx-axis">
+                          {formatFreq(freq)}
+                        </text>
+                      </g>
+                    )
+                  )}
+                  {[15, 0, -15].map((db) => (
+                    <g key={db}>
+                      <line x1="0" y1={gainToY(db)} x2={W} y2={gainToY(db)} className={db === 0 ? "fx-zero" : "fx-grid"} />
+                      <text x="6" y={gainToY(db) - 4} className="fx-axis">
+                        {db > 0 ? `+${db}` : db}
+                      </text>
+                    </g>
+                  ))}
+                  <path d={curveFill} className="fx-curve-fill" />
+                  <path d={curve} className="fx-curve-white" fill="none" />
+                  {fx.bands.map((b, i) => (
+                    <g key={i}>
+                      <circle
+                        cx={freqToX(b.freq)}
+                        cy={gainToY(fx.eqEnabled ? b.gain : 0)}
+                        r={i === fxBand ? 24 : 19}
+                        className={`fx-point fx-band-${i}${i === fxBand ? " fx-point-on" : ""}`}
+                      />
+                      <text
+                        x={freqToX(b.freq)}
+                        y={gainToY(fx.eqEnabled ? b.gain : 0) + 6}
+                        textAnchor="middle"
+                        className="fx-point-num"
+                      >
+                        {i + 1}
+                      </text>
+                    </g>
+                  ))}
+                </svg>
+                <div className="fx-rail" aria-label={`Faders da banda ${fxBand + 1}, ${EQ_BAND_LABELS[fxBand]}`}>
+                  {verticalFader(
+                    "FREQ",
+                    `${formatFreq(band.freq)}Hz`,
+                    0,
+                    1000,
+                    1,
+                    Math.round(
+                      (Math.log2(band.freq / 20) / Math.log2(16000 / 20)) * 1000
+                    ),
+                    (v) =>
+                      updateBand(fxBand, {
+                        freq: Math.round(20 * Math.pow(16000 / 20, v / 1000)),
+                      }),
+                    `Frequência de ${EQ_BAND_LABELS[fxBand]} de ${title}`
+                  )}
+                  {verticalFader(
+                    "Q",
+                    `${band.q}`,
+                    0.3,
+                    8,
+                    0.1,
+                    band.q,
+                    (v) => updateBand(fxBand, { q: Math.round(v * 10) / 10 }),
+                    `Q de ${EQ_BAND_LABELS[fxBand]} de ${title}`
+                  )}
+                  {verticalFader(
+                    "GAIN",
+                    `${band.gain > 0 ? "+" : ""}${band.gain}dB`,
+                    -15,
+                    15,
+                    0.5,
+                    band.gain,
+                    (v) => updateBand(fxBand, { gain: v }),
+                    `Ganho de ${EQ_BAND_LABELS[fxBand]} de ${title} em dB`,
+                    "fx-vfader-gain"
+                  )}
+                </div>
+              </div>
+              <div className="fx-band-chips" aria-label="Escolher a banda do equalizador">
+                {fx.bands.map((b, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    aria-pressed={i === fxBand}
+                    className={`fx-band-chip fx-band-${i}${i === fxBand ? " fx-chip-on" : ""}`}
+                    onClick={() => setFxBand(i)}
+                  >
+                    {i + 1} {EQ_BAND_LABELS[i]} · {formatFreq(b.freq)}Hz ·{" "}
+                    {b.gain > 0 ? "+" : ""}
+                    {b.gain}dB
+                  </button>
+                ))}
+              </div>
+              <div className="fx-presets" aria-label="Presets de equalizador">
+                {EQ_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() =>
+                      update({ ...fx, eqEnabled: true, bands: preset.bands })
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="fx-stage fx-stage-comp">
+                <svg
+                  className="fx-graph"
+                  viewBox={`0 0 ${W} ${H}`}
+                  role="img"
+                  aria-label="Gráfico do compressor. Arraste o ponto T para ajustar o threshold."
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    dragThreshold(e);
+                  }}
+                  onPointerMove={(e) => {
+                    if (e.buttons > 0) dragThreshold(e);
+                  }}
+                >
+                  {[-60, -40, -20, 0].map((db) => (
+                    <g key={db}>
+                      <line x1={compX(db)} y1="0" x2={compX(db)} y2={H} className="fx-grid" />
+                      <text x={compX(db) + 3} y={H - 6} className="fx-axis">
+                        {db}
+                      </text>
+                      <line x1="0" y1={compY(db)} x2={W} y2={compY(db)} className="fx-grid" />
+                    </g>
+                  ))}
+                  <path d={compFill} className="fx-comp-fill" />
+                  <path d={compCurve} className="fx-comp-line" fill="none" />
+                  <circle
+                    cx={compX(fx.threshold)}
+                    cy={compY(Math.max(-60, Math.min(12, compOut(fx.threshold))))}
+                    r="24"
+                    className="fx-threshold-point"
+                  />
+                  <text
+                    x={compX(fx.threshold)}
+                    y={compY(Math.max(-60, Math.min(12, compOut(fx.threshold)))) + 6}
+                    textAnchor="middle"
+                    className="fx-point-num"
+                  >
+                    T
+                  </text>
+                </svg>
+                <div className="fx-meters" aria-label="Medidores do compressor">
+                  {meterBar("IN", inDb, 0, "fx-meter-in")}
+                  {meterBar("OUT", outDb, 12, "fx-meter-out")}
+                  {meterBar(
+                    "COMP",
+                    fx.compEnabled ? -60 + Math.min(60, Math.abs(fxReduction) * 3) : -60,
+                    0,
+                    "fx-meter-comp"
+                  )}
+                </div>
+                <div className="fx-rail fx-rail-comp" aria-label="Faders do compressor">
+                  {verticalFader(
+                    "RATIO",
+                    `${fx.ratio}`,
+                    1,
+                    20,
+                    0.5,
+                    fx.ratio,
+                    (v) => update({ ...fx, compEnabled: true, ratio: v }),
+                    `Ratio do compressor de ${title}`
+                  )}
+                  {verticalFader(
+                    "ATTACK",
+                    `${Math.round(fx.attack * 1000)}ms`,
+                    1,
+                    300,
+                    1,
+                    Math.round(fx.attack * 1000),
+                    (v) => update({ ...fx, compEnabled: true, attack: v / 1000 }),
+                    `Attack do compressor de ${title}`
+                  )}
+                  {verticalFader(
+                    "RELEASE",
+                    `${Math.round(fx.release * 1000)}ms`,
+                    50,
+                    1000,
+                    10,
+                    Math.round(fx.release * 1000),
+                    (v) => update({ ...fx, compEnabled: true, release: v / 1000 }),
+                    `Release do compressor de ${title}`
+                  )}
+                  {verticalFader(
+                    "GAIN",
+                    `${fx.makeup > 0 ? "+" : ""}${fx.makeup}dB`,
+                    -12,
+                    24,
+                    0.5,
+                    fx.makeup,
+                    (v) => update({ ...fx, compEnabled: true, makeup: v }),
+                    `Ganho de saída do compressor de ${title}`,
+                    "fx-vfader-gain"
+                  )}
+                </div>
+              </div>
+              <div
+                className="fx-gr"
+                aria-label={`Redução de ganho do compressor: ${Math.abs(Math.round(fxReduction))} dB`}
+              >
+                <span>Redução</span>
+                <div className="record-meter fx-gr-meter">
+                  <span
+                    className="record-meter-fill fx-gr-fill"
+                    style={{
+                      width: `${Math.min(100, (Math.abs(fxReduction) / 20) * 100)}%`,
+                    }}
+                  />
+                </div>
+                <strong>{fx.compEnabled ? `${Math.round(fxReduction)} dB` : "—"}</strong>
+              </div>
+              <label className="fx-slider-row">
+                <span>Threshold</span>
+                <input
+                  type="range"
+                  min={-60}
+                  max={0}
+                  step={1}
+                  value={fx.threshold}
+                  aria-label={`Threshold do compressor de ${title}`}
+                  onChange={(e) =>
+                    update({
+                      ...fx,
+                      compEnabled: true,
+                      threshold: Number(e.target.value),
+                    })
+                  }
+                />
+                <strong>{fx.threshold} dB</strong>
+              </label>
+              <div className="fx-presets" aria-label="Presets de compressor">
+                {COMP_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    onClick={() =>
+                      update({
+                        ...fx,
+                        compEnabled: true,
+                        threshold: preset.threshold,
+                        ratio: preset.ratio,
+                        attack: preset.attack,
+                        release: preset.release,
+                        makeup: preset.makeup,
+                      })
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          <small className="muted">
+            Vale ao vivo, na exportação e no projeto salvo. A gravação
+            continua limpa no arquivo — o efeito é só do projeto.
+          </small>
+        </div>
+      </div>
+    );
+  };
+
   const masterStrip = (
       <article className="channel-strip channel-master" aria-label="Canal master">
         {dbDisplay("master", volumeMaster, setVolumeMaster, "Volume master", masterClip, "channel-db-master")}
         <div className="master-spacer" aria-hidden="true" />
-        <div className="channel-buttons">
+        <div className="channel-buttons channel-buttons-master">
           <button
             className="toggle-btn toggle-repeat"
             onClick={() => setVolumeMaster(1)}
             aria-label="Master em 100 por cento"
           >
             100%
+          </button>
+          <button
+            className={`toggle-btn toggle-fx${isFxActive(masterFx) ? " toggle-on" : ""}`}
+            aria-pressed={isFxActive(masterFx)}
+            aria-label="Equalizador e compressor do Master"
+            title="EQ e compressor do Master"
+            onClick={() => setFxPanel({ kind: "master" })}
+          >
+            FX
           </button>
         </div>
         <div className="channel-fader-row">
@@ -10258,8 +11184,8 @@ export default function App() {
               <h2>GRAVAR FAIXA</h2>
               <p className="muted">
                 Grave pelo microfone do celular, fone com microfone ou
-                interface USB — a fonte é a que o aparelho liberar. A
-                permissão do microfone só é pedida ao gravar. A faixa
+                placa/interface de áudio no computador. A permissão só é
+                pedida ao testar a entrada ou gravar. A faixa
                 gravada é <strong>só o microfone, limpa</strong>: PAD e
                 clique/metronomo são monitoração para você ouvir e não
                 entram no arquivo — ao usar no projeto, eles voltam como
@@ -10271,8 +11197,10 @@ export default function App() {
                 <select
                   id="take-input-device"
                   className="text-input"
-                  value={inputDeviceId}
-                  onChange={(e) => setInputDeviceId(e.target.value)}
+                  value={inputPanel.deviceId}
+                  onChange={(e) =>
+                    setInputPanel((old) => ({ ...old, deviceId: e.target.value }))
+                  }
                   aria-label="Fonte de gravação: microfone, fone ou interface"
                 >
                   <option value="">Automática (a que o aparelho escolher)</option>
@@ -10295,6 +11223,186 @@ export default function App() {
                   ? "Toque em VER ENTRADAS para listar microfone, fone e interface. Alguns aparelhos só mostram os nomes depois de permitir o microfone."
                   : `${inputDevices.length} entrada(s) de áudio neste aparelho. Interface USB e fone aparecem aqui quando conectados e liberados pelo navegador.`}
               </small>
+              <div className="input-panel" aria-label="Painel de entrada da placa de áudio">
+                <div className="input-panel-head">
+                  <strong>PLACA / ENTRADA</strong>
+                  <button
+                    type="button"
+                    className={`btn btn-small ${inputTestOn ? "btn-danger" : "btn-ghost"}`}
+                    aria-pressed={inputTestOn}
+                    onClick={() => void toggleInputTest()}
+                    disabled={takeState !== "parado"}
+                  >
+                    {inputTestOn ? "■ PARAR TESTE" : "▶ TESTAR ENTRADA"}
+                  </button>
+                </div>
+                <label htmlFor="take-input-channel">Canal da placa</label>
+                <select
+                  id="take-input-channel"
+                  className="text-input"
+                  value={inputPanel.channel}
+                  onChange={(e) =>
+                    setInputPanel((old) => ({ ...old, channel: e.target.value }))
+                  }
+                  aria-label="Canal da placa de áudio para gravar"
+                >
+                  {channelOptions(inputDetectedChannels).map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+                <small className="muted">
+                  {inputInfo?.channels
+                    ? `A entrada está entregando ${inputInfo.channels} canal(is)${inputInfo.deviceLabel ? ` · ${inputInfo.deviceLabel}` : ""}. Gravando: ${channelSelectionLabel(inputPanel.channel)}.`
+                    : "Toque em TESTAR ENTRADA para ver quantos canais a placa entrega de verdade neste navegador."}
+                </small>
+                <div className="input-info-grid">
+                  <span>
+                    Taxa de amostragem
+                    <strong>
+                      {inputInfo
+                        ? `${Math.round(inputInfo.sampleRate / 100) / 10} kHz${inputInfo.trackSampleRate && inputInfo.trackSampleRate !== inputInfo.sampleRate ? ` (entrada ${Math.round(inputInfo.trackSampleRate / 100) / 10} kHz)` : ""}`
+                        : "—"}
+                    </strong>
+                  </span>
+                  <span>
+                    Latência estimada
+                    <strong>
+                      {inputInfo?.measuredLatencyMs !== null &&
+                      inputInfo?.measuredLatencyMs !== undefined
+                        ? `${inputInfo.measuredLatencyMs} ms`
+                        : "não informada pelo navegador"}
+                    </strong>
+                  </span>
+                  <span>
+                    Compensação aplicada
+                    <strong>{inputCompensationMs} ms</strong>
+                  </span>
+                </div>
+                <div className="input-meters" aria-label="Nível de cada canal de entrada">
+                  {Array.from({ length: inputDetectedChannels }, (_, ch) => (
+                    <div
+                      key={ch}
+                      className={`input-meter-row${inputSelectedIndices.includes(ch) ? " input-meter-selected" : ""}`}
+                    >
+                      <span>Entrada {ch + 1}</span>
+                      <div className="record-meter">
+                        <span
+                          className="record-meter-fill"
+                          style={{
+                            width: `${Math.round((takeLevels[ch] ?? 0) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                      <span>{Math.round((takeLevels[ch] ?? 0) * 100)}%</span>
+                    </div>
+                  ))}
+                </div>
+                <label className="check-label" htmlFor="take-monitor-input">
+                  <input
+                    id="take-monitor-input"
+                    type="checkbox"
+                    checked={inputPanel.monitorInput}
+                    onChange={(e) =>
+                      setInputPanel((old) => ({
+                        ...old,
+                        monitorInput: e.target.checked,
+                      }))
+                    }
+                  />
+                  Ouvir minha entrada no fone (monitoração)
+                </label>
+                {inputPanel.monitorInput && (
+                  <>
+                    <label htmlFor="take-monitor-volume">
+                      Volume da monitoração: {Math.round(inputPanel.monitorVolume * 100)}%
+                    </label>
+                    <input
+                      id="take-monitor-volume"
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={Math.round(inputPanel.monitorVolume * 100)}
+                      onChange={(e) =>
+                        setInputPanel((old) => ({
+                          ...old,
+                          monitorVolume: Number(e.target.value) / 100,
+                        }))
+                      }
+                    />
+                    <small className="muted">
+                      Use fone: no alto-falante a monitoração volta para o
+                      microfone e pode dar eco/microfonia. A monitoração,
+                      o PAD e o clique são só para ouvir — nenhum deles
+                      entra no arquivo gravado.
+                    </small>
+                  </>
+                )}
+                <label className="check-label" htmlFor="take-auto-latency">
+                  <input
+                    id="take-auto-latency"
+                    type="checkbox"
+                    checked={inputPanel.autoLatency}
+                    onChange={(e) =>
+                      setInputPanel((old) => ({
+                        ...old,
+                        autoLatency: e.target.checked,
+                      }))
+                    }
+                  />
+                  Compensar o atraso automaticamente
+                  {inputInfo?.measuredLatencyMs !== null &&
+                  inputInfo?.measuredLatencyMs !== undefined
+                    ? ` (${inputInfo.measuredLatencyMs} ms medidos)`
+                    : " (sem medida neste navegador)"}
+                </label>
+                <label htmlFor="take-manual-latency">
+                  Ajuste fino do atraso: {inputPanel.manualLatencyMs} ms
+                </label>
+                <div className="input-latency-row">
+                  <input
+                    id="take-manual-latency"
+                    type="range"
+                    min="-200"
+                    max="500"
+                    step="1"
+                    value={inputPanel.manualLatencyMs}
+                    onChange={(e) =>
+                      setInputPanel((old) => ({
+                        ...old,
+                        manualLatencyMs: Number(e.target.value),
+                      }))
+                    }
+                    aria-label="Ajuste fino da compensação de atraso em milissegundos"
+                  />
+                  <input
+                    className="text-input input-latency-number"
+                    type="number"
+                    min="-200"
+                    max="500"
+                    step="1"
+                    value={inputPanel.manualLatencyMs}
+                    onChange={(e) =>
+                      setInputPanel((old) => ({
+                        ...old,
+                        manualLatencyMs: Math.max(
+                          -200,
+                          Math.min(500, Number(e.target.value) || 0)
+                        ),
+                      }))
+                    }
+                    aria-label="Ajuste fino em milissegundos, digitado"
+                  />
+                  <span>ms</span>
+                </div>
+                <small className="muted">
+                  A compensação anda a gravação para trás para ela cair
+                  alinhada com as faixas ao usar no projeto. Se ainda
+                  ficar atrasada, aumente; se adiantar, diminua.
+                </small>
+              </div>
               <label htmlFor="take-name">Nome da gravação</label>
               <input
                 id="take-name"
@@ -10309,8 +11417,10 @@ export default function App() {
                 <input
                   id="take-count-in"
                   type="checkbox"
-                  checked={takeCountIn}
-                  onChange={(e) => setTakeCountIn(e.target.checked)}
+                  checked={inputPanel.countIn}
+                  onChange={(e) =>
+                    setInputPanel((old) => ({ ...old, countIn: e.target.checked }))
+                  }
                 />
                 Contagem de um compasso antes ({beatsPerBar}/4 em {originalBpm} BPM)
               </label>
@@ -10318,17 +11428,16 @@ export default function App() {
                 <input
                   id="take-clean-audio"
                   type="checkbox"
-                  checked={takeCleanAudio}
-                  onChange={(e) => setTakeCleanAudio(e.target.checked)}
+                  checked={inputPanel.cleanAudio}
+                  onChange={(e) =>
+                    setInputPanel((old) => ({
+                      ...old,
+                      cleanAudio: e.target.checked,
+                    }))
+                  }
                 />
                 Limpar eco e ruído (processamento do aparelho)
               </label>
-              <div className="record-meter" aria-label={`Nível de entrada ${Math.round(takeLevel * 100)} por cento`}>
-                <span
-                  className="record-meter-fill"
-                  style={{ width: `${Math.round(takeLevel * 100)}%` }}
-                />
-              </div>
               <p className="record-status" aria-live="polite">
                 {takeState === "contagem" &&
                   `Contagem… ${takeCountBeat || 1} de ${beatsPerBar}`}
@@ -10337,7 +11446,7 @@ export default function App() {
                 {takeState === "pausado" &&
                   `Pausado em ${formatTime(takeSeconds)}`}
                 {takeState === "parado" &&
-                  "Pronto para gravar. O nível acima mostra o microfone ao vivo."}
+                  "Pronto para gravar. Teste a entrada para ver o nível de cada canal ao vivo."}
               </p>
               <div className="record-actions">
                 {takeState === "parado" ? (
@@ -10391,6 +11500,9 @@ export default function App() {
                         {take.monitor?.pad || take.monitor?.click
                           ? " · com complemento PAD/clique fora do arquivo"
                           : ""}
+                        {take.input
+                          ? ` · ${channelSelectionLabel(take.input.channel)}${take.input.compensationMs ? ` · compensação ${take.input.compensationMs} ms` : ""}`
+                          : ""}
                       </span>
                       <audio
                         className="take-player"
@@ -10436,9 +11548,11 @@ export default function App() {
               <small className="muted">
                 Limites honestos: o navegador grava no formato que o
                 aparelho gera (M4A no iPhone, WebM/Opus em muitos
-                Androids) e o baixar converte para WAV. Interface USB
-                multicanal entra como a entrada que o sistema liberar —
-                nem todo aparelho/navegador libera todas as entradas.
+                Androids); gravar um canal só da placa ou com
+                compensação gera WAV já recortado e alinhado. Nem todo
+                navegador libera todos os canais da placa — o painel
+                mostra quantos chegaram de verdade, e a latência é a
+                que o navegador informa (sem medida, vale o ajuste fino).
               </small>
               <div className="create-actions">
                 <button className="btn btn-primary btn-large" onClick={startNewProjectFromMenu}>
@@ -10780,7 +11894,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · capas prontas com cores e novos faders
+                Versão 2026.12.29 · placa, EQ e compressor
               </p>
             </div>
           </div>
@@ -12766,7 +13880,7 @@ export default function App() {
                         onChange={(pan) => updateTrack(track.id, { pan })}
                         label={`Pan da faixa ${track.name}`}
                       />
-                      <div className="channel-buttons">
+                      <div className="channel-buttons channel-buttons-fx">
                         <button
                           className={`toggle-btn toggle-mute${track.mute ? " toggle-on" : ""}`}
                           aria-pressed={track.mute}
@@ -12791,6 +13905,15 @@ export default function App() {
                           onClick={() => updateTrack(track.id, { repeat: !track.repeat })}
                         >
                           RPT
+                        </button>
+                        <button
+                          className={`toggle-btn toggle-fx${isFxActive(fxForTrack(track)) ? " toggle-on" : ""}`}
+                          aria-pressed={isFxActive(fxForTrack(track))}
+                          aria-label={`Equalizador e compressor da faixa ${track.name}`}
+                          title="EQ e compressor"
+                          onClick={() => setFxPanel({ kind: "track", trackId: track.id })}
+                        >
+                          FX
                         </button>
                       </div>
                       <div className="channel-fader-row">
@@ -12996,6 +14119,7 @@ export default function App() {
 
               </div>
             )}
+            {fxPanel && fxPanelRender()}
             {colorPickerTrackId &&
               (() => {
                 const pickerTrack = tracks.find(

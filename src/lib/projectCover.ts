@@ -28,19 +28,12 @@ export type ReadyCoverId =
   | "ondas-dourado"
   | "ondas-verde"
   | "ondas-vermelho"
-  | "violao-quente"
   | "violao-azul"
-  | "violao-roxo"
   | "violao-verde"
-  | "violao-preto"
   | "onda"
-  | "faders"
   | "palco"
   | "louvor"
-  | "acustico"
-  | "rock"
-  | "teclado"
-  | "bateria";
+  | "rock";
 
 export const READY_COVERS: { id: ReadyCoverId; label: string }[] = [
   { id: "ondas-roxo", label: "Ondas neon · roxo" },
@@ -48,20 +41,36 @@ export const READY_COVERS: { id: ReadyCoverId; label: string }[] = [
   { id: "ondas-dourado", label: "Ondas neon · dourado" },
   { id: "ondas-verde", label: "Ondas neon · verde" },
   { id: "ondas-vermelho", label: "Ondas neon · vermelho" },
-  { id: "violao-quente", label: "Violão e piano · quente" },
   { id: "violao-azul", label: "Violão e piano · azul" },
-  { id: "violao-roxo", label: "Violão e piano · roxo" },
   { id: "violao-verde", label: "Violão e piano · verde" },
-  { id: "violao-preto", label: "Violão e piano · preto e dourado" },
   { id: "onda", label: "Onda sonora" },
-  { id: "faders", label: "Mesa de faders" },
   { id: "palco", label: "Palco e luzes" },
   { id: "louvor", label: "Louvor" },
-  { id: "acustico", label: "Acústico" },
   { id: "rock", label: "Rock" },
-  { id: "teclado", label: "Teclado" },
-  { id: "bateria", label: "Bateria" },
 ];
+
+/**
+ * Capas removidas da galeria a pedido do usuário (marcadas nas
+ * fotos): projeto antigo que peça uma delas cai para a mais
+ * parecida, sem quebrar. A capa já composta e guardada no projeto
+ * continua mostrando a imagem dele, como sempre.
+ */
+const REMOVED_COVER_FALLBACK: Record<string, ReadyCoverId> = {
+  "violao-quente": "violao-azul",
+  "violao-roxo": "ondas-roxo",
+  "violao-preto": "violao-azul",
+  faders: "onda",
+  acustico: "violao-azul",
+  teclado: "palco",
+  bateria: "rock",
+};
+
+export function resolveReadyCoverId(id: string): ReadyCoverId {
+  if (READY_COVERS.some((cover) => cover.id === id)) {
+    return id as ReadyCoverId;
+  }
+  return REMOVED_COVER_FALLBACK[id] ?? "ondas-roxo";
+}
 
 function wrapName(ctx: CanvasRenderingContext2D, name: string, maxWidth: number): string[] {
   const words = (name || "Meu projeto").trim().split(/\s+/).filter(Boolean);
@@ -189,7 +198,8 @@ export function generateProjectCover(name: string, size = 512): string {
 }
 
 /** Capa pronta da galeria, com o nome do projeto na arte. */
-export function generateReadyCover(id: ReadyCoverId, name: string, size = 512): string {
+export function generateReadyCover(id: ReadyCoverId | string, name: string, size = 512): string {
+  id = resolveReadyCoverId(id);
   if (READY_COVER_IMAGES[id]) return READY_COVER_IMAGES[id];
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -203,10 +213,6 @@ export function generateReadyCover(id: ReadyCoverId, name: string, size = 512): 
       baseGradient(ctx, size, [[0, "#0b3b5e"], [0.6, "#0a5e73"], [1, "#06202e"]]);
       drawWave(ctx, size, "rgba(120,230,255,0.95)", 2.2);
       drawWave(ctx, size, "rgba(255,255,255,0.35)", 5.1);
-      break;
-    case "faders":
-      baseGradient(ctx, size, [[0, "#23272f"], [1, "#0c0e12"]]);
-      drawFaders(ctx, size, ["#35c4e8", "#7bc950", "#e8b93c", "#ef6f9c", "#b388eb"]);
       break;
     case "palco": {
       baseGradient(ctx, size, [[0, "#1b1035"], [0.6, "#3b1163"], [1, "#0a0618"]]);
@@ -243,27 +249,6 @@ export function generateReadyCover(id: ReadyCoverId, name: string, size = 512): 
       ctx.stroke();
       break;
     }
-    case "acustico": {
-      baseGradient(ctx, size, [[0, "#8a5a33"], [0.6, "#5e3a1e"], [1, "#2a180c"]]);
-      ctx.strokeStyle = "rgba(255,225,180,0.8)";
-      ctx.lineWidth = size * 0.01;
-      for (let i = 0; i < 6; i++) {
-        ctx.beginPath();
-        ctx.moveTo(0, size * (0.16 + i * 0.07));
-        ctx.lineTo(size, size * (0.30 + i * 0.07));
-        ctx.stroke();
-      }
-      ctx.fillStyle = "rgba(30,16,8,0.85)";
-      ctx.beginPath();
-      ctx.arc(size * 0.72, size * 0.34, size * 0.16, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "rgba(255,225,180,0.9)";
-      ctx.lineWidth = size * 0.016;
-      ctx.beginPath();
-      ctx.arc(size * 0.72, size * 0.34, size * 0.16, 0, Math.PI * 2);
-      ctx.stroke();
-      break;
-    }
     case "rock": {
       baseGradient(ctx, size, [[0, "#3d0a0a"], [0.6, "#7a1010"], [1, "#120404"]]);
       ctx.fillStyle = "rgba(255,210,60,0.95)";
@@ -279,43 +264,6 @@ export function generateReadyCover(id: ReadyCoverId, name: string, size = 512): 
       drawWave(ctx, size, "rgba(255,255,255,0.5)", 7.7);
       break;
     }
-    case "teclado": {
-      baseGradient(ctx, size, [[0, "#20242c"], [1, "#0b0d11"]]);
-      const whiteW = size / 8;
-      for (let i = 0; i < 8; i++) {
-        ctx.fillStyle = i % 2 ? "#eef1f4" : "#ffffff";
-        ctx.fillRect(i * whiteW + 2, size * 0.18, whiteW - 4, size * 0.44);
-      }
-      ctx.fillStyle = "#11141a";
-      [0, 1, 3, 4, 5].forEach((i) => {
-        ctx.fillRect((i + 1) * whiteW - whiteW * 0.3, size * 0.18, whiteW * 0.6, size * 0.27);
-      });
-      break;
-    }
-    case "bateria": {
-      baseGradient(ctx, size, [[0, "#123524"], [0.6, "#0d5c46"], [1, "#04150f"]]);
-      const drum = (x: number, y: number, r: number, color: string) => {
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(size * x, size * y, size * r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,0.85)";
-        ctx.lineWidth = size * 0.012;
-        ctx.stroke();
-      };
-      drum(0.5, 0.42, 0.20, "#f4f6f8");
-      drum(0.24, 0.30, 0.12, "#35c4e8");
-      drum(0.76, 0.30, 0.12, "#e8b93c");
-      ctx.strokeStyle = "rgba(255,255,255,0.9)";
-      ctx.lineWidth = size * 0.014;
-      ctx.beginPath();
-      ctx.moveTo(size * 0.18, size * 0.10);
-      ctx.lineTo(size * 0.42, size * 0.34);
-      ctx.moveTo(size * 0.84, size * 0.10);
-      ctx.lineTo(size * 0.60, size * 0.34);
-      ctx.stroke();
-      break;
-    }
   }
   ctx.restore();
   drawName(ctx, label, size, size * 0.92);
@@ -324,10 +272,11 @@ export function generateReadyCover(id: ReadyCoverId, name: string, size = 512): 
 
 /** Compõe a capa pronta com o nome do projeto no meio, legível. */
 export async function compositeReadyCover(
-  id: ReadyCoverId,
+  id: ReadyCoverId | string,
   name: string,
   size = 512
 ): Promise<string> {
+  id = resolveReadyCoverId(id);
   const base = READY_COVER_IMAGES[id];
   if (!base) return generateReadyCover(id, name, size);
   const img = new Image();
