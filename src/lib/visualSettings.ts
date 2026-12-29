@@ -3,7 +3,14 @@
    facilitar o uso: nenhum estilo muda o som, os gestos ou os limites
    (arrastar, dB digitável, +15 dB, CLIP e duplo toque valem em todos). */
 
-export type FaderStyleId = "ui24" | "classico" | "minimalista" | "led";
+export type FaderStyleId =
+  | "ui24"
+  | "classico"
+  | "minimalista"
+  | "led"
+  | "palco"
+  | "robusto"
+  | "console";
 export type ChannelStyleId = "fino" | "largo" | "limpo";
 export type WaveStyleId = "partes" | "faixas" | "simples";
 export type ButtonSizeId = "normal" | "grande";
@@ -93,10 +100,13 @@ export const SECTION_KIND_IDS: SectionKindId[] = [
 ];
 
 export const FADER_STYLES: { id: FaderStyleId; label: string; hint: string }[] = [
-  { id: "ui24", label: "Ui24", hint: "O atual, cap grafite com ranhuras" },
+  { id: "ui24", label: "Fader preto", hint: "O atual, cap grafite com ranhuras" },
   { id: "classico", label: "Clássico analógico", hint: "Cap largo com linha colorida" },
   { id: "minimalista", label: "Minimalista fino", hint: "Só trilho e ponto" },
   { id: "led", label: "Digital LED", hint: "Coluna de LEDs acendendo" },
+  { id: "palco", label: "Fader fino de palco", hint: "Trilho fino, cap pequeno com linha colorida" },
+  { id: "robusto", label: "Fader robusto", hint: "Cap largo segmentado, fácil de pegar" },
+  { id: "console", label: "Fader de console", hint: "Cap metálico prateado com ranhuras" },
 ];
 
 export const CHANNEL_STYLES: { id: ChannelStyleId; label: string; hint: string }[] = [

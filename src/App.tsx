@@ -257,7 +257,13 @@ import {
   unsupportedFormatMessage,
 } from "./lib/audioFormats";
 import type { CoverOption } from "./lib/coverSearch";
-import { generateProjectCover } from "./lib/projectCover";
+import {
+  READY_COVERS,
+  generateProjectCover,
+  compositeReadyCover,
+  generateReadyCover,
+} from "./lib/projectCover";
+import type { ReadyCoverId } from "./lib/projectCover";
 import { importConcurrency, mapWithConcurrency } from "./lib/importTracks";
 import {
   computeWavPeaks,
@@ -872,6 +878,54 @@ function readVisualSettings(): VisualSettings {
   } catch {
     return sanitizeVisualSettings(null);
   }
+}
+
+
+/** Galeria de capas prontas desenhadas no programa. */
+function ReadyCoverGallery({
+  name,
+  currentCover,
+  onPick,
+}: {
+  name: string;
+  currentCover: string | null;
+  onPick: (id: ReadyCoverId) => void;
+}) {
+  const previews = useMemo(
+    () =>
+      READY_COVERS.map((cover) => ({
+        ...cover,
+        thumb: generateReadyCover(cover.id, name || "Meu projeto", 256),
+        full: generateReadyCover(cover.id, name || "Meu projeto"),
+      })),
+    [name]
+  );
+  return (
+    <>
+      <p className="ready-covers-title">Capas prontas</p>
+      <div className="ready-covers" role="radiogroup" aria-label="Capas prontas">
+        {previews.map((cover) => (
+          <button
+            key={cover.id}
+            type="button"
+            role="radio"
+            aria-checked={currentCover === cover.full}
+            className="ready-cover"
+            aria-label={`Capa pronta: ${cover.label}`}
+            onClick={() => onPick(cover.id)}
+          >
+            <span className="ready-cover-art">
+              <img src={cover.thumb} alt="" />
+              {cover.thumb.startsWith("data:image/webp") && (
+                <span className="ready-cover-name">{name || "Meu projeto"}</span>
+              )}
+            </span>
+            <span>{cover.label}</span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
 }
 
 /** Miniatura desenhada de cada opção visual (Configurações). */
@@ -10031,6 +10085,23 @@ export default function App() {
                                   </button>
                                 )}
                               </div>
+                              <ReadyCoverGallery
+                                name={song.name}
+                                currentCover={song.coverUrl}
+                                onPick={(id) => {
+                                  void compositeReadyCover(id, song.name).then((coverUrl) => {
+                                    setLiveSongs((old) =>
+                                      old.map((s) =>
+                                        s.id === song.id
+                                          ? { ...s, coverUrl, coverManual: true, coverAutoName: null }
+                                          : s
+                                      )
+                                    );
+                                    setCoverPicker(null);
+                                    showStatus("success", `Capa de “${song.name}” atualizada.`);
+                                  });
+                                }}
+                              />
                               {coverPicker.loading ? (
                                 <p className="muted">
                                   Buscando capas para “{song.name}”…
@@ -10709,7 +10780,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · projeto salvo com áudios e gravação limpa
+                Versão 2026.12.29 · capas prontas com cores e novos faders
               </p>
             </div>
           </div>
@@ -10773,6 +10844,18 @@ export default function App() {
                 </button>
               </div>
             </div>
+            <ReadyCoverGallery
+              name={projectSheet.name}
+              currentCover={projectSheet.coverUrl}
+              onPick={(id) => {
+                void compositeReadyCover(id, projectSheet.name || "Meu projeto").then(
+                  (coverUrl) =>
+                    setProjectSheet((old) =>
+                      old ? { ...old, coverUrl, coverManual: true } : old
+                    )
+                );
+              }}
+            />
             <label htmlFor="project-sheet-name">Nome do projeto</label>
             <input
               id="project-sheet-name"

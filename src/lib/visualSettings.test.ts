@@ -13,7 +13,7 @@ import {
 } from "./visualSettings";
 
 describe("visualSettings", () => {
-  it("padrão é o visual atual (Ui24, fino, partes, Master à esquerda)", () => {
+  it("padrão é o visual atual (Fader preto, fino, partes, Master à esquerda)", () => {
     expect(DEFAULT_VISUAL_SETTINGS).toEqual({
       faderStyle: "ui24",
       channelStyle: "fino",
@@ -98,7 +98,15 @@ describe("visualSettings", () => {
       "classico",
       "minimalista",
       "led",
+      "palco",
+      "robusto",
+      "console",
     ]);
+    expect(FADER_STYLES[0].label).toBe("Fader preto");
+    expect(sanitizeVisualSettings({ faderStyle: "ui24" }).faderStyle).toBe("ui24");
+    for (const id of ["palco", "robusto", "console"] as const) {
+      expect(sanitizeVisualSettings({ faderStyle: id }).faderStyle).toBe(id);
+    }
     expect(CHANNEL_STYLES.map((c) => c.id)).toEqual(["fino", "largo", "limpo"]);
     expect(WAVE_STYLES.map((w) => w.id)).toEqual(["partes", "faixas", "simples"]);
     expect(BUTTON_SIZES.map((b) => b.id)).toEqual(["normal", "grande"]);

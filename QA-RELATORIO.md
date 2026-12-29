@@ -1833,3 +1833,19 @@ indicador "Salvo ✓ 11:33 … Áudios guardados (20 MB) … espaço livre
 estimado: 1,0 GB" só após gravar no IndexedDB; lista com o projeto
 de teste e capa. Fotos `qa-shots/salvamento-cartao-*.png`,
 `salvamento-lista-teste.png`, `gravacao-limpa-*.png`.
+
+
+## Novos faders e Fader preto — 29/12/2026
+
+- Primeiro tipo renomeado de Ui24 para **Fader preto** nas telas (id salvo antigo continua valendo, sem perder a escolha).
+- Novos tipos com desenho próprio inspirado nas fotos do usuário: **Fader fino de palco** (trilho fino, cap pequeno com linha da cor da faixa), **Fader robusto** (cap largo segmentado) e **Fader de console** (cap metálico prateado com ranhuras, canal grafite). Arrastar, dB digitável, +15 dB, CLIP, duplo toque e acessibilidade iguais em todos.
+- `qa-shots/faders-novos.mjs` — TUDO OK: 7 tipos nas Configurações com Fader preto primeiro e sem Ui24 na tela; arrastar mudou o dB em cada tipo novo (palco 0,0→10,7 cap 20x14; robusto 0,0→−23,6 cap 34x36; console 0,0→10,7 cap 30x38), duplo toque voltou a 0,0, mixer inteiro retrato (909/915) e console paisagem (409/412), preferência antiga `ui24` reabre como Fader preto selecionado. Fotos `qa-shots/faders-novos-*.png`, comparação em `faders-novos-comparacao.png`.
+- Selo: “Versão 2026.12.29 · novos faders e Fader preto”.
+
+
+## Capas prontas com cores — 29/12/2026
+
+- Galeria de 18 capas prontas ao criar projeto, renomear/trocar capa e no Modo ao vivo: tema principal **Ondas neon** em roxo, azul, dourado, verde e vermelho (arte gerada escolhida pelo usuário, otimizada para 512px WebP, 11–15 KB cada, embutida — 142 KB no total das 10 imagens), violão e piano em 5 cores como extras, e 8 temas desenhados no programa (onda, faders, palco, louvor, acústico, rock, teclado, bateria). Nome do projeto sobreposto no meio da capa, legível, atualizando ao renomear; prévia grande de 148px ao escolher.
+- Capa gerada pelo nome refeita: gradiente escuro elegante, onda, faders discretos e tipografia com o nome — sem bloco com iniciais.
+- `qa-shots/capas-prontas.mjs` — TUDO OK: 18 capas com Ondas neon roxo primeiro, nome “A atmosfera” no meio das prévias, 3 capas aplicadas na prévia grande (ondas roxo, ondas dourado, violão quente) e capa+nome no cabeçalho da mesa. Fotos `qa-shots/capas-*.png`.
+- Selo: “Versão 2026.12.29 · capas prontas com cores e novos faders”. Build JS `main.c45e1a3b.js` (687 KB, gzip 298,76 KB), CSS `main.d1af5331.css`.
