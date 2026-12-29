@@ -8212,13 +8212,38 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
 }
 .channel-buttons-single { grid-template-columns: 1fr; }
 .channel-buttons .toggle-rpt { grid-column: 1 / -1; }
-@media (max-width: 560px) {
-  .fx-panel-embedded .fx-vfader { width: 38px; }
-  .fx-panel-embedded .fx-rail { padding: 8px 2px; gap: 2px; }
-  .fx-panel-embedded .fx-vfader strong { min-width: 34px; }
+/* EQ maior na página EQ: gráfico em cima ocupando a largura,
+   faders FREQ/Q/GAIN (e do compressor) embaixo, grandes. */
+.fx-panel-embedded .fx-stage { flex-direction: column; }
+.fx-panel-embedded .fx-graph {
+  width: 100%; height: min(52dvh, 540px); min-height: 360px;
+}
+.fx-panel-embedded .fx-rail {
+  width: 100%; justify-content: space-around; padding: 10px 8px;
+}
+.fx-panel-embedded .fx-vfader { flex: 1 1 0; width: auto; min-width: 64px; }
+.fx-panel-embedded .fx-vfader strong {
+  min-width: 64px; padding: 4px 8px;
+  font-size: calc(13px * var(--font-scale));
+}
+.fx-panel-embedded .fx-vfader input[type="range"] {
+  height: 190px; width: 44px;
+}
+.fx-panel-embedded .fx-meters { width: 100%; justify-content: space-around; }
+.fx-panel-embedded .fx-meter-col { flex: 1 1 0; }
+.fx-panel-embedded .fx-meter-track { min-height: 90px; width: 24px; }
+.fx-panel-embedded .fx-tab { min-width: 110px; min-height: 46px; }
+.fx-panel-embedded .fx-band-chip { min-height: 44px; padding: 6px 14px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .fx-panel-embedded .fx-graph {
+    height: calc(100dvh - 150px); min-height: 230px;
+  }
+  .fx-panel-embedded .fx-vfader input[type="range"] { height: 120px; }
+  .fx-panel-embedded .fx-meter-track { min-height: 70px; }
 }
 
-/* Linha de gravação ao vivo no meio da mesa (picos estilo CapCut) */
+/* Linha de gravação ao vivo em Criar faixa (picos estilo CapCut) */
+.create-record-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 2px; }
 .desk-record-btn { color: #ff5a5f; font-weight: 800; white-space: nowrap; }
 .record-line {
   margin: 6px 8px 2px; padding: 6px 8px 8px;
@@ -8259,3 +8284,22 @@ h1[tabindex="-1"]:focus, h1[tabindex="-1"]:focus-visible { outline: none; }
   .mixer-songline-head { flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
   .mixer-songline-time { margin-left: auto; }
 }
+
+/* Tutorial passo a passo */
+.tutorial-card {
+  position: fixed; left: 50%; transform: translateX(-50%);
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  width: min(560px, calc(100vw - 20px)); z-index: 90;
+  background: var(--panel); border: 2px solid var(--accent);
+  border-radius: 18px; padding: 16px; display: grid; gap: 8px;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.55);
+}
+.tutorial-head { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.tutorial-head strong { font-size: calc(18px * var(--font-scale)); }
+.tutorial-card p { margin: 0; line-height: 1.45; }
+.tutorial-where { color: var(--accent); }
+.tutorial-dots { display: flex; gap: 6px; justify-content: center; }
+.tutorial-dots span { width: 9px; height: 9px; border-radius: 50%; background: var(--border); }
+.tutorial-dots .tutorial-dot-on { background: var(--accent); }
+.tutorial-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.tutorial-actions .btn { min-height: 46px; }

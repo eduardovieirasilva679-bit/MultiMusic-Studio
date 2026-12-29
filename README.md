@@ -816,3 +816,23 @@ Bateria (11 capas); projeto que já usa capa removida continua com a
 imagem guardada dele, e pedir uma removida cai para a mais parecida.
 Selo: "Versão 2026.12.29 · página EQ na engrenagem".
 - **Linha de gravação com picos no meio da mesa**: botão discreto **● Gravar** na área da onda/faixas (contador **gravações N de 5** e opção **Ouvindo faixas / Individual**), sem poluir a tela quando não grava. Ao gravar, aparece a linha estilo CapCut desenhando os picos do som em tempo real (barrinhas rolando, linha do instante atual, nível e CLIP), na mesa e em Criar faixa. Gravando na mesa, ouve as faixas existentes (ou individual, só clique/PAD se ligados), o arquivo fica limpo só do microfone/placa e ao parar a faixa nova entra no projeto alinhada à posição de início, editável como as outras (nome, cor, volume/pan/mute/solo/RPT, EQ/compressor, saída, mover/cortar/esticar/dividir/fade/duplicar/excluir e salvar no projeto). **Até 5 faixas gravadas por projeto** — a sexta é bloqueada com aviso claro, sem apagar nada. **Limite de 7 minutos por gravação**, com contagem regressiva visível, aviso no último minuto e parada automática aos 7:00 salvando o que gravou. **Contagem falada antes de gravar** (Desligada, 1-2-3, 1-2-3-4 ou 1-2-3-4-5, em Criar faixa), sincronizada com o BPM/compasso valendo, na voz da voz guia (feminina/masculina/minha voz quando der, senão a do aparelho); a gravação só começa depois da contagem e ela não entra no arquivo limpo.
+
+Correção gravação + EQ maior + exemplo/tutorial (2026-12-29): a linha
+de gravação com picos, limite de 7 min, contagem falada e até 5
+gravações ficam em **Criar faixa** (o lugar de gravar), não na
+mesa/Novo projeto — botão ● Gravar e contador saíram da mesa. Em
+Criar faixa: contador "gravações N de 5", Ouvindo faixas/Individual
+quando há projeto, linha de picos no meio, lista das gravações; ao
+parar continua em Criar faixa e a gravação entra no projeto pelo
+USAR NO PROJETO, editável (nome, cor etc.). Página EQ maior: gráfico
+em cima ocupando a largura (retrato 340×476, antes 208×230; paisagem
+867×262), pontos grandes arrastáveis e faders FREQ/Q/GAIN **embaixo**
+do gráfico, grandes (190 px no retrato); compressor igual, faders e
+medidores embaixo. **Projeto de exemplo** no menu: música de 32 s
+gerada no programa (Click, Bateria, Baixo, Teclado, Violão, Melodia
+guia; Am–F–C–G a 120 BPM), partes coloridas, capa ondas neon roxo,
+já mixado, sem baixar nada. **Tutorial** passo a passo (10 passos,
+próximo/voltar/pular, "toque em:" em cada passo) e, no fim,
+**Testar agora** abre a mesa livre sem travas; **↺ Exemplo original**
+volta ao exemplo com um toque. Selo: "Versão 2026.12.29 · exemplo,
+tutorial e EQ maior".

@@ -158,6 +158,7 @@ import {
   recordRemainingSeconds,
   visiblePeaks,
 } from "./lib/recordingLine";
+import { DEMO_BPM, DEMO_MARKERS, DEMO_NAME, demoTrackFiles } from "./lib/demoProject";
 import {
   deleteRecording,
   deleteTake,
@@ -1977,6 +1978,19 @@ export default function App() {
   const [chordEditStart, setChordEditStart] = useState<number | null>(null);
   // Menu da engrenagem da mesa: abre Edições do projeto, Tempo/Tom, Saídas e Projeto.
   const [deskMenuOpen, setDeskMenuOpen] = useState(false);
+  // Tutorial passo a passo (null = fechado) e projeto de exemplo.
+  const [tutorialStep, setTutorialStep] = useState<number | null>(null);
+  // Orientação atual: o gráfico do EQ maior redesenha ao girar.
+  const [, setOrientationTick] = useState(0);
+  useEffect(() => {
+    const onResize = () => setOrientationTick((n) => n + 1);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
   const [tracks, setTracks] = useState<Track[]>([]);
   // Tom detectado automaticamente das faixas (barra-limite do mixer).
   const [detectedKey, setDetectedKey] = useState<KeyDetection | null>(null);
@@ -2253,7 +2267,6 @@ export default function App() {
   const recordWarnedRef = useRef(false);
   const recordLimitHitRef = useRef(false);
   const deskRecordRef = useRef<{ startPosition: number; startedPlayback: boolean } | null>(null);
-  const [deskRecording, setDeskRecording] = useState(false);
   const [deskRecordHear, setDeskRecordHear] = useState<boolean>(() => {
     try { return localStorage.getItem("multimusic-desk-record-hear") !== "nao"; }
     catch { return true; }
@@ -4283,30 +4296,14 @@ export default function App() {
         ? `“${name}” gravada limpa (${channelSelectionLabel(process.channel)}${process.compensationMs ? `, compensação de ${process.compensationMs} ms` : ""}, ${formatTime(duration)}), e guardada neste aparelho. PAD e clique ficam como complemento, fora do arquivo.${limitNote}`
         : `“${name}” gravada nesta sessão; este aparelho não deixou guardar, baixe ou use no projeto agora.${limitNote}`
     );
-    // Gravou a partir da mesa: a faixa nova entra no projeto ao
-    // parar, alinhada à posição onde a gravação começou.
-    const desk = deskRecordRef.current;
-    if (desk) {
+    // Gravando em Criar faixa ouvindo as faixas do projeto: ao
+    // parar, a reprodução de apoio pausa e a pessoa continua em
+    // Criar faixa; a gravação entra no projeto só pelo botão
+    // USAR NO PROJETO, onde vira faixa editável (nome, cor etc.).
+    const hear = deskRecordRef.current;
+    if (hear) {
       deskRecordRef.current = null;
-      setDeskRecording(false);
-      if (desk.startedPlayback) pauseAudio();
-      const item = { ...take, url: URL.createObjectURL(finalBlob), saved };
-      await addTakeToProject(item);
-      setTracks((old) =>
-        old.map((t) =>
-          t.name === name
-            ? {
-                ...t,
-                recorded: true,
-                offset: desk.startPosition > 0.05 ? desk.startPosition : t.offset,
-              }
-            : t
-        )
-      );
-      showStatus(
-        "success",
-        `“${name}” entrou no projeto como faixa nova${desk.startPosition > 0.05 ? ` a partir de ${formatTime(desk.startPosition)}` : ""}, gravada limpa.${limitNote}`
-      );
+      if (hear.startedPlayback) pauseAudio();
     }
   };
 
@@ -4511,23 +4508,17 @@ export default function App() {
     if (recorder && recorder.state !== "inactive") recorder.stop();
   };
 
-  /* Gravar sem sair da mesa: ouve as faixas tocando (e PAD/clique
-     se ligados), arquivo limpo só do microfone/placa, e ao parar a
-     faixa nova entra no projeto alinhada à posição de início. */
-  const startDeskRecording = async () => {
+  /* Gravar é em Criar faixa (não na mesa/Novo projeto): linha de
+     picos, limite de 7 min, contagem falada e até 5 gravações.
+     Ouvindo as faixas do projeto ou individual; arquivo limpo só
+     do microfone/placa. Ao parar fica em Criar faixa e entra no
+     projeto pelo botão USAR NO PROJETO. */
+  const startCreateRecording = async (replaceId: string | null = null) => {
     if (takeState !== "parado") return;
-    if (tracks.length >= MAX_TRACKS) {
+    if (!replaceId && takes.length >= MAX_RECORDED_TRACKS) {
       showStatus(
         "error",
-        `Limite de ${MAX_TRACKS} faixas atingido. Remova uma faixa para gravar outra.`
-      );
-      return;
-    }
-    const recordedCount = tracks.filter(isRecordedTrack).length;
-    if (recordedCount >= MAX_RECORDED_TRACKS) {
-      showStatus(
-        "error",
-        `Você já tem ${MAX_RECORDED_TRACKS} faixas gravadas neste projeto (gravações ${recordedCount} de ${MAX_RECORDED_TRACKS}). Apague uma gravação para gravar outra — nada foi apagado.`
+        `Você já tem ${MAX_RECORDED_TRACKS} gravações (gravações ${takes.length} de ${MAX_RECORDED_TRACKS}). Apague uma gravação para gravar outra — nada foi apagado.`
       );
       return;
     }
@@ -4539,8 +4530,7 @@ export default function App() {
       startPosition: startedPlayback && startPosition >= duration ? 0 : startPosition,
       startedPlayback,
     };
-    setDeskRecording(true);
-    const started = await startTakeRecording(null, () => {
+    const started = await startTakeRecording(replaceId, () => {
       // As faixas só entram junto com a gravação, depois da
       // contagem falada, para cair alinhadas.
       if (startedPlayback) {
@@ -4550,7 +4540,6 @@ export default function App() {
     // Não conseguiu abrir o microfone: desfaz o estado da mesa.
     if (!started) {
       deskRecordRef.current = null;
-      setDeskRecording(false);
       if (startedPlayback) pauseAudio();
     }
   };
@@ -4609,7 +4598,7 @@ export default function App() {
   const addTakeToProject = async (take: TakeItem) => {
     const recordedCount =
       tracksRefEarly.current.filter(isRecordedTrack).length;
-    if (recordedCount >= MAX_RECORDED_TRACKS && !deskRecordRef.current) {
+    if (recordedCount >= MAX_RECORDED_TRACKS) {
       showStatus(
         "error",
         `Você já tem ${MAX_RECORDED_TRACKS} faixas gravadas neste projeto (gravações ${recordedCount} de ${MAX_RECORDED_TRACKS}). Apague uma gravação da mesa para colocar outra — a gravação continua guardada em Criar faixa.`
@@ -9436,6 +9425,51 @@ export default function App() {
     openNewProjectSheet();
   };
 
+  /* Projeto de exemplo para testadores: música gerada no programa,
+     faixas separadas já mixadas, partes coloridas e capa neon.
+     Nada baixa da internet. Reabrir volta ao exemplo original. */
+  const openDemoProject = async (withTutorial = false) => {
+    if (tracks.length > 0 && projectName !== DEMO_NAME) {
+      if (!newProject()) return;
+    } else if (tracks.length > 0) {
+      // Voltar ao exemplo original com um toque: limpa sem perguntar.
+      stopSources();
+      buffers.current.clear();
+      setTracks([]);
+      setMarkers([]);
+      setPosition(0);
+      setPlaying(false);
+      setPaused(false);
+    }
+    currentProjectId.current = null;
+    savedAudioSignature.current = "";
+    setProjectName(DEMO_NAME);
+    setProjectCover(generateReadyCover("ondas-roxo", DEMO_NAME));
+    setProjectCoverManual(true);
+    setOriginalBpmInput(String(DEMO_BPM));
+    setBeatsPerBar(4);
+    goToDesk("mixer");
+    await importFiles(demoTrackFiles(), true);
+    setMarkers(
+      DEMO_MARKERS.map((m) => ({ id: newId(), name: m.name, time: m.time, end: m.end, manual: true }))
+    );
+    showStatus("success", "Projeto de exemplo pronto: aperte o play e mexa em tudo. Para voltar ao original, toque em ↺ Exemplo original.");
+    if (withTutorial) setTutorialStep(0);
+  };
+
+  const TUTORIAL_STEPS = [
+    { title: "Bem-vindo ao MultiMusic Studio", body: "Este é o projeto de exemplo: uma música com faixas separadas, já mixada. Vamos passar pelas funções principais em passos curtos.", where: "Botão ▶ play" },
+    { title: "Importar arquivos", body: "No seu projeto, toque em Importar arquivos e escolha os áudios (WAV, MP3, M4A, OGG...). Cada arquivo vira um canal da mesa.", where: "Importar arquivos, no topo" },
+    { title: "Play e partes da música", body: "A onda mostra as partes coloridas: Intro, Verso, Refrão, Ponte e Final. Toque numa parte para pular para ela, arraste para buscar.", where: "Onda da música, no meio" },
+    { title: "Mixer", body: "Embaixo ficam os canais: volume no fader, pan, MUTE, SOLO e RPT. O MASTER fica fixo à esquerda. Toque no número de dB para digitar o volume.", where: "Canais embaixo" },
+    { title: "Mover e cortar faixas", body: "Na vista Faixas, toque numa faixa: aparecem Mover, Cortar, Esticar, Dividir, Fade, Duplicar e Excluir na barra do play. Arraste o bloco e as bordas.", where: "Botão Faixas, acima da onda" },
+    { title: "BPM e tom", body: "Na engrenagem, Tempo/Tom muda a velocidade sem mudar o tom, e o tom pelo nome (Am, G, C...) sem mudar a velocidade. Cada um só vale com seu quadrado marcado.", where: "Engrenagem → Tempo/Tom" },
+    { title: "EQ e compressor", body: "Na engrenagem, a página EQ tem gráfico grande: arraste os pontos coloridos e ajuste FREQ, Q e GAIN nos faders embaixo. A aba COMP é o compressor.", where: "Engrenagem → EQ" },
+    { title: "Gravar em Criar faixa", body: "Gravar é em Criar faixa, no menu: contagem falada 1-2-3-4, linha com os picos do som, até 5 faixas de 7 minutos, ouvindo as faixas ou individual.", where: "Menu → Criar faixa" },
+    { title: "Salvar e Modo ao vivo", body: "O projeto salva com os áudios neste aparelho (automático ou manual nas Configurações). No Modo ao vivo, monte a sequência do show e uma música entra na outra sozinha.", where: "Menu → Modo ao vivo" },
+    { title: "Agora é com você", body: "Teste por você mesmo neste projeto de exemplo: mexa em tudo, sem travas. Se bagunçar, um toque em ↺ Exemplo original volta tudo ao começo.", where: "Botão Testar agora" },
+  ];
+
   /** Som curto de abertura, sintetizado e disparado pelo toque de entrar. */
   const playIntroSound = async () => {
     try {
@@ -9666,7 +9700,7 @@ export default function App() {
   /* Painel FX estilo mesa digital (referência visual do usuário,
      desenho próprio): abas EQ/COMP, gráfico grande escuro, EQ com
      curva branca e pontos coloridos numerados arrastáveis e faders
-     FREQ/Q/GAIN à direita; compressor com gráfico de transferência
+     FREQ/Q/GAIN embaixo do gráfico; compressor com gráfico de transferência
      azul, ponto de threshold arrastável, faders RATIO/ATTACK/
      RELEASE/GAIN e medidores IN/OUT/COMP. */
   type FxSelection = { kind: "track"; trackId: string } | { kind: "master" };
@@ -9696,8 +9730,12 @@ export default function App() {
       ) as ChannelFx["bands"];
       update({ ...fx, eqEnabled: true, bands });
     };
-    const W = 640;
-    const H = 300;
+    // Gráfico grande preenchendo a tela: formato do desenho
+    // acompanha retrato/paisagem para não sobrar faixa vazia.
+    const portrait =
+      typeof window !== "undefined" && window.innerHeight >= window.innerWidth;
+    const W = embedded ? (portrait ? 440 : 960) : 640;
+    const H = embedded ? (portrait ? 620 : 320) : 440;
     const freqToX = (freq: number) =>
       (Math.log2(freq / 20) / Math.log2(16000 / 20)) * W;
     const gainToY = (gain: number) => H / 2 - (gain / 15) * (H / 2 - 18);
@@ -9919,7 +9957,7 @@ export default function App() {
                       <circle
                         cx={freqToX(b.freq)}
                         cy={gainToY(fx.eqEnabled ? b.gain : 0)}
-                        r={i === fxBand ? 24 : 19}
+                        r={i === fxBand ? 29 : 24}
                         className={`fx-point fx-band-${i}${i === fxBand ? " fx-point-on" : ""}`}
                       />
                       <text
@@ -10704,6 +10742,22 @@ export default function App() {
                       ? "Nenhum projeto salvo ainda"
                       : `${projects.length} projeto(s) com áudios neste aparelho`}
                   </small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+              <button className="menu-card" onClick={() => void openDemoProject(true)}>
+                <MenuIcon id="continuar" />
+                <span>
+                  <strong>Projeto de exemplo</strong>
+                  <small>Música pronta para testar, com tutorial</small>
+                </span>
+                <span className="menu-arrow" aria-hidden="true">→</span>
+              </button>
+              <button className="menu-card" onClick={() => setTutorialStep(0)}>
+                <MenuIcon id="pro" />
+                <span>
+                  <strong>Tutorial</strong>
+                  <small>Passo a passo das funções principais</small>
                 </span>
                 <span className="menu-arrow" aria-hidden="true">→</span>
               </button>
@@ -11769,6 +11823,28 @@ export default function App() {
                 />
                 Limpar eco e ruído (processamento do aparelho)
               </label>
+              <div className="create-record-bar">
+                <span className="desk-record-count" aria-label={`Gravações ${takes.length} de ${MAX_RECORDED_TRACKS}`}>
+                  gravações {takes.length} de {MAX_RECORDED_TRACKS}
+                </span>
+                {tracks.length > 0 ? (
+                  <button
+                    type="button"
+                    className={`btn btn-ghost btn-small desk-record-hear${deskRecordHear ? " pad-key-on" : ""}`}
+                    aria-pressed={deskRecordHear}
+                    aria-label={deskRecordHear ? "Gravando ouvindo as faixas do projeto. Toque para gravar individual, sem ouvir as faixas" : "Gravando individual, sem ouvir as faixas (só clique/PAD se ligados). Toque para ouvir as faixas ao gravar"}
+                    onClick={() => {
+                      const next = !deskRecordHear;
+                      setDeskRecordHear(next);
+                      try { localStorage.setItem("multimusic-desk-record-hear", next ? "sim" : "nao"); } catch { /* sem armazenamento */ }
+                    }}
+                  >
+                    {deskRecordHear ? "🎧 Ouvindo faixas" : "🎧 Individual"}
+                  </button>
+                ) : (
+                  <span className="muted">🎧 Individual (sem faixas no projeto)</span>
+                )}
+              </div>
               <p className="record-status" aria-live="polite">
                 {takeState === "contagem" &&
                   `Contagem… ${takeCountBeat || 1} de ${inputPanel.countInBeats}`}
@@ -11799,7 +11875,7 @@ export default function App() {
                   <button
                     type="button"
                     className="btn btn-primary btn-large"
-                    onClick={() => void startTakeRecording()}
+                    onClick={() => void startCreateRecording()}
                   >
                     ● GRAVAR
                   </button>
@@ -11875,7 +11951,7 @@ export default function App() {
                           type="button"
                           className="btn btn-ghost"
                           disabled={takeState !== "parado"}
-                          onClick={() => void startTakeRecording(take.id)}
+                          onClick={() => void startCreateRecording(take.id)}
                         >
                           REGRAVAR
                         </button>
@@ -11911,6 +11987,46 @@ export default function App() {
             </div>
           </div>
         </section>
+      )}
+
+      {tutorialStep !== null && (
+        <div className="tutorial-card" role="dialog" aria-label={`Tutorial, passo ${tutorialStep + 1} de ${TUTORIAL_STEPS.length}: ${TUTORIAL_STEPS[tutorialStep].title}`}>
+          <div className="tutorial-head">
+            <strong>{TUTORIAL_STEPS[tutorialStep].title}</strong>
+            <span className="muted">{tutorialStep + 1} de {TUTORIAL_STEPS.length}</span>
+          </div>
+          <p>{TUTORIAL_STEPS[tutorialStep].body}</p>
+          <p className="tutorial-where">👉 Toque em: <strong>{TUTORIAL_STEPS[tutorialStep].where}</strong></p>
+          <div className="tutorial-dots" aria-hidden="true">
+            {TUTORIAL_STEPS.map((_, i) => (
+              <span key={i} className={i === tutorialStep ? "tutorial-dot-on" : ""} />
+            ))}
+          </div>
+          <div className="tutorial-actions">
+            <button type="button" className="btn btn-ghost" onClick={() => setTutorialStep(null)}>Pular</button>
+            {tutorialStep > 0 && (
+              <button type="button" className="btn btn-ghost" onClick={() => setTutorialStep(tutorialStep - 1)}>← Voltar</button>
+            )}
+            {tutorialStep < TUTORIAL_STEPS.length - 1 ? (
+              <button type="button" className="btn btn-primary" onClick={() => setTutorialStep(tutorialStep + 1)}>Próximo →</button>
+            ) : (
+              <>
+                <button type="button" className="btn btn-ghost" onClick={() => void openDemoProject(false)}>↺ Exemplo original</button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-large"
+                  onClick={() => {
+                    setTutorialStep(null);
+                    if (tracks.length === 0) void openDemoProject(false);
+                    else goToDesk("mixer");
+                  }}
+                >
+                  ▶ Testar agora
+                </button>
+              </>
+            )}
+          </div>
+        </div>
       )}
 
       {screen === "pro" && (
@@ -12240,7 +12356,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · linha de gravação e contagem falada
+                Versão 2026.12.29 · exemplo, tutorial e EQ maior
               </p>
             </div>
           </div>
@@ -12779,6 +12895,16 @@ export default function App() {
                     Faixas
                   </button>
                 </div>
+                {projectName === DEMO_NAME && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-small"
+                    aria-label="Voltar ao projeto de exemplo original"
+                    onClick={() => void openDemoProject(false)}
+                  >
+                    ↺ Exemplo original
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`btn btn-ghost btn-small chords-toggle${visual.showChords ? " pad-key-on" : ""}`}
@@ -12792,98 +12918,12 @@ export default function App() {
                 >
                   Acordes
                 </button>
-                {takeState === "parado" ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-small desk-record-btn"
-                      aria-label={`Gravar uma faixa nova sem sair da mesa. Gravações ${tracks.filter(isRecordedTrack).length} de ${MAX_RECORDED_TRACKS}, limite de 7 minutos por gravação`}
-                      title="Gravar faixa nova (máximo 7 minutos)"
-                      onClick={() => void startDeskRecording()}
-                    >
-                      ● Gravar
-                    </button>
-                    <span className="desk-record-count" aria-hidden="true">
-                      gravações {tracks.filter(isRecordedTrack).length} de{" "}
-                      {MAX_RECORDED_TRACKS}
-                    </span>
-                    <button
-                      type="button"
-                      className={`btn btn-ghost btn-small desk-record-hear${deskRecordHear ? " pad-key-on" : ""}`}
-                      aria-pressed={deskRecordHear}
-                      aria-label={
-                        deskRecordHear
-                          ? "Gravando ouvindo as faixas existentes. Toque para gravar individual, sem ouvir as faixas"
-                          : "Gravando individual, sem ouvir as faixas (só clique/PAD se ligados). Toque para ouvir as faixas ao gravar"
-                      }
-                      title={
-                        deskRecordHear
-                          ? "Ouvindo as faixas ao gravar"
-                          : "Individual: sem ouvir as faixas"
-                      }
-                      onClick={() => {
-                        const next = !deskRecordHear;
-                        setDeskRecordHear(next);
-                        try {
-                          localStorage.setItem(
-                            "multimusic-desk-record-hear",
-                            next ? "sim" : "nao"
-                          );
-                        } catch { /* sem armazenamento */ }
-                      }}
-                    >
-                      {deskRecordHear ? "🎧 Ouvindo faixas" : "🎧 Individual"}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-small desk-record-btn"
-                      onClick={pauseTakeRecording}
-                      disabled={takeState === "contagem"}
-                      aria-label={
-                        takeState === "pausado"
-                          ? "Continuar a gravação"
-                          : "Pausar a gravação"
-                      }
-                    >
-                      {takeState === "pausado" ? "▶ Continuar" : "⏸ Pausar"}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-small desk-record-btn"
-                      onClick={stopTakeRecording}
-                      disabled={takeState === "contagem"}
-                      aria-label="Parar a gravação e colocar a faixa nova no projeto"
-                    >
-                      ■ Parar
-                    </button>
-                  </>
-                )}
                 <span className="mixer-songline-time" aria-hidden="true">
                   {formatTime(displayPosition)} / {formatTime(duration)}
                   {repeatRegions.length > 0 ? ` · ${repeatAreasLabel}` : ""}
                   {currentPassLabel ? ` · ${currentPassLabel}` : ""}
                 </span>
               </div>
-              {takeState !== "parado" && (
-                <RecordLine
-                  peaksRef={recordPeaksRef}
-                  levelRef={recordLevelRef}
-                  clipRef={recordClipRef}
-                  seconds={takeSeconds}
-                  stateLabel={
-                    takeState === "contagem"
-                      ? `Contagem ${takeCountBeat || 1} de ${inputPanel.countInBeats}`
-                      : takeState === "pausado"
-                        ? "Gravação pausada"
-                        : deskRecording
-                          ? "Gravando faixa nova"
-                          : "Gravando"
-                  }
-                />
-              )}
               {visual.showChords && tracks.length > 0 && (() => {
                 const corrected = chordSegments.map((segment) => {
                   const correction =
