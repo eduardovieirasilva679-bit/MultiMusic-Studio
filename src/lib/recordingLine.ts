@@ -57,3 +57,52 @@ export function visiblePeaks(peaks: number[], maxBars: number): number[] {
 export function isClipping(peak: number): boolean {
   return peak >= 0.99;
 }
+
+/* Base importada para gravar em cima: trechos ouvidos durante a
+   gravação (pausar/continuar gera vários trechos). */
+export interface BaseSegment {
+  /** Segundo da gravação em que o trecho começa. */
+  takeStart: number;
+  /** Segundo da base em que o trecho começa. */
+  baseStart: number;
+  /** Duração do trecho ouvido, em segundos. */
+  duration: number;
+}
+
+/* Mistura a base nos canais gravados, alinhada pelos trechos
+   ouvidos, reamostrando a base para a taxa da gravação. O arquivo
+   final tem a duração da gravação (base cortada no fim dela). */
+export function mixBaseIntoTake(
+  takeChannels: Float32Array[],
+  baseChannels: Float32Array[],
+  baseSampleRate: number,
+  takeSampleRate: number,
+  segments: BaseSegment[],
+  baseGain = 1
+): Float32Array[] {
+  const outCount = Math.max(1, Math.min(2, Math.max(takeChannels.length, baseChannels.length)));
+  const length = takeChannels[0]?.length ?? 0;
+  const out: Float32Array[] = [];
+  for (let ch = 0; ch < outCount; ch++) {
+    const src = takeChannels[Math.min(ch, takeChannels.length - 1)] ?? new Float32Array(length);
+    out.push(Float32Array.from(src.subarray(0, length)));
+  }
+  if (baseChannels.length === 0 || baseSampleRate <= 0 || takeSampleRate <= 0) return out;
+  for (const seg of segments) {
+    if (!(seg.duration > 0)) continue;
+    const startSample = Math.max(0, Math.round(seg.takeStart * takeSampleRate));
+    const segSamples = Math.round(seg.duration * takeSampleRate);
+    for (let i = 0; i < segSamples && startSample + i < length; i++) {
+      const basePos = (seg.baseStart + i / takeSampleRate) * baseSampleRate;
+      const idx = Math.floor(basePos);
+      const frac = basePos - idx;
+      for (let ch = 0; ch < outCount; ch++) {
+        const base = baseChannels[Math.min(ch, baseChannels.length - 1)];
+        const a = base[idx] ?? 0;
+        const b = base[idx + 1] ?? a;
+        out[ch][startSample + i] += (a + (b - a) * frac) * baseGain;
+      }
+    }
+  }
+  return out;
+}

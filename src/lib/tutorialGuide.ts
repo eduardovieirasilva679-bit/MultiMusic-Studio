@@ -72,9 +72,9 @@ export const TUTORIAL_TOPICS: TutorialTopic[] = [
     hint: "Compasso, clique, PAD e gravação",
     group: "menu",
     steps: [
-      { title: "PAD com os tons", body: "Aqui o PAD toca no tom que você escolher, para acompanhar a música ou aquecer a voz.", text: "PAD COM OS TONS" },
-      { title: "Gravar faixa", body: "Gravar é aqui: microfone do celular, fone ou placa de áudio. A linha mostra os picos do som enquanto grava.", text: "GRAVAR FAIXA" },
-      { title: "Fonte de gravação", body: "Escolha de onde o som entra: microfone, fone ou interface. Toque para ver as opções do seu aparelho.", text: "Fonte de gravação" },
+      { title: "Linha de gravação", body: "No centro fica a linha de gravação: ela mostra os picos do som que você vai gravar, por no máximo 7 minutos, com o tempo restante.", sel: ".create-center .record-line" },
+      { title: "Configurações da página", body: "Compasso, clique, metrônomo, PAD, fonte e canal da placa, contagem e monitoração ficam na engrenagem desta página. Toque nela para abrir.", sel: ".create-screen .header-settings" },
+      { title: "Gravar faixa", body: "Gravar é aqui: microfone do celular, fone ou placa de áudio. Depois de gravar, ouça e toque em USAR NO PROJETO.", text: "GRAVAR" },
       { title: "Contagem e clique", body: "Antes de gravar, a contagem falada 1-2-3-4 e o clique ajudam a entrar no tempo. O PAD e o clique são só para ouvir: não entram no arquivo gravado.", advanceOnTap: false },
     ],
   },

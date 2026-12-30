@@ -2074,3 +2074,8 @@ Segunda rodada (libs): clipEdit dividir/cortar sem sobrepor nem perder fade/"at�
 - Causa medida: atraso de 0,5 ms no caminho cruzado do pan somado ao direto = filtro pente, entalhes de −9,5 dB em 1/3/5 kHz com pan 50%. Correção: cruzado direto até 70%, atraso em crossfade só rumo aos extremos (antifase continua audível no extremo). Depois: resposta plana 1,5 em 500 Hz–5 kHz.
 - Carga: FX desligado não cria nós; roteador cria só ganhos da rota; stop desconecta FX/saída — menos nós por faixa, menos risco de estalo por CPU com muitas faixas longas.
 - Pendente aparelho: confirmar ruído sumiu com as faixas dele; se persistir, medir clipping da soma (15 faixas em 0 dB) e CPU do aparelho.
+
+## Criar faixa novo (2026-12-29, noite)
+- Topo igual ao da foto/mesa; configurações da página na engrenagem dela; linha de gravação no centro sempre visível, máx. 7:00 com escala/progresso/restante.
+- Base importada abaixo da linha: toca ao gravar (depois da contagem), pausa/continuar junto, volume, ouvir/trocar/remover. Escolha: só gravado (limpo) ou base junto (`mixBaseIntoTake`, trechos alinhados, reamostra, corta na duração gravada), guardada no aparelho.
+- Prova: fotos antes/depois celular/iPad/PC retrato+paisagem sem estouro horizontal (`qa-shots/criar-faixa/`); e2e com microfone simulado importando base, gravando nas duas escolhas, usando no projeto. Pendente aparelho real: gravar com base no celular/iPad dele e vazamento sem fone.

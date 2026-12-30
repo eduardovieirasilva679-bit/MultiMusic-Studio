@@ -4,6 +4,7 @@ import {
   blockPeak,
   formatCountdown,
   isClipping,
+  mixBaseIntoTake,
   recordLimitReached,
   recordNearLimit,
   recordRemainingSeconds,
@@ -55,5 +56,31 @@ describe("picos da linha de gravação", () => {
   it("clip perto de 0 dB", () => {
     expect(isClipping(0.5)).toBe(false);
     expect(isClipping(1)).toBe(true);
+  });
+});
+
+describe("mixBaseIntoTake (base importada)", () => {
+  it("soma a base alinhada e corta no fim da gravação", () => {
+    const take = [new Float32Array([0.1, 0.1, 0.1, 0.1])];
+    const base = [new Float32Array([1, 1, 1, 1, 1, 1])];
+    const out = mixBaseIntoTake(take, base, 2, 2, [{ takeStart: 0.5, baseStart: 0, duration: 2 }]);
+    [0.1,1.1,1.1,1.1].forEach((v,i)=>expect(out[0][i]).toBeCloseTo(v,5));
+  });
+  it("respeita trechos de pausa e reamostra", () => {
+    const take = [new Float32Array(8)];
+    const base = [new Float32Array([1, 0, 1, 0])]; // 2 Hz
+    const out = mixBaseIntoTake(take, base, 2, 4, [
+      { takeStart: 0, baseStart: 0, duration: 0.5 },
+      { takeStart: 1, baseStart: 1, duration: 0.5 },
+    ]);
+    expect(out[0][0]).toBeCloseTo(1);
+    expect(out[0][4]).toBeCloseTo(1);
+    expect(out[0][2]).toBeCloseTo(0);
+  });
+  it("sem base devolve cópia limpa", () => {
+    const take = [new Float32Array([0.5])];
+    const out = mixBaseIntoTake(take, [], 48000, 48000, []);
+    expect(Array.from(out[0])).toEqual([0.5]);
+    expect(out[0]).not.toBe(take[0]);
   });
 });

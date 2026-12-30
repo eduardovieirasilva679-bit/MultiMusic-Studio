@@ -1,3 +1,4 @@
+import type { BaseSegment } from "./lib/recordingLine";
 import { memo, useEffect, useMemo, useRef, useCallback, useState } from "react";
 import type { CSSProperties } from "react";
 import {
@@ -166,6 +167,7 @@ import {
   blockPeak,
   formatCountdown,
   isClipping,
+  mixBaseIntoTake,
   recordLimitReached,
   recordNearLimit,
   recordRemainingSeconds,
@@ -2553,6 +2555,24 @@ export default function App() {
   });
   /* Seletor de PAD aberto na mesa (Novo projeto), sem ir em Criar faixa. */
   const [padPickerOpen, setPadPickerOpen] = useState(false);
+  /* Configurações da página Criar faixa (engrenagem dela). */
+  const [createSettingsOpen, setCreateSettingsOpen] = useState(false);
+  /* Base importada para gravar em cima (abaixo da linha): toca
+     enquanto grava; a pessoa escolhe se ela sai junto no arquivo
+     gravado ou se sai só o áudio gravado, limpo. */
+  const [baseTrack, setBaseTrack] = useState<{ name: string; duration: number } | null>(null);
+  const [baseInclude, setBaseInclude] = useState<boolean>(() => {
+    try { return localStorage.getItem("multimusic-base-include") === "junto"; } catch { return false; }
+  });
+  const [baseVolume, setBaseVolume] = useState(0.9);
+  const [basePreviewOn, setBasePreviewOn] = useState(false);
+  const baseBufferRef = useRef<AudioBuffer | null>(null);
+  const baseSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const baseGainRef = useRef<GainNode | null>(null);
+  const baseOffsetRef = useRef(0);
+  const baseSegRef = useRef<{ takeStart: number; baseStart: number; startedAt: number } | null>(null);
+  const baseSegmentsRef = useRef<BaseSegment[]>([]);
+  const baseInputRef = useRef<HTMLInputElement | null>(null);
   /* Gravação de faixa em Criar faixa (microfone/fone/interface). */
   type TakeItem = StoredTake & { url: string; saved: boolean };
   const [takes, setTakes] = useState<TakeItem[]>([]);
@@ -4991,6 +5011,96 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen]);
 
+  /* ---------- Base importada para gravar em cima ---------- */
+  const stopBaseSource = () => {
+    try { baseSourceRef.current?.stop(); } catch { /* já parou */ }
+    try { baseSourceRef.current?.disconnect(); } catch { /* já desligado */ }
+    try { baseGainRef.current?.disconnect(); } catch { /* já desligado */ }
+    baseSourceRef.current = null;
+    baseGainRef.current = null;
+  };
+  const playBaseFrom = (offset: number) => {
+    const buffer = baseBufferRef.current;
+    if (!buffer || offset >= buffer.duration) return false;
+    const ctx = getAudioContext();
+    void ctx.resume().catch(() => undefined);
+    stopBaseSource();
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const gain = ctx.createGain();
+    gain.gain.value = baseVolume;
+    source.connect(gain);
+    gain.connect(ctx.destination);
+    source.onended = () => {
+      if (baseSourceRef.current === source) {
+        baseSourceRef.current = null;
+        setBasePreviewOn(false);
+      }
+    };
+    source.start(0, Math.max(0, offset));
+    baseSourceRef.current = source;
+    baseGainRef.current = gain;
+    return true;
+  };
+  const startBaseForRecording = (takeStart: number) => {
+    if (!baseBufferRef.current) return;
+    if (baseOffsetRef.current >= baseBufferRef.current.duration) baseOffsetRef.current = 0;
+    if (playBaseFrom(baseOffsetRef.current)) {
+      baseSegRef.current = {
+        takeStart,
+        baseStart: baseOffsetRef.current,
+        startedAt: getAudioContext().currentTime,
+      };
+    }
+  };
+  const pauseBaseForRecording = () => {
+    const seg = baseSegRef.current;
+    if (seg) {
+      const dur = Math.max(0, getAudioContext().currentTime - seg.startedAt);
+      if (dur > 0) {
+        baseSegmentsRef.current.push({ takeStart: seg.takeStart, baseStart: seg.baseStart, duration: dur });
+        baseOffsetRef.current = seg.baseStart + dur;
+      }
+      baseSegRef.current = null;
+    }
+    stopBaseSource();
+  };
+  useEffect(() => {
+    if (baseGainRef.current) baseGainRef.current.gain.value = baseVolume;
+  }, [baseVolume]);
+  const importBaseTrack = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const ctx = getAudioContext();
+      const buffer = await ctx.decodeAudioData(await file.arrayBuffer());
+      stopBaseSource();
+      setBasePreviewOn(false);
+      baseBufferRef.current = buffer;
+      baseOffsetRef.current = 0;
+      baseSegmentsRef.current = [];
+      setBaseTrack({ name: file.name.replace(/\.[^.]+$/, ""), duration: buffer.duration });
+      showStatus("success", `Base “${file.name}” pronta (${formatTime(buffer.duration)}). Ao gravar, ela toca para você gravar em cima.`);
+    } catch {
+      showStatus("error", "Não consegui ler esse áudio como base. Tente WAV, MP3, M4A ou OGG.");
+    }
+  };
+  const removeBaseTrack = () => {
+    pauseBaseForRecording();
+    baseBufferRef.current = null;
+    baseOffsetRef.current = 0;
+    baseSegmentsRef.current = [];
+    setBaseTrack(null);
+    setBasePreviewOn(false);
+  };
+  const toggleBasePreview = () => {
+    if (basePreviewOn) {
+      stopBaseSource();
+      setBasePreviewOn(false);
+      return;
+    }
+    if (playBaseFrom(0)) setBasePreviewOn(true);
+  };
+
   const finishTakeRecording = async (
     blob: Blob,
     mimeType: string,
@@ -5034,6 +5144,31 @@ export default function App() {
         });
         finalMime = "audio/wav";
         duration = chosen[0].length / buffer.sampleRate;
+      }
+      // Escolha da pessoa: base importada sai JUNTO no arquivo
+      // gravado, misturada alinhada; sem marcar, sai só o gravado.
+      if (baseInclude && baseBufferRef.current && baseSegmentsRef.current.length > 0) {
+        const all = Array.from(
+          { length: buffer.numberOfChannels },
+          (_, ch) => buffer.getChannelData(ch)
+        );
+        const chosen = applyLatencyCompensation(
+          selectChannels(all, process.channel),
+          buffer.sampleRate,
+          process.compensationMs
+        );
+        const base = baseBufferRef.current;
+        const baseChannels = Array.from(
+          { length: base.numberOfChannels },
+          (_, ch) => base.getChannelData(ch)
+        );
+        const mixed = mixBaseIntoTake(
+          chosen, baseChannels, base.sampleRate, buffer.sampleRate,
+          baseSegmentsRef.current, baseVolume
+        );
+        finalBlob = new Blob([encodeWav(mixed, buffer.sampleRate)], { type: "audio/wav" });
+        finalMime = "audio/wav";
+        duration = mixed[0].length / buffer.sampleRate;
       }
     } catch {
       /* mantém o arquivo e o tempo medido no relógio da gravação */
@@ -5082,7 +5217,7 @@ export default function App() {
     showStatus(
       saved ? "success" : "info",
       saved
-        ? `“${name}” gravada limpa (${channelSelectionLabel(process.channel)}${process.compensationMs ? `, compensação de ${process.compensationMs} ms` : ""}, ${formatTime(duration)}), e guardada neste aparelho. PAD e clique ficam como complemento, fora do arquivo.${limitNote}`
+        ? `${baseInclude && baseTrack ? `“${name}” gravada com a base “${baseTrack.name}” junto (` : `“${name}” gravada limpa, só o áudio gravado (`}${channelSelectionLabel(process.channel)}${process.compensationMs ? `, compensação de ${process.compensationMs} ms` : ""}, ${formatTime(duration)}), e guardada neste aparelho. PAD e clique ficam como complemento, fora do arquivo.${limitNote}`
         : `“${name}” gravada nesta sessão; este aparelho não deixou guardar, baixe ou use no projeto agora.${limitNote}`
     );
     // Gravando em Criar faixa ouvindo as faixas do projeto: ao
@@ -5192,6 +5327,7 @@ export default function App() {
           (takeStartedAtRef.current
             ? (performance.now() - takeStartedAtRef.current) / 1000
             : 0);
+        pauseBaseForRecording();
         setTakeState("parado");
         setTakeSeconds(0);
         const blob = new Blob(takeChunksRef.current, {
@@ -5333,10 +5469,12 @@ export default function App() {
           (performance.now() - takeStartedAtRef.current) / 1000;
         takeStartedAtRef.current = 0;
         setTakeSeconds(takeAccumulatedRef.current);
+        pauseBaseForRecording();
         setTakeState("pausado");
       } else if (takeState === "pausado" && recorder.state === "paused") {
         recorder.resume();
         takeStartedAtRef.current = performance.now();
+        startBaseForRecording(takeAccumulatedRef.current);
         setTakeState("gravando");
       }
     } catch {
@@ -5354,6 +5492,7 @@ export default function App() {
       takeStreamRef.current = null;
       stopTakeLevel();
       deskRecordRef.current = null;
+      pauseBaseForRecording();
       takeStartingRef.current = false;
       setTakeCountBeat(0);
       setTakeState("parado");
@@ -5402,9 +5541,15 @@ export default function App() {
       startPosition: startedPlayback && startPosition >= duration ? 0 : startPosition,
       startedPlayback,
     };
+    stopBaseSource();
+    setBasePreviewOn(false);
+    baseOffsetRef.current = 0;
+    baseSegmentsRef.current = [];
+    baseSegRef.current = null;
     const started = await startTakeRecording(replaceId, () => {
-      // As faixas só entram junto com a gravação, depois da
-      // contagem falada, para cair alinhadas.
+      // As faixas e a base só entram junto com a gravação, depois
+      // da contagem falada, para cair alinhadas.
+      startBaseForRecording(0);
       if (startedPlayback) {
         void playAudio(startPosition >= duration ? 0 : undefined);
       }
@@ -13606,13 +13751,110 @@ export default function App() {
       )}
 
       {screen === "criar" && (
-        <section className="screen" aria-label="Criar faixa">
-          {screenHeader(
-            "Criar faixa",
-            "Compasso, clique, PAD e gravação pelo microfone."
-          )}
-          <div className="screen-content">
-            {compassoCliqueCards()}
+        <section className="screen create-screen" aria-label="Criar faixa">
+          {/* Topo igual ao da mesa (foto do usuário): menu, capa/nome,
+              Importar e engrenagem — a engrenagem abre as configurações
+              DESTA página. Transporte/PAD/tempo/BPM logo abaixo. */}
+          <header className="app-header">
+            <button
+              className="btn btn-ghost btn-small header-menu"
+              onClick={goToMenu}
+              aria-label="Voltar ao menu principal sem apagar as faixas"
+              title="Menu principal"
+            >
+              ☰
+            </button>
+            <button
+              type="button"
+              className="header-project-identity"
+              onClick={openEditProjectSheet}
+              aria-label={`Projeto ${projectName.trim() || "Meu projeto"}. Toque para renomear ou trocar a capa`}
+              title="Renomear projeto ou trocar a capa"
+            >
+              {projectCover ? (
+                <img className="header-project-cover" src={projectCover} alt="" />
+              ) : (
+                <span className="header-project-cover header-project-cover-empty" aria-hidden="true">♪</span>
+              )}
+              <span className="header-project-text">
+                <strong>{projectName.trim() || "Meu projeto"}</strong>
+                <small>Criar faixa · {tracks.length} faixas</small>
+              </span>
+            </button>
+            <button
+              className="btn btn-primary btn-small header-import"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={!!importing || tracks.length >= MAX_TRACKS}
+            >
+              {importButtonLabel}
+            </button>
+            <button
+              className={`btn btn-ghost btn-small header-settings${createSettingsOpen ? " header-settings-on" : ""}`}
+              onClick={() => setCreateSettingsOpen((open) => !open)}
+              aria-expanded={createSettingsOpen}
+              aria-controls="create-settings"
+              aria-label="Configurações de Criar faixa: compasso, clique, metrônomo, PAD, fonte e canal da placa, contagem, monitoração e compensação"
+              title="Configurações de Criar faixa"
+            >
+              <MenuIcon id="configuracoes" />
+            </button>
+          </header>
+          <div className="stage-top create-stage-top">
+            <div className="stage-setlist" role="list" aria-label="Projeto atual">
+              <div className="stage-song stage-song-current" role="listitem" aria-current="true" aria-label={`Música atual: ${projectName.trim() || "Meu projeto"}`}>
+                {projectCover ? (
+                  <img className="stage-song-cover" src={projectCover} alt="" loading="lazy" />
+                ) : (
+                  <span className="stage-song-cover stage-song-cover-empty" aria-hidden="true">♪</span>
+                )}
+                <span className="stage-song-name">▶ {projectName.trim() || "Meu projeto"}</span>
+              </div>
+            </div>
+            <div className="stage-transport" aria-label="Transporte">
+              <button type="button" className="stage-btn" aria-label="Voltar ao início da música" disabled={tracks.length === 0} onClick={() => commitSeek(0)}>⏮</button>
+              {playing ? (
+                <button type="button" className="stage-btn stage-btn-play" onClick={pauseAudio} aria-label="Pausar reprodução">❚❚</button>
+              ) : (
+                <button type="button" className="stage-btn stage-btn-play" onClick={() => void playAudio()} disabled={tracks.length === 0 || tracks.every((t) => t.loading)} aria-label={paused ? "Retomar reprodução da posição atual" : "Tocar"}>▶</button>
+              )}
+              <button type="button" className="stage-btn" onClick={stopPlayback} disabled={!playing && !paused && position === 0} aria-label="Parar reprodução e zerar a posição">■</button>
+              <button
+                type="button"
+                className={`stage-btn stage-btn-pad${pad.enabled ? " stage-btn-pad-on" : ""}`}
+                aria-pressed={pad.enabled}
+                aria-label={pad.enabled ? `Desligar o PAD em ${padKeyLabel}` : `Ligar o PAD ambiente em ${padKeyLabel}, acompanhando o tom`}
+                title={`PAD em ${padKeyLabel}`}
+                onClick={togglePad}
+              >
+                PAD
+                <small>{keyLabelEn(padRootPc, padMode)}</small>
+              </button>
+              <span className="stage-time" aria-label={`Tempo de gravação ${formatTime(takeSeconds)} de no máximo 7 minutos`}>
+                <strong>{formatTime(takeSeconds)}</strong>
+                <small>restam {formatCountdown(recordRemainingSeconds(takeSeconds))} / 7:00</small>
+              </span>
+              <button
+                type="button"
+                className="stage-bpm"
+                onClick={() => setCreateSettingsOpen(true)}
+                aria-label={`Andamento ${formatBpm(currentEffectiveBpm)} BPM, compasso ${beatsPerBar} por 4. Abrir as configurações de Criar faixa`}
+              >
+                <strong>{formatBpm(currentEffectiveBpm)}</strong>
+                <small>{beatsPerBar}/4</small>
+              </button>
+            </div>
+          </div>
+          <div className="screen-content create-content">
+            {createSettingsOpen && (
+              <div id="create-settings" className="create-settings" role="region" aria-label="Configurações de Criar faixa">
+                <div className="create-settings-head">
+                  <h1 id="screen-title-criar" tabIndex={-1}>Configurações de Criar faixa</h1>
+                  <button type="button" className="btn btn-ghost btn-small" onClick={() => setCreateSettingsOpen(false)} aria-label="Fechar as configurações de Criar faixa e voltar à linha de gravação">
+                    ✕ Fechar
+                  </button>
+                </div>
+                <p className="muted">Compasso, clique, metrônomo, PAD e tudo da gravação ficam aqui. No centro da página fica só a linha de gravação.</p>
+{compassoCliqueCards()}
             <div className="card screen-card pad-create-card">
               <h2>PAD COM OS TONS</h2>
               <p className="muted">
@@ -13940,7 +14182,12 @@ export default function App() {
                 />
                 Limpar eco e ruído (processamento do aparelho)
               </label>
-              <div className="create-record-bar">
+                              </div>
+              </div>
+            )}
+            <div className="create-center">
+              <h2 className="create-center-title">Linha de gravação</h2>
+<div className="create-record-bar">
                 <span className="desk-record-count" aria-label={`Gravações ${takes.length} de ${MAX_RECORDED_TRACKS}`}>
                   gravações {takes.length} de {MAX_RECORDED_TRACKS}
                 </span>
@@ -13972,22 +14219,110 @@ export default function App() {
                 {takeState === "parado" &&
                   "Pronto para gravar (máximo 7 minutos por gravação). Teste a entrada para ver o nível de cada canal ao vivo."}
               </p>
-              {takeState !== "parado" && (
-                <RecordLine
-                  peaksRef={recordPeaksRef}
-                  levelRef={recordLevelRef}
-                  clipRef={recordClipRef}
-                  seconds={takeSeconds}
-                  stateLabel={
-                    takeState === "contagem"
-                      ? `Contagem ${takeCountBeat || 1} de ${inputPanel.countInBeats}`
-                      : takeState === "pausado"
-                        ? "Gravação pausada"
-                        : "Gravando"
-                  }
+                            <RecordLine
+                peaksRef={recordPeaksRef}
+                levelRef={recordLevelRef}
+                clipRef={recordClipRef}
+                seconds={takeSeconds}
+                stateLabel={
+                  takeState === "contagem"
+                    ? `Contagem ${takeCountBeat || 1} de ${inputPanel.countInBeats}`
+                    : takeState === "pausado"
+                      ? "Gravação pausada"
+                      : takeState === "gravando"
+                        ? "Gravando"
+                        : "Pronto para gravar"
+                }
+              />
+              <div className="create-line-scale" aria-hidden="true">
+                <span>0:00</span><span>1:00</span><span>2:00</span><span>3:00</span><span>4:00</span><span>5:00</span><span>6:00</span><span>7:00 máx.</span>
+              </div>
+              <div className="create-line-progress" aria-hidden="true">
+                <span style={{ width: `${Math.min(100, (takeSeconds / MAX_RECORD_SECONDS) * 100)}%` }} />
+              </div>
+              <div className="create-base" aria-label="Base para gravar em cima">
+                <div className="create-base-head">
+                  <strong>🎧 Base para gravar em cima</strong>
+                  {baseTrack ? (
+                    <span className="muted">{baseTrack.name} · {formatTime(baseTrack.duration)}</span>
+                  ) : (
+                    <span className="muted">Importe um áudio e ouça ele enquanto grava.</span>
+                  )}
+                </div>
+                <input
+                  ref={baseInputRef}
+                  type="file"
+                  accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac"
+                  className="sr-only"
+                  aria-label="Importar áudio base para gravar em cima"
+                  onChange={(e) => {
+                    void importBaseTrack(e.target.files?.[0] ?? null);
+                    e.target.value = "";
+                  }}
                 />
-              )}
-              <div className="record-actions">
+                <div className="create-base-actions">
+                  <button type="button" className="btn btn-ghost" disabled={takeState !== "parado"} onClick={() => baseInputRef.current?.click()}>
+                    {baseTrack ? "TROCAR BASE" : "IMPORTAR ÁUDIO BASE"}
+                  </button>
+                  {baseTrack && (
+                    <>
+                      <button type="button" className="btn btn-ghost" disabled={takeState !== "parado"} aria-pressed={basePreviewOn} onClick={toggleBasePreview}>
+                        {basePreviewOn ? "■ PARAR BASE" : "▶ OUVIR BASE"}
+                      </button>
+                      <button type="button" className="btn btn-ghost" disabled={takeState !== "parado"} onClick={removeBaseTrack}>
+                        REMOVER
+                      </button>
+                    </>
+                  )}
+                </div>
+                {baseTrack && (
+                  <>
+                    <label htmlFor="base-volume">Volume da base: {Math.round(baseVolume * 100)}%</label>
+                    <input
+                      id="base-volume"
+                      type="range"
+                      min="0"
+                      max="150"
+                      step="1"
+                      value={Math.round(baseVolume * 100)}
+                      onChange={(e) => setBaseVolume(Number(e.target.value) / 100)}
+                      aria-label="Volume da base enquanto grava"
+                    />
+                    <div className="create-base-choice" role="radiogroup" aria-label="No áudio gravado, o que sai">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!baseInclude}
+                        className={`pad-type-option${!baseInclude ? " pad-key-on" : ""}`}
+                        onClick={() => {
+                          setBaseInclude(false);
+                          try { localStorage.setItem("multimusic-base-include", "limpo"); } catch { /* sem armazenamento */ }
+                        }}
+                      >
+                        Só o áudio gravado (limpo)
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={baseInclude}
+                        className={`pad-type-option${baseInclude ? " pad-key-on" : ""}`}
+                        onClick={() => {
+                          setBaseInclude(true);
+                          try { localStorage.setItem("multimusic-base-include", "junto"); } catch { /* sem armazenamento */ }
+                        }}
+                      >
+                        Base junto no gravado
+                      </button>
+                    </div>
+                    <small className="muted">
+                      {baseInclude
+                        ? "No arquivo gravado sai a base misturada com a sua gravação, na duração que você gravar."
+                        : "A base é só para ouvir enquanto grava: no arquivo sai só o áudio gravado, limpo. Use fone para a base não vazar no microfone."}
+                    </small>
+                  </>
+                )}
+              </div>
+<div className="record-actions">
                 {takeState === "parado" ? (
                   <button
                     type="button"
@@ -14589,7 +14924,7 @@ export default function App() {
                 </p>
               </div>
               <p className="muted version-stamp">
-                Versão 2026.12.29 · ruído corrigido: pan sem filtro pente e cadeia leve
+                Versão 2026.12.29 · Criar faixa novo: linha no centro, base para gravar em cima e configurações na engrenagem
               </p>
             </div>
           </div>
